@@ -247,8 +247,10 @@ watch(
   transition: transform 0.15s ease;
 }
 
-.screenshot-card:hover {
-  transform: translateY(-1px);
+@media (prefers-reduced-motion: no-preference) {
+  .screenshot-card:hover {
+    transform: translateY(-1px);
+  }
 }
 
 .screenshot-card:focus-visible {

@@ -58,7 +58,7 @@ const filteredInstances = computed(() => {
     );
   }
 
-  return [...result].sort((a, b) => {
+  return result.toSorted((a, b) => {
     switch (sortBy.value) {
       case 'name':
         return a.name.localeCompare(b.name);

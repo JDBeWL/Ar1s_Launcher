@@ -3,41 +3,12 @@ import type { Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import vuetify from 'vite-plugin-vuetify';
 import * as path from 'path';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'fs';
+import subsetFont from 'subset-font';
 
 const host = process.env.TAURI_DEV_HOST;
 
 const pkgVersion = JSON.parse(readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')).version;
-
-/**
- * WebView2 for woff2
- */
-function mdiWoff2Only(): Plugin {
-  return {
-    name: 'mdi-woff2-only',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!id.includes('materialdesignicons.css')) return null;
-
-      const replaced = code.replace(
-        /@font-face\s*\{[^}]*\}/,
-        `@font-face {
-  font-family: "Material Design Icons";
-  src: url("../fonts/materialdesignicons-webfont.woff2?v=7.4.47") format("woff2");
-  font-weight: normal;
-  font-style: normal;
-}`,
-      );
-
-      // 没匹配上说明包结构变了，宁可保留原样也不要悄悄改坏图标字体
-      if (replaced === code) {
-        this.warn('未能匹配 materialdesignicons.css 的 @font-face，字体体积未优化');
-        return null;
-      }
-      return replaced;
-    },
-  };
-}
 
 /**
  * 裁掉 `@mdi/font` 里用不到的图标规则。
@@ -107,8 +78,9 @@ function mdiUsedIconsOnly(): Plugin {
 
   return {
     name: 'mdi-used-icons-only',
+    apply: 'build',
     enforce: 'pre',
-    transform(code, id) {
+    async transform(code, id) {
       if (!id.includes('materialdesignicons.css')) return null;
       // 只处理源文件（带 @font-face 的那种大文件），已经压缩过的产物不再动
       if (!code.includes('@font-face') || !code.includes('::before')) return null;
@@ -132,13 +104,37 @@ function mdiUsedIconsOnly(): Plugin {
         return null;
       }
 
-      return kept;
+      // 用保留下来的 CSS 码点生成字体，包含 Vuetify 内置别名。解析不完整时保留原字体。
+      const glyphs = Array.from(kept.matchAll(/content\s*:\s*["']\\([0-9a-f]{1,6})["']/gi), (match) =>
+        String.fromCodePoint(parseInt(match[1], 16)),
+      );
+      if (!after || glyphs.length !== after) {
+        this.warn('MDI 字体码点与图标规则数量不符，保留完整字体');
+        return null;
+      }
+
+      const original = readFileSync(path.resolve(path.dirname(id), '../fonts/materialdesignicons-webfont.ttf'));
+      const font = await subsetFont(original, glyphs.join(''), { targetFormat: 'woff2' });
+
+      // 让 Vite 接管文件哈希和资源路径，不改动依赖包中的原始字体。
+      const cache = path.resolve(import.meta.dirname, 'node_modules/.tmp');
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(path.join(cache, 'materialdesignicons-subset.woff2'), font);
+      return kept.replace(
+        /@font-face\s*\{[^}]*\}/,
+        `@font-face {
+        font-family: "Material Design Icons";
+        src: url("/node_modules/.tmp/materialdesignicons-subset.woff2") format("woff2");
+        font-weight: normal;
+        font-style: normal;
+      }`,
+      );
     },
   };
 }
 
 export default defineConfig(async () => ({
-  plugins: [mdiWoff2Only(), mdiUsedIconsOnly(), vue(), vuetify({ autoImport: true })],
+  plugins: [mdiUsedIconsOnly(), vue(), vuetify({ autoImport: true })],
   define: {
     __APP_VERSION__: JSON.stringify(pkgVersion),
   },
@@ -161,6 +157,7 @@ export default defineConfig(async () => ({
     },
   },
 
+  build: { target: 'es2024' },
   clearScreen: false,
   // Tauri 要求固定端口，端口被占用时必须直接失败
   server: {

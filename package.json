@@ -34,11 +34,13 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4",
     "@types/node": "^24.19.2",
+    "@types/subset-font": "^2.3.0",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/test-utils": "^2.5.1",
     "happy-dom": "^21.0.4",
     "oxlint": "^1.92.0",
     "prettier": "^3.9.10",
+    "subset-font": "^2.10.0",
     "typescript": "~6.0.3",
     "vite": "^8.3.6",
     "vite-plugin-vuetify": "^2.1.3",

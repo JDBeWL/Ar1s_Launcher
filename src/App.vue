@@ -197,10 +197,22 @@ onUnmounted(() => {
   <v-app>
     <v-navigation-drawer :rail="rail" :mobile-breakpoint="0" rail-width="64" width="220" color="surface-container">
       <v-list nav class="nav-list">
-        <v-list-item prepend-icon="mdi-minecraft" :title="t('nav.launch')" to="/" class="nav-item mb-1">
+        <v-list-item
+          prepend-icon="mdi-minecraft"
+          :title="t('nav.launch')"
+          :aria-label="t('nav.launch')"
+          to="/"
+          class="nav-item mb-1"
+        >
           <v-tooltip activator="parent" location="right" :disabled="!rail">{{ t('nav.launch') }}</v-tooltip>
         </v-list-item>
-        <v-list-item prepend-icon="mdi-download" :title="t('nav.download')" to="/download" class="nav-item mb-1">
+        <v-list-item
+          prepend-icon="mdi-download"
+          :title="t('nav.download')"
+          :aria-label="t('nav.download')"
+          to="/download"
+          class="nav-item mb-1"
+        >
           <v-tooltip activator="parent" location="right" :disabled="!rail">
             {{ t('nav.download') }} <kbd class="shortcut-key">Ctrl+D</kbd>
           </v-tooltip>
@@ -208,6 +220,7 @@ onUnmounted(() => {
         <v-list-item
           prepend-icon="mdi-plus-circle-outline"
           :title="t('nav.addInstance')"
+          :aria-label="t('nav.addInstance')"
           to="/add-instance"
           class="nav-item mb-1"
         >
@@ -218,6 +231,7 @@ onUnmounted(() => {
         <v-list-item
           prepend-icon="mdi-folder-multiple-outline"
           :title="t('nav.instanceList')"
+          :aria-label="t('nav.instanceList')"
           to="/instance-manager"
           class="nav-item"
         >
@@ -229,7 +243,13 @@ onUnmounted(() => {
 
       <template v-slot:append>
         <v-list nav class="nav-list">
-          <v-list-item prepend-icon="mdi-cog-outline" :title="t('nav.settings')" to="/settings" class="nav-item">
+          <v-list-item
+            prepend-icon="mdi-cog-outline"
+            :title="t('nav.settings')"
+            :aria-label="t('nav.settings')"
+            to="/settings"
+            class="nav-item"
+          >
             <v-tooltip activator="parent" location="right" :disabled="!rail">
               {{ t('nav.settings') }} <kbd class="shortcut-key">Ctrl+,</kbd>
             </v-tooltip>
@@ -338,24 +358,6 @@ onUnmounted(() => {
   overflow-x: hidden;
 }
 
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(var(--v-theme-on-surface), 0.2);
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(var(--v-theme-on-surface), 0.35);
-}
-
 .titlebar .v-toolbar__content {
   pointer-events: none;
 }
@@ -395,12 +397,10 @@ onUnmounted(() => {
   display: none;
 }
 
-.theme-toggle-btn {
-  transform: rotate(0deg);
-}
-
-.theme-toggle-btn:hover {
-  transform: rotate(30deg);
+@media (prefers-reduced-motion: no-preference) {
+  .theme-toggle-btn:hover {
+    transform: rotate(30deg);
+  }
 }
 
 .titlebar .close-btn:hover {

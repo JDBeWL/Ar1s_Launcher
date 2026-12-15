@@ -82,6 +82,14 @@
 - Rust 1.95+
 - Cargo
 
+#### Windows WebView2 兼容性
+
+在 Windows 上运行启动器（包括开发模式）需要 **Microsoft Edge WebView2 运行时 121 或更高版本**。请安装最新版 [Evergreen 运行时](https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/#download)，更新后重启启动器。Evergreen 默认会自动更新。
+
+前端以 ES2024 为编译目标，直接使用原生的 `Array.prototype.toSorted()`（WebView2 110 起支持）和 `Promise.withResolvers()`（121 起支持），未引入 polyfill。最低版本取决于启动器实际使用的功能。引入更高版本才支持的 API 时，请为 121 版提供兼容方案，或同步提高中英文 README 和 `src-tauri/tauri.conf.json` 中 `bundle.windows.minimumWebview2Version` 指定的最低版本。
+
+这项 Tauri 配置仅对 Windows 安装程序生效。项目目前未启用安装包构建，直接运行可执行文件时不会在启动时检查运行时版本。
+
 ### 开发环境搭建
 
 1. **克隆项目**

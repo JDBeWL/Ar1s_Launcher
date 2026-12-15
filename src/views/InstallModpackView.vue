@@ -1083,16 +1083,18 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.file-row-enter-active,
-.file-row-leave-active {
-  transition:
-    opacity 0.2s ease,
-    transform 0.2s ease;
-}
+@media (prefers-reduced-motion: no-preference) {
+  .file-row-enter-active,
+  .file-row-leave-active {
+    transition:
+      opacity 0.2s ease,
+      transform 0.2s ease;
+  }
 
-.file-row-enter-from,
-.file-row-leave-to {
-  opacity: 0;
-  transform: translateX(8px);
+  .file-row-enter-from,
+  .file-row-leave-to {
+    opacity: 0;
+    transform: translateX(8px);
+  }
 }
 </style>

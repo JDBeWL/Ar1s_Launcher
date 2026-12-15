@@ -13,12 +13,6 @@ import './style.css';
 
 document.title = 'Ar1s Launcher';
 
-if (import.meta.env.PROD) {
-  document.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-  });
-}
-
 const app = createApp(App);
 const pinia = createPinia();
 

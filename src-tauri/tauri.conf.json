@@ -35,6 +35,9 @@
   },
   "bundle": {
     "active": false,
+    "windows": {
+      "minimumWebview2Version": "121.0.0.0"
+    },
     "copyright": "Copyright (c) 2025-2026 JDBeWL",
     "license": "MIT",
     "icon": [

@@ -93,7 +93,15 @@ Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instance
 - Node.js 22.12+
 - pnpm
 - Rust 1.95+ with Cargo
-- Tauri system dependencies for your platform (WebView2 on Windows)
+- Tauri system dependencies for your platform
+
+### Windows WebView2 compatibility
+
+Running the launcher on Windows, including in development, requires **Microsoft Edge WebView2 Runtime 121 or later**. Install the latest [Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download) and restart the launcher after updating. Evergreen updates automatically by default.
+
+The frontend targets ES2024 and uses native `Array.prototype.toSorted()` (WebView2 110+) and `Promise.withResolvers()` (121+) without polyfills. The minimum covers the features the launcher uses. Before relying on a newer API, provide a fallback for version 121 or raise the minimum in both READMEs and `bundle.windows.minimumWebview2Version` in `src-tauri/tauri.conf.json`.
+
+The Tauri setting applies only to Windows installers. Bundling is currently disabled, so standalone builds do not check the runtime version at startup.
 
 ## Getting started
 

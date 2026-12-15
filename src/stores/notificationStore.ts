@@ -138,9 +138,9 @@ export const useNotificationStore = defineStore('notification', () => {
     confirmType.value = type;
     confirmVisible.value = true;
 
-    return new Promise((resolve) => {
-      confirmResolve = resolve;
-    });
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    confirmResolve = resolve;
+    return promise;
   }
 
   function handleConfirm(result: boolean) {
@@ -165,9 +165,9 @@ export const useNotificationStore = defineStore('notification', () => {
     choiceOptions.value = options;
     choiceVisible.value = true;
 
-    return new Promise((resolve) => {
-      choiceResolve = resolve;
-    });
+    const { promise, resolve } = Promise.withResolvers<string | null>();
+    choiceResolve = resolve;
+    return promise;
   }
 
   function handleChoice(result: string | null) {

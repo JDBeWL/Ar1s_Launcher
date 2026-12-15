@@ -5,7 +5,7 @@
  * 预设渲染成各自的主色圆点；色块固定取浅色 tone 40，
  * 深色模式的浅色调主色偏粉白，十颗摆一起分不出色相。
  */
-import { computed } from 'vue';
+import { computed, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { buildTheme } from '../../theme/md3';
 import { THEME_PRESETS } from '../../theme/presets';
@@ -15,6 +15,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
 
 const { t } = useI18n();
 
+const groupName = useId();
 const swatches = computed(() =>
   THEME_PRESETS.map((preset) => {
     const colors = buildTheme(preset.seed).light;
@@ -30,22 +31,25 @@ const swatches = computed(() =>
 
 <template>
   <div class="palette-grid" role="radiogroup" :aria-label="t('theme.paletteAria')">
-    <button
+    <label
       v-for="swatch in swatches"
       :key="swatch.id"
-      type="button"
-      role="radio"
       class="palette-item"
       :class="{ active: swatch.id === props.modelValue }"
-      :aria-checked="swatch.id === props.modelValue"
       :style="{ '--swatch': swatch.primary }"
-      @click="emit('update:modelValue', swatch.id)"
     >
+      <input
+        type="radio"
+        :name="groupName"
+        :value="swatch.id"
+        :checked="swatch.id === props.modelValue"
+        @change="emit('update:modelValue', swatch.id)"
+      />
       <span class="swatch" :style="{ background: swatch.primary, color: swatch.onPrimary }">
         <v-icon v-if="swatch.id === props.modelValue" size="18">mdi-check</v-icon>
       </span>
       <span class="label">{{ swatch.label }}</span>
-    </button>
+    </label>
   </div>
 </template>
 
@@ -56,7 +60,17 @@ const swatches = computed(() =>
   gap: 14px 6px;
 }
 
+.palette-item input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
 .palette-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -80,8 +94,10 @@ const swatches = computed(() =>
     box-shadow 0.15s ease;
 }
 
-.palette-item:hover .swatch {
-  transform: scale(1.06);
+@media (prefers-reduced-motion: no-preference) {
+  .palette-item:hover .swatch {
+    transform: scale(1.06);
+  }
 }
 
 /* 选中环用该配色自己的主色，预览的就是即将生效的颜色 */
@@ -91,11 +107,7 @@ const swatches = computed(() =>
     0 0 0 4px var(--swatch);
 }
 
-.palette-item:focus-visible {
-  outline: none;
-}
-
-.palette-item:focus-visible .swatch {
+.palette-item input:focus-visible + .swatch {
   box-shadow:
     0 0 0 2px rgb(var(--v-theme-surface-container)),
     0 0 0 4px rgb(var(--v-theme-on-surface));

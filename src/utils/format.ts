@@ -194,7 +194,7 @@ function getReleaseTime(item: VersionLike): number {
 }
 
 export function sortVersionsByReleaseTime<T extends VersionLike>(items: T[], order: SortOrder = 'newest'): T[] {
-  return [...items].sort((a, b) => {
+  return items.toSorted((a, b) => {
     const timeA = getReleaseTime(a);
     const timeB = getReleaseTime(b);
     return order === 'newest' ? timeB - timeA : timeA - timeB;

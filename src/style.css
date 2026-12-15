@@ -208,30 +208,43 @@ h4 + p {
   overflow: visible;
 }
 
-/* WebView2 默认滚动条与 MD3 圆角卡片不搭 */
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+@supports (scrollbar-color: auto) {
+  * {
+    scrollbar-width: thin;
+  }
 }
 
-::-webkit-scrollbar-track {
-  background: transparent;
+.v-application,
+.v-overlay {
+  scrollbar-color: rgba(var(--v-theme-on-surface), 0.45) transparent;
 }
 
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
+@supports not (scrollbar-color: auto) {
+  /* WebView2 默认滚动条与 MD3 圆角卡片不搭 */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(var(--v-theme-on-surface), 0.28);
-  background-clip: content-box;
-  border: 2px solid transparent;
-  border-radius: 8px;
-}
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(var(--v-theme-on-surface), 0.45);
-  background-clip: content-box;
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(var(--v-theme-on-surface), 0.28);
+    background-clip: content-box;
+    border: 2px solid transparent;
+    border-radius: 8px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(var(--v-theme-on-surface), 0.45);
+    background-clip: content-box;
+  }
 }
 
 /* 已安装是状态不是操作：用静态药丸代替 disabled 按钮，避免被禁用态压到读不出来 */
