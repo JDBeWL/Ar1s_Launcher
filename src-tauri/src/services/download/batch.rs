@@ -26,6 +26,11 @@ fn get_cancel_flag() -> Arc<AtomicBool> {
         .clone()
 }
 
+/// 下载执行层只读取取消状态；新操作的重置由顶层入口负责
+fn nested_cancel_flag() -> Arc<AtomicBool> {
+    get_cancel_flag()
+}
+
 /// 只在新下载开始时重置；中途清标志会让取消失效
 pub fn reset_cancel_flag() {
     if let Some(flag) = CANCEL_FLAG.get() {
@@ -37,6 +42,7 @@ pub fn set_cancel_flag() {
     get_cancel_flag().store(true, Ordering::Release);
 }
 
+/// 批量下载执行层；调用方必须在新操作入口重置取消标志
 pub async fn download_all_files(
     jobs: Vec<DownloadJob>,
     window: &Window,
@@ -124,8 +130,7 @@ pub async fn download_all_files(
         return Ok(());
     }
 
-    reset_cancel_flag();
-    let global_cancel = get_cancel_flag();
+    let global_cancel = nested_cancel_flag();
 
     let state = Arc::new(AtomicBool::new(true));
     let was_cancelled = Arc::new(AtomicBool::new(false));
@@ -669,9 +674,20 @@ fn emit_completed_progress(window: &Window, bytes: u64, total: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::order_jobs_for_dispatch;
+    use super::{
+        get_cancel_flag, nested_cancel_flag, order_jobs_for_dispatch, reset_cancel_flag,
+        set_cancel_flag,
+    };
     use crate::models::DownloadJob;
     use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
+
+    static CANCEL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn cancel_is_set() -> bool {
+        get_cancel_flag().load(Ordering::Acquire)
+    }
 
     fn job(size: u64) -> DownloadJob {
         DownloadJob {
@@ -681,6 +697,26 @@ mod tests {
             size,
             hash: None,
         }
+    }
+
+    #[test]
+    fn test_new_session_resets_previous_cancellation() {
+        let _guard = CANCEL_TEST_LOCK.lock().unwrap();
+        set_cancel_flag();
+
+        reset_cancel_flag();
+
+        assert!(!cancel_is_set());
+    }
+
+    #[test]
+    fn test_nested_download_preserves_existing_cancellation() {
+        let _guard = CANCEL_TEST_LOCK.lock().unwrap();
+        set_cancel_flag();
+
+        let flag = nested_cancel_flag();
+
+        assert!(flag.load(Ordering::Acquire));
     }
 
     #[test]

@@ -57,6 +57,13 @@ const updateMap = computed(() => {
 
 const updatableCount = computed(() => updates.value.length);
 
+function isModUpdating(fileName: string): boolean {
+  return (
+    updatingFile.value === fileName ||
+    (updatingAll.value && updates.value.some((update) => update.fileName === fileName))
+  );
+}
+
 // clearable 清空时 v-model 会变成 null
 const searchTerm = computed(() => (query.value ?? '').trim().toLowerCase());
 
@@ -111,13 +118,18 @@ async function loadIsolationSetting() {
 }
 
 async function toggleMod(mod: ModInfo) {
+  if (isModUpdating(mod.fileName)) return;
   const task = scope.begin();
   const enabled = !mod.enabled;
+  const oldFileName = mod.fileName;
   busyFile.value = mod.fileName;
   try {
     await instanceApi.setModEnabled(task.instanceName, mod.fileName, enabled);
     if (!scope.isCurrent(task)) return;
     setModEnabledInList(mods.value, mod.fileName, enabled);
+    updates.value = updates.value.map((update) =>
+      update.fileName === oldFileName ? { ...update, fileName: mod.fileName } : update,
+    );
     emit('changed');
   } catch (e) {
     if (!scope.isCurrent(task)) return;
@@ -195,7 +207,7 @@ async function checkUpdates() {
 
 async function updateMod(mod: ModInfo) {
   const update = updateMap.value.get(mod.fileName);
-  if (!update || updatingFile.value) return;
+  if (!update || updatingFile.value || updatingAll.value || busyFile.value === mod.fileName) return;
 
   const task = scope.begin();
   updatingFile.value = mod.fileName;
@@ -221,7 +233,7 @@ async function updateMod(mod: ModInfo) {
 }
 
 async function updateAll() {
-  if (updatingAll.value) return;
+  if (updatingAll.value || busyFile.value) return;
 
   const pending = [...updates.value];
   if (pending.length === 0) return;
@@ -309,6 +321,7 @@ watch(
         variant="tonal"
         size="small"
         :loading="updatingAll"
+        :disabled="busyFile !== null"
         @click="updateAll"
       >
         {{ t('mods.updateAll', { count: updatableCount }) }}
@@ -386,7 +399,7 @@ watch(
                   variant="text"
                   color="primary"
                   :loading="updatingFile === mod.fileName"
-                  :disabled="updatingAll"
+                  :disabled="updatingAll || busyFile === mod.fileName"
                   :aria-label="t('mods.updateAria', { name: mod.displayName })"
                   @click="updateMod(mod)"
                 >
@@ -395,7 +408,7 @@ watch(
                 <v-switch
                   :model-value="mod.enabled"
                   :loading="busyFile === mod.fileName"
-                  :disabled="busyFile === mod.fileName"
+                  :disabled="busyFile === mod.fileName || isModUpdating(mod.fileName)"
                   :aria-label="
                     mod.enabled
                       ? t('mods.disableAria', { name: mod.displayName })
@@ -412,7 +425,7 @@ watch(
                   size="small"
                   variant="text"
                   :aria-label="t('mods.deleteAria', { name: mod.displayName })"
-                  :disabled="busyFile === mod.fileName"
+                  :disabled="busyFile === mod.fileName || isModUpdating(mod.fileName)"
                   @click="askDeleteMod(mod)"
                 >
                   <v-icon size="18">mdi-delete-outline</v-icon>
@@ -457,7 +470,12 @@ watch(
         <v-card-actions class="pa-4 pt-0">
           <v-spacer />
           <v-btn variant="text" @click="deleteDialog = false">{{ t('common.cancel') }}</v-btn>
-          <v-btn color="error" :loading="busyFile === modToDelete?.fileName" @click="deleteMod">
+          <v-btn
+            color="error"
+            :loading="busyFile === modToDelete?.fileName"
+            :disabled="modToDelete ? isModUpdating(modToDelete.fileName) : false"
+            @click="deleteMod"
+          >
             {{ t('common.delete') }}
           </v-btn>
         </v-card-actions>

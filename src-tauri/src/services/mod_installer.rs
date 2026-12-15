@@ -392,12 +392,9 @@ impl ModInstaller {
         // 自动备份失败会中止更新，不能出现“文件换了但存档没备份”的情况
         crate::services::saves::auto_backup_before_update(&instance_name).await?;
 
-        // 替换旧文件走 replace_with_backup：先改名成 .bak 再换新的进来，失败会回滚
-        file_utils::replace_file_atomically(&staged_path, &final_path)?;
-        // 旧文件名可能与新文件名不同（版本换了、禁用状态变了），残留的旧文件要单独删
-        if old_path != final_path {
-            let _ = fs::remove_file(&old_path);
-        }
+        // 下载期间不占实例锁；替换时重新检查并串行化启停/删除，避免复活已删文件
+        let _instance_lock = instance::acquire_instance_lock(&context.game_dir).await?;
+        replace_mod_update_target(&old_path, &staged_path, &final_path)?;
 
         info!("模组更新: {} -> {}", file_name, final_name);
 
@@ -411,10 +408,28 @@ impl ModInstaller {
     }
 }
 
+fn replace_mod_update_target(
+    old_path: &Path,
+    staged_path: &Path,
+    final_path: &Path,
+) -> Result<(), LauncherError> {
+    if !old_path.is_file() {
+        return Err(LauncherError::Custom(format!(
+            "模组文件不存在或已被操作，更新已取消: {}",
+            old_path.display()
+        )));
+    }
+    file_utils::replace_file_atomically(staged_path, final_path)?;
+    if old_path != final_path {
+        let _ = fs::remove_file(old_path);
+    }
+    Ok(())
+}
+
 /// 依赖解析的并发上限：再多也只会把 Modrinth 的速率限制撞得更狠
 const MAX_CONCURRENT_RESOLVES: usize = 8;
 
-/// 从文件列表里挑实例加载器对应的变体；一个都不匹配时退回首个文件
+/// 从文件列表里挑实例加载器对应的变体；只有所有文件都没带 loader 标签时才退回首个文件
 ///
 /// CF 的 versions 不接受 loader 过滤，fabric 与 forge 变体混在同一列表里，
 /// 直接取第一个会给 Forge 实例装上 Fabric 包
@@ -431,11 +446,18 @@ fn pick_loader_match<'a>(
             .iter()
             .any(|tag| tag.eq_ignore_ascii_case(loader))
     };
+    let has_loader_tags = files.iter().any(|file| {
+        file.game_versions.iter().any(|tag| {
+            ["Fabric", "Forge", "Quilt", "NeoForge"]
+                .iter()
+                .any(|known| tag.eq_ignore_ascii_case(known))
+        })
+    });
 
-    Ok(files
-        .iter()
-        .find(|file| matches_loader(file))
-        .or(Some(first)))
+    if !has_loader_tags {
+        return Ok(Some(first));
+    }
+    Ok(files.iter().find(|file| matches_loader(file)))
 }
 
 /// 并发取版本并下载一轮依赖，返回 (序号, 安装结果, 新发现的依赖)
@@ -665,7 +687,7 @@ fn list_local_mods(mods_dir: &Path) -> Result<Vec<(PathBuf, String)>, LauncherEr
 
 #[cfg(test)]
 mod tests {
-    use super::{list_local_mods, loader_slug, pick_loader_match};
+    use super::{list_local_mods, loader_slug, pick_loader_match, replace_mod_update_target};
     use crate::services::curseforge::CfFile;
     use std::fs;
 
@@ -694,12 +716,30 @@ mod tests {
     }
 
     #[test]
-    fn test_pick_loader_match_falls_back_to_first_when_no_variant_matches() {
+    fn test_pick_loader_match_rejects_tagged_but_incompatible_files() {
         let files = vec![cf_file(1, "jei-fabric.jar", &["Fabric", "1.20.1"])];
-        let picked = pick_loader_match(&files, "neoforge").unwrap().unwrap();
-        assert_eq!(picked.file_name, "jei-fabric.jar");
+        assert!(pick_loader_match(&files, "neoforge").unwrap().is_none());
 
         assert!(pick_loader_match(&[], "forge").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_pick_loader_match_falls_back_when_files_have_no_loader_tags() {
+        let files = vec![
+            cf_file(1, "jei-1.20.1.jar", &["1.20.1"]),
+            cf_file(2, "jei-1.20.jar", &["1.20"]),
+        ];
+        let picked = pick_loader_match(&files, "forge").unwrap().unwrap();
+        assert_eq!(picked.file_name, "jei-1.20.1.jar");
+    }
+
+    #[test]
+    fn test_pick_loader_match_does_not_hide_known_loader_mismatch() {
+        let files = vec![
+            cf_file(1, "jei-unknown.jar", &["1.20.1"]),
+            cf_file(2, "jei-fabric.jar", &["Fabric", "1.20.1"]),
+        ];
+        assert!(pick_loader_match(&files, "forge").unwrap().is_none());
     }
 
     #[test]
@@ -708,6 +748,22 @@ mod tests {
         assert_eq!(loader_slug(Some("NeoForge")), Some("neoforge"));
         assert_eq!(loader_slug(Some("None")), None);
         assert_eq!(loader_slug(None), None);
+    }
+
+    #[test]
+    fn test_replace_mod_update_target_aborts_when_old_file_disappears() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let old_path = dir.path().join("old.jar");
+        let staged_path = dir.path().join("staging").join("new.jar");
+        let final_path = dir.path().join("new.jar");
+        fs::create_dir_all(staged_path.parent().unwrap()).unwrap();
+        fs::write(&staged_path, b"new").unwrap();
+
+        let error = replace_mod_update_target(&old_path, &staged_path, &final_path).unwrap_err();
+
+        assert!(error.to_string().contains("模组文件不存在"));
+        assert!(!final_path.exists());
+        assert_eq!(fs::read(&staged_path).unwrap(), b"new");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use crate::errors::LauncherError;
 use crate::models::VersionManifest;
 use crate::services::download;
-use crate::services::download::batch::set_cancel_flag;
+use crate::services::download::batch::{reset_cancel_flag, set_cancel_flag};
 use tauri::{Emitter, Window};
 
 #[tauri::command]
@@ -19,6 +19,7 @@ pub async fn download_version(
     mirror: Option<String>,
     window: Window,
 ) -> Result<(), LauncherError> {
+    reset_cancel_flag();
     download::process_and_download_version(version_id, mirror, &window).await
 }
 

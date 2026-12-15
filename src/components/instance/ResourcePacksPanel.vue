@@ -107,16 +107,29 @@ async function loadIsolationSetting() {
   }
 }
 
+function sortPacksByEnabledAndName() {
+  packs.value.sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    const left = a.displayName.toLowerCase();
+    const right = b.displayName.toLowerCase();
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+}
+
 async function togglePack(pack: ResourcePackInfo) {
   const task = scope.begin();
+  const enabled = !pack.enabled;
   busyFile.value = pack.fileName;
+  pack.enabled = enabled;
+  sortPacksByEnabledAndName();
   try {
-    await resourcePackApi.setResourcePackEnabled(task.instanceName, pack.fileName, !pack.enabled);
+    await resourcePackApi.setResourcePackEnabled(task.instanceName, pack.fileName, enabled);
     if (!scope.isCurrent(task)) return;
-    await loadPacks();
     emit('changed');
   } catch (e) {
     if (!scope.isCurrent(task)) return;
+    pack.enabled = !enabled;
+    sortPacksByEnabledAndName();
     logError('Failed to toggle resource pack', e, 'ResourcePacksPanel');
     notificationStore.error(t('resourcePacks.toggleFailed'), getErrorMessage(e));
   } finally {

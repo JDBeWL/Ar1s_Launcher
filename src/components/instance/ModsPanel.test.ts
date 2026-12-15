@@ -66,6 +66,14 @@ describe('ModsPanel', () => {
     services.configApi.loadConfigKey.mockResolvedValue('true');
     services.instanceApi.getMods.mockResolvedValue(MODS.map((mod) => ({ ...mod })));
     services.instanceApi.setModEnabled.mockResolvedValue(undefined);
+    services.modApi.checkModUpdates.mockResolvedValue([]);
+    services.modApi.updateMod.mockResolvedValue({
+      versionId: 'sodium-new',
+      projectId: 'sodium',
+      name: 'Sodium',
+      versionNumber: '0.6.0',
+      fileName: 'sodium-0.6.0.jar',
+    });
   });
 
   it('挂载后加载并渲染模组列表', async () => {
@@ -106,6 +114,78 @@ describe('ModsPanel', () => {
 
     expect(errorSpy).toHaveBeenCalled();
     expect(wrapper.emitted('changed')).toBeUndefined();
+  });
+
+  it('启停后仍保留更新标记，全部更新使用改名后的文件', async () => {
+    services.modApi.checkModUpdates.mockResolvedValue([
+      {
+        fileName: 'sodium.jar',
+        versionId: 'sodium-new',
+        projectId: 'sodium',
+        versionNumber: '0.6.0',
+      },
+    ]);
+    const wrapper = mountPanel();
+    await settle();
+
+    const checkButton = wrapper.findAll('button').find((button) => button.text().includes('检查更新'))!;
+    await checkButton.trigger('click');
+    await settle();
+
+    let sodiumRow = wrapper.findAll('.v-list-item').find((row) => row.text().includes('Sodium'))!;
+    await sodiumRow.find('input[type="checkbox"]').setValue(false);
+    await settle();
+
+    sodiumRow = wrapper.findAll('.v-list-item').find((row) => row.text().includes('Sodium'))!;
+    expect(sodiumRow.text()).toContain('0.6.0');
+
+    const updateAllButton = wrapper.findAll('button').find((button) => button.text().includes('全部更新'))!;
+    await updateAllButton.trigger('click');
+    await settle();
+
+    expect(services.modApi.updateMod).toHaveBeenCalledWith('Test Instance', 'sodium.jar.disabled', 'sodium-new');
+  });
+
+  it('更新单个模组期间禁用该模组的启停和删除', async () => {
+    services.modApi.checkModUpdates.mockResolvedValue([
+      {
+        fileName: 'sodium.jar',
+        versionId: 'sodium-new',
+        projectId: 'sodium',
+        versionNumber: '0.6.0',
+      },
+    ]);
+    let finishUpdate!: () => void;
+    services.modApi.updateMod.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishUpdate = () =>
+            resolve({
+              versionId: 'sodium-new',
+              projectId: 'sodium',
+              name: 'Sodium',
+              versionNumber: '0.6.0',
+              fileName: 'sodium-0.6.0.jar',
+            });
+        }),
+    );
+    const wrapper = mountPanel();
+    await settle();
+
+    const checkButton = wrapper.findAll('button').find((button) => button.text().includes('检查更新'))!;
+    await checkButton.trigger('click');
+    await settle();
+
+    const sodiumRow = wrapper.findAll('.v-list-item').find((row) => row.text().includes('Sodium'))!;
+    await sodiumRow.find('button[aria-label="更新 Sodium"]').trigger('click');
+    await settle();
+
+    const updatingRow = wrapper.findAll('.v-list-item').find((row) => row.text().includes('Sodium'))!;
+    expect(updatingRow.find('input[type="checkbox"]').attributes('disabled')).toBeDefined();
+    expect(updatingRow.find('button[aria-label="删除 Sodium"]').attributes('disabled')).toBeDefined();
+
+    finishUpdate();
+    await settle();
   });
 
   it('搜索框按名称过滤列表', async () => {

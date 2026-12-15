@@ -450,13 +450,13 @@ async fn send_stream_request(
 /// 小文件走直写：不值得为断点续传付两次元数据操作与一次重命名
 const DIRECT_WRITE_LIMIT: u64 = 1024 * 1024;
 
-fn is_small_file(job: &DownloadJob) -> bool {
+pub(crate) fn is_small_file(job: &DownloadJob) -> bool {
     job.size > 0 && job.size <= DIRECT_WRITE_LIMIT
 }
 
 /// 保持 `<文件名>.part` 的形式：`with_extension` 会把 `a.jar` 变成 `a.part`，
 /// 同目录下两个 jar 会撞名
-fn part_path(final_path: &Path) -> PathBuf {
+pub(crate) fn part_path(final_path: &Path) -> PathBuf {
     let mut name = final_path
         .file_name()
         .map(|name| name.to_os_string())

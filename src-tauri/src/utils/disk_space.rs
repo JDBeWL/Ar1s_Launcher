@@ -5,6 +5,7 @@
 
 use crate::errors::LauncherError;
 use crate::models::DownloadJob;
+use crate::services::download::{is_small_file, part_path};
 use std::path::{Path, PathBuf};
 use sysinfo::Disks;
 
@@ -52,16 +53,28 @@ pub fn ensure_free_space(path: &Path, needed: u64) -> Result<(), LauncherError> 
     ))
 }
 
-/// 一批下载任务还差多少字节：已有文件按实际长度抵扣，支持断点续传的 `.part` 不重复计算
+/// 一批下载任务还差多少字节：小文件按目标长度抵扣，大文件按续传临时文件抵扣
 pub fn missing_download_bytes(jobs: &[DownloadJob]) -> u64 {
     jobs.iter()
         .map(|job| {
             if job.size == 0 {
                 return 0;
             }
-            let existing = std::fs::metadata(&job.path)
+            let mut existing = std::fs::metadata(&job.path)
                 .map(|meta| meta.len())
                 .unwrap_or(0);
+            if !is_small_file(job) {
+                existing = existing.max(
+                    std::fs::metadata(part_path(&job.path))
+                        .map(|meta| meta.len())
+                        .unwrap_or(0),
+                );
+                existing = existing.max(
+                    std::fs::metadata(job.path.with_extension("part"))
+                        .map(|meta| meta.len())
+                        .unwrap_or(0),
+                );
+            }
             job.size.saturating_sub(existing)
         })
         .sum()
@@ -180,13 +193,24 @@ mod tests {
         let jobs = vec![
             job(present, 100),
             job(dir.path().join("absent.jar"), 300),
-            // 断点续传的 .part 就是目标文件本身，已下载的部分要抵扣
+            // 小文件直写目标路径，已下载的部分直接抵扣
             job(dir.path().join("partial.jar"), 1000),
         ];
         std::fs::write(dir.path().join("partial.jar"), vec![0u8; 400]).unwrap();
 
         // 完整文件不计入；缺失的 300 字节 + 只下了 400/1000 的剩余 600 字节
         assert_eq!(missing_download_bytes(&jobs), 900);
+    }
+
+    #[test]
+    fn test_missing_download_bytes_credits_resume_part_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let target = dir.path().join("large.jar");
+        std::fs::write(format!("{}.part", target.display()), vec![0u8; 768 * 1024]).unwrap();
+
+        let jobs = vec![job(target, 2 * 1024 * 1024)];
+
+        assert_eq!(missing_download_bytes(&jobs), 1280 * 1024);
     }
 
     #[test]

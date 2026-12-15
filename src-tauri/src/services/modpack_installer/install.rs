@@ -220,7 +220,7 @@ impl ModpackInstaller {
             }
             warn!("加载器库文件没补全，首次启动前可能需要修复: {}", e);
         }
-        // download_all_files 会重置自己的取消标志，这里再按整合包取消标志收口
+        // 补库沿用本次整合包的取消状态，这里按整合包标志统一收口
         check_cancelled()?;
 
         Ok(())

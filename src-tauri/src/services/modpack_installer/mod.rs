@@ -57,6 +57,7 @@ pub(super) fn get_cancel_flag() -> Arc<AtomicBool> {
 
 pub fn reset_modpack_cancel_flag() {
     get_cancel_flag().store(false, Ordering::SeqCst);
+    crate::services::download::batch::reset_cancel_flag();
 }
 
 pub fn set_modpack_cancel_flag() {

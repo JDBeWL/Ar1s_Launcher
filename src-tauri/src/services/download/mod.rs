@@ -12,6 +12,7 @@ mod version;
 
 pub use batch::download_all_files;
 pub use file::{download_file, download_file_single};
+pub(crate) use file::{is_small_file, part_path};
 pub(crate) use http::reload as reload_http_client;
 pub use http::{get_http_client, get_java_download_client};
 pub use manifest::get_versions;
