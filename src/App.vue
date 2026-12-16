@@ -2,7 +2,7 @@
 import { Window } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useTheme, useDisplay } from 'vuetify';
 import { useLauncherStore } from './stores/launcherStore';
@@ -38,21 +38,17 @@ async function syncMaximized() {
   isMaximized.value = await appWindow.isMaximized();
 }
 
-// 用户手动切过之后，窗口宽窄变化不再覆盖 rail 状态
-const display = useDisplay();
-const rail = ref(!display.lgAndUp.value);
-let railToggledByUser = false;
-
-watch(
-  () => display.lgAndUp.value,
-  (wide) => {
-    if (!railToggledByUser) rail.value = !wide;
-  },
-);
+// 小窗口用临时抽屉，保留用户在桌面布局下选择的侧栏宽度。
+const { width } = useDisplay();
+const small = computed(() => width.value < 660);
+const drawerOpen = ref(false);
+const railPreference = ref<boolean>();
+const rail = computed(() => !small.value && (railPreference.value ?? width.value < 860));
+watch(small, () => (drawerOpen.value = false));
 
 function toggleRail() {
-  railToggledByUser = true;
-  rail.value = !rail.value;
+  if (small.value) drawerOpen.value = !drawerOpen.value;
+  else railPreference.value = !rail.value;
 }
 
 const theme = useTheme();
@@ -154,6 +150,23 @@ const downloadStore = useDownloadStore();
 const uiLanguageStore = useUiLanguageStore();
 const { t } = useI18n();
 
+const route = useRoute();
+const navItems = computed(() => [
+  { to: '/', title: t('nav.launch'), icon: 'mdi-gamepad-variant-outline' },
+  { to: '/download', title: t('nav.download'), icon: 'mdi-tray-arrow-down', keys: 'Ctrl+D' },
+  { to: '/add-instance', title: t('nav.addInstance'), icon: 'mdi-plus-box-outline', keys: 'Ctrl+N' },
+  { to: '/instance-manager', title: t('nav.instanceList'), icon: 'mdi-folder-multiple-outline', keys: 'Ctrl+I' },
+]);
+const currentSection = computed(() => {
+  if (route.name === 'instance-detail') return '/instance-manager';
+  if (route.path === '/install-modpack') return '/add-instance';
+  return route.path;
+});
+const pageTitle = computed(() => {
+  if (route.name === 'instance-detail') return t('instanceManager.details');
+  if (route.path === '/settings') return t('nav.settings');
+  return navItems.value.find((item) => item.to === currentSection.value)?.title ?? 'Ar1s Launcher';
+});
 const shortcutHelpVisible = ref(false);
 // 描述随语言切换实时变化，不能存成静态数组
 const shortcuts = computed(() => [
@@ -195,58 +208,50 @@ onUnmounted(() => {
 
 <template>
   <v-app>
-    <v-navigation-drawer :rail="rail" :mobile-breakpoint="0" rail-width="64" width="220" color="surface-container">
-      <v-list nav class="nav-list">
+    <v-navigation-drawer
+      id="launcher-nav"
+      :model-value="!small || drawerOpen"
+      :temporary="small"
+      :mobile-breakpoint="0"
+      disable-resize-watcher
+      :rail="rail"
+      rail-width="64"
+      width="176"
+      class="launcher-nav"
+      color="surface"
+      @update:model-value="drawerOpen = $event"
+    >
+      <template #prepend>
+        <div class="launcher-brand" data-tauri-drag-region>
+          <img src="/icons/ArisPixel.svg" width="32" height="32" alt="" draggable="false" />
+          <span v-if="!rail">Ar1s Launcher</span>
+        </div>
+      </template>
+      <v-list nav class="nav-list" bg-color="transparent">
         <v-list-item
-          prepend-icon="mdi-minecraft"
-          :title="t('nav.launch')"
-          :aria-label="t('nav.launch')"
-          to="/"
-          class="nav-item mb-1"
-        >
-          <v-tooltip activator="parent" location="right" :disabled="!rail">{{ t('nav.launch') }}</v-tooltip>
-        </v-list-item>
-        <v-list-item
-          prepend-icon="mdi-download"
-          :title="t('nav.download')"
-          :aria-label="t('nav.download')"
-          to="/download"
-          class="nav-item mb-1"
-        >
-          <v-tooltip activator="parent" location="right" :disabled="!rail">
-            {{ t('nav.download') }} <kbd class="shortcut-key">Ctrl+D</kbd>
-          </v-tooltip>
-        </v-list-item>
-        <v-list-item
-          prepend-icon="mdi-plus-circle-outline"
-          :title="t('nav.addInstance')"
-          :aria-label="t('nav.addInstance')"
-          to="/add-instance"
-          class="nav-item mb-1"
-        >
-          <v-tooltip activator="parent" location="right" :disabled="!rail">
-            {{ t('nav.addInstance') }} <kbd class="shortcut-key">Ctrl+N</kbd>
-          </v-tooltip>
-        </v-list-item>
-        <v-list-item
-          prepend-icon="mdi-folder-multiple-outline"
-          :title="t('nav.instanceList')"
-          :aria-label="t('nav.instanceList')"
-          to="/instance-manager"
+          v-for="item in navItems"
+          :key="item.to"
+          :prepend-icon="item.icon"
+          :title="item.title"
+          :aria-label="item.title"
+          :aria-current="route.path === item.to ? 'page' : undefined"
+          :active="currentSection === item.to"
+          :to="item.to"
           class="nav-item"
         >
           <v-tooltip activator="parent" location="right" :disabled="!rail">
-            {{ t('nav.instanceList') }} <kbd class="shortcut-key">Ctrl+I</kbd>
+            {{ item.title }} <kbd v-if="item.keys" class="shortcut-key">{{ item.keys }}</kbd>
           </v-tooltip>
         </v-list-item>
       </v-list>
 
-      <template v-slot:append>
-        <v-list nav class="nav-list">
+      <template #append>
+        <v-list nav class="nav-list nav-bottom" bg-color="transparent">
           <v-list-item
             prepend-icon="mdi-cog-outline"
             :title="t('nav.settings')"
             :aria-label="t('nav.settings')"
+            :aria-current="route.path === '/settings' ? 'page' : undefined"
             to="/settings"
             class="nav-item"
           >
@@ -258,27 +263,47 @@ onUnmounted(() => {
       </template>
     </v-navigation-drawer>
 
-    <v-app-bar class="titlebar" data-tauri-drag-region elevation="0" color="surface">
-      <template v-slot:prepend>
-        <v-app-bar-nav-icon :aria-label="t('nav.toggleSidebar')" @click="toggleRail" data-tauri-no-drag />
-      </template>
-      <v-app-bar-title class="font-weight-bold">Ar1s Launcher</v-app-bar-title>
+    <v-app-bar class="titlebar" data-tauri-drag-region height="44" elevation="0" color="surface">
+      <v-btn
+        icon="mdi-menu"
+        size="small"
+        class="ml-3"
+        variant="text"
+        :aria-label="t('nav.toggleSidebar')"
+        aria-controls="launcher-nav"
+        :aria-expanded="small ? drawerOpen : !rail"
+        @click="toggleRail"
+        data-tauri-no-drag
+      />
+      <h1 class="page-title">{{ pageTitle }}</h1>
       <v-spacer />
+      <v-btn
+        icon
+        size="small"
+        data-tauri-no-drag
+        variant="text"
+        :aria-label="t('shell.shortcutsTitle')"
+        @click="shortcutHelpVisible = true"
+      >
+        <v-icon size="20">mdi-keyboard-outline</v-icon>
+        <v-tooltip activator="parent" location="bottom">{{ t('shell.shortcutsTitle') }} · Ctrl+/</v-tooltip>
+      </v-btn>
 
       <v-btn
         icon
         data-tauri-no-drag
         :aria-label="isDarkMode ? t('shell.lightMode') : t('shell.darkMode')"
         @click="toggleTheme"
-        class="theme-toggle-btn mr-1"
+        size="small"
         variant="text"
       >
-        <v-icon>{{ isDarkMode ? 'mdi-weather-sunny' : 'mdi-weather-night' }}</v-icon>
+        <v-icon size="19">{{ isDarkMode ? 'mdi-weather-sunny' : 'mdi-weather-night' }}</v-icon>
         <v-tooltip activator="parent" location="bottom">
           {{ isDarkMode ? t('shell.lightMode') : t('shell.darkMode') }}
         </v-tooltip>
       </v-btn>
 
+      <span class="control-divider" />
       <v-btn
         icon
         :aria-label="t('shell.minimize')"
@@ -305,16 +330,14 @@ onUnmounted(() => {
         data-tauri-no-drag
         @click="windowControls.close()"
         variant="text"
-        class="close-btn"
+        class="window-control-btn close-btn me-0"
       >
         <v-icon size="20">mdi-close</v-icon>
       </v-btn>
     </v-app-bar>
 
-    <v-main>
-      <router-view v-slot="{ Component }">
-        <component :is="Component" />
-      </router-view>
+    <v-main scrollable>
+      <router-view />
     </v-main>
 
     <GlobalDownloadStatus />
@@ -342,65 +365,120 @@ onUnmounted(() => {
 </template>
 
 <style>
-:root {
-  color-scheme: light dark;
+.v-main__scroller {
+  container: workspace / inline-size;
 }
 
-.v-application {
-  background-color: rgb(var(--v-theme-background)) !important;
+.launcher-nav,
+.titlebar {
+  border-color: var(--app-line);
 }
 
-.v-main {
-  --v-layout-top: 0px !important;
-  height: calc(100vh - 64px);
-  margin-top: 64px;
-  overflow-y: auto;
-  overflow-x: hidden;
+.titlebar {
+  border-block-end: 1px solid var(--app-line);
 }
 
-.titlebar .v-toolbar__content {
+.titlebar .v-toolbar__content,
+.launcher-brand > * {
   pointer-events: none;
 }
 
-.titlebar .v-btn,
-.titlebar .v-app-bar-nav-icon {
+.titlebar .v-btn {
   pointer-events: auto;
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
+.page-title {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  margin-inline-start: 10px;
+}
+
+.launcher-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  block-size: 44px;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.25px;
+  user-select: none;
+}
+
+.launcher-brand img {
+  image-rendering: pixelated;
 }
 
 .nav-list {
-  padding: 8px;
+  padding: 16px 10px;
 }
 
-.v-list-item.nav-item {
-  --v-list-prepend-gap: 0;
-  padding: 0 12px;
-  min-height: 48px;
-  margin-bottom: 4px;
-  overflow: hidden;
+.nav-bottom {
+  padding-block: 10px;
+  border-block-start: 1px solid var(--app-line);
+  border-radius: 0;
 }
 
-.nav-item > .v-list-item__prepend {
-  margin-inline-end: 12px;
+.nav-list .nav-item {
+  min-height: 42px;
+  padding-inline: 11px;
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
+.nav-list .nav-item + .nav-item {
+  margin-block-start: 5px;
+}
+
+.nav-item .v-list-item-title {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.nav-item .v-icon {
+  font-size: 21px;
+  opacity: 1;
 }
 
 .nav-item.v-list-item--active {
-  background: rgb(var(--v-theme-secondary-container));
-  color: rgb(var(--v-theme-on-secondary-container));
+  background: var(--app-accent-soft);
+  color: rgb(var(--v-theme-primary));
 }
 
-.nav-item.v-list-item--active .v-icon {
-  color: rgb(var(--v-theme-on-secondary-container));
+.nav-item.v-list-item--active .v-list-item-title {
+  font-weight: 700;
 }
 
-/* rail 模式只隐藏文字，布局与展开模式完全一致 */
+.nav-item.v-list-item--active:not(:hover, :focus-visible) .v-list-item__overlay {
+  opacity: 0;
+}
+
+.nav-item.v-list-item--active::after {
+  content: '';
+  position: absolute;
+  inset: auto auto auto 0;
+  opacity: 1;
+  border: none;
+  block-size: 18px;
+  inline-size: 3px;
+  border-radius: 3px;
+  background: currentColor;
+}
+
 .v-navigation-drawer--rail .nav-item > .v-list-item__content {
   display: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .theme-toggle-btn:hover {
-    transform: rotate(30deg);
-  }
+.control-divider {
+  block-size: 18px;
+  border-inline-start: 1px solid var(--app-line);
+  margin-inline: 10px;
+}
+
+.titlebar .window-control-btn {
+  width: 42px;
+  height: 100%;
+  border-radius: 0;
 }
 
 .titlebar .close-btn:hover {
@@ -408,20 +486,13 @@ onUnmounted(() => {
   color: rgb(var(--v-theme-on-error));
 }
 
-.titlebar .window-control-btn:hover {
-  background-color: rgba(var(--v-theme-on-surface), 0.08);
-}
-
-.v-app .surface-container {
-  background-color: rgb(var(--v-theme-surface-container));
-}
-
-.v-app .surface-container-high {
-  background-color: rgb(var(--v-theme-surface-container-high));
-}
-
-.v-app .surface-container-highest {
-  background-color: rgb(var(--v-theme-surface-container-highest));
+@media (height < 355px) {
+  .nav-list {
+    padding-block: 4px;
+  }
+  .nav-list .nav-item {
+    min-height: 32px;
+  }
 }
 
 .shortcut-key {

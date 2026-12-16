@@ -35,7 +35,7 @@ const CHROMA_RATIO = {
 } as const;
 
 /** 中性色只染一丝种子色相，彩度上限避免背景泛色 */
-const NEUTRAL_MAX = 5.5;
+const NEUTRAL_MAX = 2.8;
 const NEUTRAL_VARIANT_MAX = 8;
 
 /** D65 白点 */
@@ -201,16 +201,16 @@ export function buildTheme(seed: string): ThemePalette {
 
       ...SHARED.light,
 
-      background: neutral(98),
+      background: neutral(96.5),
       'on-background': neutral(10),
-      surface: neutral(98),
+      surface: neutral(100),
       'on-surface': neutral(10),
       'surface-variant': neutralVariant(90),
       'on-surface-variant': neutralVariant(30),
-      'surface-container': neutral(94),
-      'surface-container-high': neutral(92),
-      'surface-container-highest': neutral(90),
-      'surface-container-low': neutral(96),
+      'surface-container': neutral(100),
+      'surface-container-high': neutral(96),
+      'surface-container-highest': neutral(93),
+      'surface-container-low': neutral(98),
       'surface-container-lowest': neutral(100),
       outline: neutralVariant(50),
       'outline-variant': neutralVariant(80),
@@ -233,15 +233,15 @@ export function buildTheme(seed: string): ThemePalette {
 
       ...SHARED.dark,
 
-      background: neutral(6),
+      background: neutral(7),
       'on-background': neutral(90),
-      surface: neutral(6),
+      surface: neutral(11),
       'on-surface': neutral(90),
       'surface-variant': neutralVariant(30),
       'on-surface-variant': neutralVariant(80),
-      'surface-container': neutral(12),
-      'surface-container-high': neutral(17),
-      'surface-container-highest': neutral(22),
+      'surface-container': neutral(13),
+      'surface-container-high': neutral(18),
+      'surface-container-highest': neutral(23),
       'surface-container-low': neutral(10),
       'surface-container-lowest': neutral(4),
       outline: neutralVariant(60),

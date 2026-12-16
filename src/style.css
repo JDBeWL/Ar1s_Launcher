@@ -161,17 +161,9 @@ h4 + p {
   transform: translateY(0.5px);
 }
 
-.card-head-row .v-icon {
-  transform: translateY(0.75px);
-}
-
-.card-head-row .text-body-small {
-  transform: translateY(-0.5px);
-}
-
 /* @layer 层序兜底：根因修复见 index.html 顶部。这两处仍受「utilities 层永远晚于组件层」影响，用未分层声明压住（无层优先于任何层）
    .d-flex / .align-center 没有 !important，层序一被打乱就静默失效，居中的行退回 stretch、行内文字被顶到拉伸框上方
-   .rounded-xl 会盖掉 VBtnGroup 自己的 border-radius: 0，把分段控件拆成一串独立药丸，所以每段压平、只留容器外框 */
+   .rounded-lg 会盖掉 VBtnGroup 自己的 border-radius: 0，把分段控件拆成一串独立药丸，所以每段压平、只留容器外框 */
 .d-flex.align-center {
   align-items: center;
 }
@@ -190,7 +182,7 @@ h4 + p {
   border-end-end-radius: inherit;
 }
 
-/* 纯图标段只有 width: 36px，塞在 40px 高的胶囊里显得局促，按 MD3 给到 48px 最小宽度 */
+/* 纯图标段留足点击空间 */
 .v-btn-toggle > .v-btn--icon {
   min-width: 48px;
 }
@@ -245,17 +237,6 @@ h4 + p {
     background: rgba(var(--v-theme-on-surface), 0.45);
     background-clip: content-box;
   }
-}
-
-/* 已安装是状态不是操作：用静态药丸代替 disabled 按钮，避免被禁用态压到读不出来 */
-.install-state {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  border-radius: 999px;
-  background: rgba(var(--v-theme-success), 0.16);
-  color: rgb(var(--v-theme-success));
 }
 
 /* 键盘焦点指示器：Vuetify 默认只给 12% 状态层，达不到 WCAG 2.4.13 的可辨识度 */
@@ -340,7 +321,131 @@ h4 + p {
   margin: 0;
 }
 
+/* 桌面布局以可用内容宽度为准，侧栏收放时与窗口缩放共用同一套断点。 */
+.v-application,
+.v-overlay {
+  --app-line: rgba(var(--v-theme-on-surface), 0.1);
+  --app-muted: color-mix(in srgb, rgb(var(--v-theme-on-surface-variant)) 80%, rgb(var(--v-theme-surface)));
+  --app-accent-soft: rgba(var(--v-theme-primary), 0.1);
+  --app-radius: 14px;
+  --app-gutter: clamp(14px, 2.2vw, 28px);
+}
+
 .page-container {
-  max-width: 1200px;
-  margin: 0 auto;
+  max-width: 1240px;
+  margin-inline: auto;
+  padding: var(--app-gutter);
+}
+
+.v-card.rounded-lg {
+  border-radius: var(--app-radius);
+}
+
+.v-card.bg-surface-container {
+  border: 1px solid var(--app-line);
+  box-shadow: 0 2px 4px rgba(var(--v-theme-on-surface), 0.025);
+}
+
+.v-field--variant-outlined {
+  font-size: 0.875rem;
+  background: rgb(var(--v-theme-surface));
+  --v-field-padding-start: 12px;
+  --v-field-padding-end: 12px;
+}
+
+.v-field--variant-outlined .v-label {
+  font-size: inherit;
+}
+
+.v-field--variant-outlined.v-field--no-label input::placeholder {
+  color: var(--app-muted);
+  opacity: 1;
+}
+
+.v-field--variant-outlined .v-field-label--floating {
+  font-size: 0.75rem;
+}
+
+.v-field--variant-outlined:not(.v-field--focused, .v-field--error) .v-field__outline {
+  --v-field-border-opacity: 0.2;
+}
+
+.v-field--variant-outlined:not(.v-field--focused, .v-field--error):hover .v-field__outline {
+  --v-field-border-opacity: 0.48;
+}
+
+.v-field--variant-outlined .v-field__prepend-inner > .v-icon,
+.v-field--variant-outlined .v-select__menu-icon {
+  font-size: 19px;
+  opacity: 0.7;
+}
+
+.v-btn--variant-elevated {
+  box-shadow: none;
+}
+
+.toolbar-refresh {
+  height: 40px;
+  width: 40px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.2);
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
+.v-btn.v-btn--disabled:not(.v-btn--variant-text, .v-btn--variant-plain) {
+  background: rgb(var(--v-theme-surface-container-highest));
+  color: var(--app-muted);
+  opacity: 1;
+}
+
+.v-btn--disabled .v-btn__overlay {
+  display: none;
+}
+
+.v-btn-toggle.segmented-control {
+  display: flex;
+  gap: 3px;
+  height: 40px;
+  max-inline-size: 100%;
+  padding: 4px;
+  background-color: rgb(var(--v-theme-surface-container-high));
+  border-radius: 10px;
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
+.segmented-control.v-btn-toggle > .v-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding-inline: 12px;
+  border-radius: 7px;
+  font-size: 0.8125rem;
+}
+
+.segmented-control > .v-btn--active {
+  background-color: rgb(var(--v-theme-surface));
+  box-shadow: 0 1px 4px rgba(20, 18, 39, 0.13);
+  font-weight: 700;
+}
+
+.segmented-control > .v-btn--active:not(:hover, :focus-visible) .v-btn__overlay {
+  opacity: 0;
+}
+
+.segmented-control > .v-btn--disabled.v-btn--variant-text {
+  opacity: 0.55;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--item-width, 250px)), 1fr));
+  gap: 12px;
+}
+
+@media (forced-colors: active) {
+  .nav-item.v-list-item--active,
+  .segmented-control > .v-btn--active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

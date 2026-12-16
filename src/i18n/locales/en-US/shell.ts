@@ -2,7 +2,7 @@
 export default {
   nav: {
     launch: 'Launch',
-    download: 'Download',
+    download: 'Downloads',
     addInstance: 'Add instance',
     instanceList: 'Instances',
     settings: 'Settings',

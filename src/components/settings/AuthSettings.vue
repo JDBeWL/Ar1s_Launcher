@@ -157,13 +157,9 @@ onMounted(async () => {
         <v-btn-toggle
           :model-value="authStore.authType"
           mandatory
-          border
-          divided
-          rounded="pill"
-          density="comfortable"
           variant="text"
           color="primary"
-          class="auth-toggle"
+          class="segmented-control"
           @update:model-value="switchAuthType($event as 'offline' | 'microsoft')"
         >
           <v-btn value="offline">

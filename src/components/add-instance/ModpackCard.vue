@@ -17,12 +17,6 @@ function formatNumber(num: number): string {
   return num.toString();
 }
 
-function truncateText(text: string, length: number): string {
-  if (!text) return '';
-  if (text.length <= length) return text;
-  return text.substring(0, length) + '...';
-}
-
 const ALLOWED_IMAGE_HOSTS = new Set(['cdn.modrinth.com', 'assets.modrinth.com', 'api-file.tudouai.cn']);
 
 function sanitizeModrinthImageUrl(url: string | null | undefined): string {
@@ -44,13 +38,16 @@ const iconUrl = computed(() => sanitizeModrinthImageUrl(props.modpack.icon_url))
   <v-card
     variant="flat"
     color="surface-container"
-    class="modpack-card h-100"
+    class="modpack-card"
+    tag="button"
+    type="button"
+    :aria-label="modpack.title"
     :class="{ 'modpack-card--selected': selected }"
     @click="emit('select', modpack)"
   >
-    <v-card-text class="pa-4">
+    <v-card-text class="pack-body">
       <div class="d-flex align-start mb-3">
-        <v-avatar size="56" rounded="lg" class="mr-3 flex-shrink-0" color="secondary-container">
+        <v-avatar size="46" rounded="lg" class="pack-art mr-3 flex-shrink-0" color="secondary-container">
           <v-img v-if="iconUrl" :src="iconUrl" cover>
             <template #error>
               <div class="d-flex align-center justify-center w-100 h-100">
@@ -62,33 +59,32 @@ const iconUrl = computed(() => sanitizeModrinthImageUrl(props.modpack.icon_url))
         </v-avatar>
 
         <div class="flex-grow-1 min-width-0">
-          <div class="text-title-medium font-weight-bold text-truncate">{{ modpack.title }}</div>
-          <div class="text-body-small text-on-surface-variant">{{ modpack.author }}</div>
+          <h3 class="pack-title" :title="modpack.title">{{ modpack.title }}</h3>
+          <div class="text-body-small text-on-surface-variant text-truncate">{{ modpack.author }}</div>
         </div>
       </div>
 
       <div class="text-body-medium text-on-surface-variant mb-3 modpack-desc">
-        {{ truncateText(modpack.description, 80) }}
+        {{ modpack.description }}
       </div>
 
-      <div class="d-flex flex-wrap ga-1 mb-3">
+      <div class="pack-meta">
         <v-chip
           v-for="loader in modpack.loaders.slice(0, 2)"
           :key="loader"
-          size="small"
+          size="x-small"
           color="primary"
           variant="tonal"
         >
           {{ loader }}
         </v-chip>
-        <v-chip v-if="modpack.game_versions.length > 0" size="small" color="secondary" variant="tonal">
+        <v-chip v-if="modpack.game_versions.length > 0" size="x-small" color="secondary" variant="tonal">
           {{ modpack.game_versions[0] }}
         </v-chip>
-      </div>
-
-      <div class="d-flex align-center text-body-small text-on-surface-variant">
-        <v-icon size="16" class="mr-1">mdi-download</v-icon>
-        <span>{{ formatNumber(modpack.downloads) }}</span>
+        <div class="d-flex align-center ml-auto text-body-small text-on-surface-variant">
+          <v-icon size="16" class="mr-1">mdi-download</v-icon>
+          <span>{{ formatNumber(modpack.downloads) }}</span>
+        </div>
       </div>
     </v-card-text>
   </v-card>
@@ -96,28 +92,55 @@ const iconUrl = computed(() => sanitizeModrinthImageUrl(props.modpack.icon_url))
 
 <style scoped>
 .modpack-card {
+  display: flex;
   cursor: pointer;
-  transition: border-color 0.2s ease;
-  border: 1px solid transparent;
+  text-align: start;
 }
 
-.modpack-card:hover {
-  border-color: rgb(var(--v-theme-outline-variant));
+.modpack-card:is(:hover, :focus-visible, .modpack-card--selected) {
+  border-color: rgba(var(--v-theme-primary), 0.55);
 }
 
-.modpack-card--selected {
-  border: 2px solid rgb(var(--v-theme-primary));
+.pack-body {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  min-width: 0;
+}
+
+.pack-art {
+  border-radius: 10px;
 }
 
 .min-width-0 {
   min-width: 0;
 }
 
+.pack-title,
 .modpack-desc {
   display: -webkit-box;
   -webkit-line-clamp: 2;
+  line-clamp: 2;
   -webkit-box-orient: vertical;
-  overflow: hidden;
-  line-height: 1.5;
+  overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.pack-title {
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  margin-block-end: 3px;
+}
+
+.modpack-desc {
+  line-height: 1.55;
+}
+
+.pack-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-block-start: auto;
 }
 </style>

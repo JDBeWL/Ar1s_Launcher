@@ -8,7 +8,7 @@
 import type { ThemePreset } from './md3';
 
 export const THEME_PRESETS: ThemePreset[] = [
-  { id: 'indigo', seed: '#6750A4' },
+  { id: 'indigo', seed: '#6951D1' },
   { id: 'ocean', seed: '#0B57D0' },
   { id: 'sky', seed: '#00639B' },
   { id: 'emerald', seed: '#006A60' },

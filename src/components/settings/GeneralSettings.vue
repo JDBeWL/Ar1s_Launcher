@@ -197,13 +197,7 @@ onUnmounted(() => {
           <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-folder-outline</v-icon>
           <span class="text-title-medium">{{ t('settings.general.gameDirTitle') }}</span>
         </div>
-        <v-text-field
-          density="comfortable"
-          v-model="gameDir"
-          :label="t('settings.general.gameDirLabel')"
-          readonly
-          hide-details
-        >
+        <v-text-field v-model="gameDir" :label="t('settings.general.gameDirLabel')" readonly hide-details>
           <template #append-inner>
             <v-btn
               icon
@@ -217,10 +211,8 @@ onUnmounted(() => {
           </template>
         </v-text-field>
       </v-card-text>
-    </v-card>
-
-    <v-card variant="flat" color="surface-container" class="mb-4">
-      <v-card-text class="pa-4">
+      <v-divider class="mx-4" />
+      <v-card-text class="pa-4 pt-2">
         <div class="d-flex align-center justify-space-between mb-1">
           <div class="d-flex align-center">
             <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-folder-multiple-outline</v-icon>
@@ -235,7 +227,7 @@ onUnmounted(() => {
             color="primary"
           />
         </div>
-        <p class="text-body-medium text-on-surface-variant mb-0">
+        <p class="text-body-small text-on-surface-variant">
           {{ t('settings.general.isolationHint') }}
         </p>
 
@@ -247,12 +239,12 @@ onUnmounted(() => {
 
     <v-card variant="flat" color="surface-container" class="mb-4">
       <v-card-text class="pa-4">
-        <div class="d-flex align-center mb-4">
+        <div class="d-flex align-center mb-2">
           <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-download-outline</v-icon>
           <span class="text-title-medium">{{ t('settings.general.downloadTitle') }}</span>
         </div>
 
-        <div class="mb-5">
+        <div class="mb-4">
           <div class="d-flex align-center justify-space-between mb-2">
             <span class="text-body-medium">{{ t('settings.general.downloadThreads') }}</span>
             <v-text-field
@@ -296,7 +288,6 @@ onUnmounted(() => {
             v-model="settingsStore.downloadMirror"
             :items="downloadMirrorOptions"
             :aria-label="t('settings.general.mirrorTitle')"
-            density="comfortable"
             variant="outlined"
             hide-details
           />
@@ -316,7 +307,6 @@ onUnmounted(() => {
           <span class="text-title-medium">{{ t('settings.uiLanguage.title') }}</span>
         </div>
         <v-select
-          density="comfortable"
           :model-value="uiLanguageStore.current"
           :items="interfaceLanguages"
           item-title="title"
@@ -336,7 +326,6 @@ onUnmounted(() => {
           <span class="text-title-medium">{{ t('settings.general.gameLanguageTitle') }}</span>
         </div>
         <v-select
-          density="comfortable"
           v-model="gameLanguage"
           :items="gameLanguages"
           item-title="title"

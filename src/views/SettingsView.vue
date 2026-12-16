@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useDisplay } from 'vuetify';
-import { ref, computed, defineAsyncComponent } from 'vue';
+import { ref, computed, defineAsyncComponent, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const GeneralSettings = defineAsyncComponent(() => import('../components/settings/GeneralSettings.vue'));
@@ -12,7 +12,16 @@ const AdvancedSettings = defineAsyncComponent(() => import('../components/settin
 
 const { t } = useI18n();
 
-const activeSection = ref('general');
+const props = withDefaults(defineProps<{ section?: 'general' | 'auth' }>(), { section: 'general' });
+const activeSection = ref<string>(props.section);
+const content = ref<HTMLElement>();
+watch(
+  () => props.section,
+  (section) => (activeSection.value = section),
+);
+watch(activeSection, () => {
+  if (content.value) content.value.scrollTop = 0;
+});
 const { width } = useDisplay();
 const isSmallScreen = computed(() => width.value < 768);
 
@@ -29,10 +38,6 @@ const sections = computed(() => [
 <template>
   <div class="settings-container" :class="{ compact: isSmallScreen }">
     <div class="settings-nav">
-      <div class="nav-header pa-4">
-        <h1 class="text-headline-small font-weight-bold">{{ t('settings.title') }}</h1>
-        <p class="text-body-medium text-on-surface-variant mt-1">{{ t('settings.subtitle') }}</p>
-      </div>
       <v-tabs
         v-if="isSmallScreen"
         v-model="activeSection"
@@ -51,21 +56,22 @@ const sections = computed(() => [
           {{ section.title }}
         </v-tab>
       </v-tabs>
-      <v-list v-else nav density="comfortable" class="px-2" bg-color="transparent">
+      <v-list v-else nav density="comfortable" bg-color="transparent">
         <v-list-item
           v-for="section in sections"
           :key="section.id"
           :active="activeSection === section.id"
           :prepend-icon="section.icon"
           :title="section.title"
-          class="mb-1 settings-nav-item"
+          class="settings-nav-item"
+          :aria-current="activeSection === section.id ? 'true' : undefined"
           @click="activeSection = section.id"
         />
       </v-list>
     </div>
 
-    <div class="settings-content">
-      <div class="content-wrapper" :class="isSmallScreen ? 'pa-4' : 'pa-6'">
+    <div ref="content" class="settings-content">
+      <div class="content-wrapper">
         <GeneralSettings v-if="activeSection === 'general'" />
         <AuthSettings v-else-if="activeSection === 'auth'" />
         <JavaSettings v-else-if="activeSection === 'java'" />
@@ -80,60 +86,107 @@ const sections = computed(() => [
 <style scoped>
 .settings-container {
   display: flex;
-  height: calc(100vh - 64px);
-  overflow: hidden;
-}
-
-.compact {
-  flex-direction: column;
-}
-
-.compact .settings-nav {
-  width: 100%;
-  margin: 0;
-  background: transparent;
-  border-radius: 0;
-  max-height: none;
-}
-
-.compact .nav-header {
-  padding-bottom: 0 !important;
-  border-bottom: none;
+  gap: 16px;
+  max-width: 1170px;
+  margin-inline: auto;
+  block-size: 100%;
+  padding-inline-start: var(--app-gutter);
 }
 
 .settings-nav {
-  width: 220px;
-  min-width: 220px;
-  background-color: rgb(var(--v-theme-surface-container));
+  flex: 0 0 clamp(158px, 22cqi, 188px);
+  align-self: flex-start;
+  margin-block: var(--app-gutter);
+  max-height: calc(100% - 2 * var(--app-gutter));
   overflow-y: auto;
-  margin: 12px 0 12px 12px;
-  border-radius: 16px;
-  max-height: calc(100vh - 64px - 24px);
+  background: rgb(var(--v-theme-surface-container));
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius);
 }
 
-.nav-header {
-  border-bottom: 1px solid rgb(var(--v-theme-outline-variant));
-  border-radius: 16px 16px 0 0;
+.settings-nav-item {
+  min-height: 40px;
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
+.settings-nav-item + .settings-nav-item {
+  margin-block-start: 4px;
+}
+
+.settings-nav-item :deep(.v-icon) {
+  font-size: 19px;
+  opacity: 1;
+}
+
+.settings-nav-item :deep(.v-list-item-title) {
+  font-size: 0.8125rem;
 }
 
 .settings-nav-item.v-list-item--active {
-  background: rgb(var(--v-theme-secondary-container));
-  color: rgb(var(--v-theme-on-secondary-container));
+  color: rgb(var(--v-theme-primary));
+  background: var(--app-accent-soft);
+}
+
+.settings-nav-item.v-list-item--active :deep(.v-list-item-title) {
+  font-weight: 700;
+}
+
+.settings-nav-item.v-list-item--active:not(:hover, :focus-visible) :deep(.v-list-item__overlay) {
+  opacity: 0;
 }
 
 .settings-content {
   flex: 1;
   overflow-y: auto;
+  padding-inline-end: var(--app-gutter);
 }
 
 .content-wrapper {
-  max-width: 900px;
+  padding-block: var(--app-gutter);
+}
+
+.compact {
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+}
+
+.compact .settings-nav {
+  flex: none;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  border-block-end: 1px solid var(--app-line);
+}
+
+.compact .settings-nav :deep(.v-slide-group__container) {
+  scrollbar-width: none;
+}
+
+.compact .settings-content {
+  padding-inline-start: var(--app-gutter);
 }
 </style>
 
 <style>
-.settings-group {
-  margin-bottom: 32px;
+.settings-content .settings-group > .v-card {
+  margin-block-end: 12px;
+}
+
+.settings-group .text-title-medium {
+  font-weight: 700;
+  font-size: 0.9375rem;
+}
+
+.settings-group .v-card-text > .d-flex > .v-icon:first-child,
+.settings-group .v-card-text > .d-flex > .d-flex:first-child > .v-icon:first-child {
+  color: rgb(var(--v-theme-primary));
+}
+
+.settings-group p:not([class*='mt-']) {
+  margin-block-start: 0;
 }
 
 /* Vuetify 把 v-alert 的 prepend 图标默认垂直居中，多行提示需手动钉到首行 */

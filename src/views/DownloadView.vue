@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, computed, onUnmounted, watch, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
+import VersionFilter from '@/components/VersionFilter.vue';
+import BlockIcon from '@/components/BlockIcon.vue';
 import { useDownloadStore } from '@/stores/downloadStore';
 import { useSettingsStore } from '@/stores/settings';
 import { useNotificationStore } from '@/stores/notificationStore';
@@ -19,7 +21,7 @@ const { t } = useI18n();
 const allVersions = ref<MinecraftVersion[]>([]);
 const loading = ref(false);
 const loadError = ref(false);
-const searchQuery = ref('');
+const searchQuery = ref<string | null>('');
 const versionType = ref('release');
 const sortOrder = ref('newest');
 const batchSize = 24;
@@ -31,17 +33,6 @@ const formatDateTime = (value: string) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return t('download.unknownReleaseDate');
   return date.toLocaleDateString();
-};
-
-const getVersionIcon = (type: string) => {
-  switch (type) {
-    case 'release':
-      return '/icons/grass_block.svg';
-    case 'snapshot':
-      return '/icons/dirt_path.svg';
-    default:
-      return '/icons/snow_grass.svg';
-  }
 };
 
 const getVersionTypeName = (type: string) => {
@@ -56,17 +47,6 @@ const getVersionTypeName = (type: string) => {
       return 'Beta';
     default:
       return t('common.unknown');
-  }
-};
-
-const getVersionChipColor = (type: string) => {
-  switch (type) {
-    case 'release':
-      return 'primary';
-    case 'snapshot':
-      return 'warning';
-    default:
-      return 'secondary';
   }
 };
 
@@ -102,9 +82,9 @@ async function startDownload(versionId: string) {
 }
 
 const filteredVersions = computed(() => {
-  let filtered = allVersions.value.filter((version) => {
-    const matchesSearch =
-      searchQuery.value === '' || version.id.toLowerCase().includes(searchQuery.value.toLowerCase());
+  const query = searchQuery.value?.trim().toLowerCase();
+  const filtered = allVersions.value.filter((version) => {
+    const matchesSearch = !query || version.id.toLowerCase().includes(query);
     const matchesType = versionType.value === 'all' || version.type === versionType.value;
     return matchesSearch && matchesType;
   });
@@ -162,97 +142,43 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <v-container fluid class="page-container pa-4">
-    <v-card variant="flat" color="surface-container" class="mb-4">
-      <v-card-text class="pa-4">
-        <v-row density="compact" align="center">
-          <v-col cols="12" sm>
-            <v-text-field
-              density="comfortable"
-              v-model="searchQuery"
-              :label="t('download.searchLabel')"
-              hide-details
-              clearable
-              :disabled="isDownloading"
-            >
-              <template #prepend-inner>
-                <v-icon size="20" color="on-surface-variant">mdi-magnify</v-icon>
-              </template>
-            </v-text-field>
-          </v-col>
-          <v-col cols="6" sm="auto">
-            <v-btn-toggle
-              v-model="versionType"
-              mandatory
-              border
-              divided
-              rounded="pill"
-              density="comfortable"
-              variant="text"
-              color="primary"
-              :disabled="isDownloading"
-            >
-              <v-btn value="release">{{ t('download.typeRelease') }}</v-btn>
-              <v-btn value="snapshot">{{ t('download.typeSnapshot') }}</v-btn>
-              <v-btn value="all">{{ t('download.typeAll') }}</v-btn>
-            </v-btn-toggle>
-          </v-col>
-          <v-col cols="6" sm="3">
-            <div class="d-flex align-center ga-2">
-              <v-select
-                density="comfortable"
-                v-model="sortOrder"
-                :aria-label="t('download.sortLabel')"
-                :items="[
-                  { title: t('download.sortNewest'), value: 'newest' },
-                  { title: t('download.sortOldest'), value: 'oldest' },
-                ]"
-                hide-details
-                class="flex-grow-1"
-                :disabled="isDownloading"
-              >
-                <template #prepend-inner>
-                  <v-icon size="20" color="on-surface-variant">mdi-sort</v-icon>
-                </template>
-              </v-select>
-              <v-btn
-                icon
-                variant="tonal"
-                color="secondary"
-                :aria-label="t('download.reloadList')"
-                :loading="loading"
-                :disabled="isDownloading"
-                @click="fetchVersions"
-              >
-                <v-icon size="20">mdi-refresh</v-icon>
-              </v-btn>
-            </div>
-          </v-col>
-        </v-row>
-      </v-card-text>
-    </v-card>
-
-    <template v-if="loading">
-      <v-row density="compact">
-        <v-col v-for="i in 12" :key="i" cols="12" sm="6" md="4">
-          <v-card variant="flat" color="surface-container" class="version-card">
-            <v-card-text class="pa-4">
-              <div class="d-flex align-center justify-space-between mb-3">
-                <div class="d-flex align-center">
-                  <v-skeleton-loader type="avatar" class="mr-3" style="width: 40px; height: 40px" />
-                  <div>
-                    <v-skeleton-loader type="text" style="width: 80px" />
-                    <v-skeleton-loader type="text" style="width: 60px" class="mt-1" />
-                  </div>
-                </div>
-                <v-skeleton-loader type="chip" style="width: 50px" />
-              </div>
-              <v-skeleton-loader type="button" style="width: 100%" />
-            </v-card-text>
-          </v-card>
-        </v-col>
-      </v-row>
-    </template>
+  <v-container fluid class="page-container">
+    <div class="version-toolbar">
+      <v-text-field
+        v-model="searchQuery"
+        :placeholder="t('download.searchLabel')"
+        :aria-label="t('download.searchLabel')"
+        prepend-inner-icon="mdi-magnify"
+        hide-details
+        clearable
+        :disabled="isDownloading"
+      />
+      <VersionFilter v-model="versionType" :disabled="isDownloading" />
+      <v-select
+        v-model="sortOrder"
+        :aria-label="t('download.sortLabel')"
+        :items="[
+          { title: t('download.sortNewest'), value: 'newest' },
+          { title: t('download.sortOldest'), value: 'oldest' },
+        ]"
+        prepend-inner-icon="mdi-sort"
+        hide-details
+        :disabled="isDownloading"
+      />
+      <v-btn
+        icon="mdi-refresh"
+        variant="text"
+        class="toolbar-refresh"
+        :aria-label="t('download.reloadList')"
+        :title="t('download.reloadList')"
+        :loading="loading"
+        :disabled="isDownloading"
+        @click="fetchVersions"
+      />
+    </div>
+    <div v-if="loading" class="catalog-grid versions">
+      <v-skeleton-loader v-for="i in 12" :key="i" type="list-item-avatar-two-line" />
+    </div>
 
     <div v-else-if="loadError" class="text-center py-12">
       <v-avatar size="80" color="surface-container-high" class="mb-4">
@@ -274,48 +200,40 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
-      <v-row density="compact">
-        <v-col v-for="item in displayedVersions" :key="item.id" cols="12" sm="6" md="4">
-          <v-card variant="flat" color="surface-container" class="version-card h-100">
-            <v-card-text class="pa-4">
-              <div class="d-flex align-center justify-space-between mb-3">
-                <div class="d-flex align-center">
-                  <v-avatar size="40" class="mr-3 version-icon-avatar">
-                    <img :src="getVersionIcon(item.type)" :alt="getVersionTypeName(item.type)" class="version-icon" />
-                  </v-avatar>
-                  <div>
-                    <div class="text-title-small font-weight-bold">{{ item.id }}</div>
-                    <div class="text-body-small text-on-surface-variant">{{ formatDateTime(item.releaseTime) }}</div>
-                  </div>
-                </div>
-                <div class="d-flex align-center ga-2">
-                  <v-chip size="small" :color="getVersionChipColor(item.type)" variant="tonal">
-                    {{ getVersionTypeName(item.type) }}
-                  </v-chip>
-                </div>
-              </div>
-
-              <div v-if="isInstalled(item.id)" class="install-state text-body-medium font-weight-medium">
-                <v-icon size="18" class="mr-2">mdi-check</v-icon>
-                {{ t('download.installed') }}
-              </div>
-              <v-btn
-                v-else
-                variant="tonal"
-                color="primary"
-                block
-                size="small"
-                :disabled="isDownloading"
-                @click="startDownload(item.id)"
-              >
-                <v-icon start size="18">mdi-download</v-icon>
-                {{ t('download.download') }}
-              </v-btn>
-            </v-card-text>
-          </v-card>
-        </v-col>
-      </v-row>
-
+      <div class="catalog-grid versions">
+        <v-card
+          v-for="item in displayedVersions"
+          :key="item.id"
+          variant="flat"
+          color="surface-container"
+          class="version-card"
+        >
+          <BlockIcon :type="item.type" class="version-icon" />
+          <div class="version-info">
+            <div class="version-title">
+              <strong>{{ item.id }}</strong>
+              <span class="version-type">{{ getVersionTypeName(item.type) }}</span>
+            </div>
+            <time class="text-body-small" :datetime="item.releaseTime">{{ formatDateTime(item.releaseTime) }}</time>
+          </div>
+          <span v-if="isInstalled(item.id)" class="installed">
+            <v-icon size="16">mdi-check-circle-outline</v-icon>
+            {{ t('download.installed') }}
+          </span>
+          <v-btn
+            v-else
+            variant="tonal"
+            color="primary"
+            size="small"
+            prepend-icon="mdi-download-outline"
+            :aria-label="`${t('download.download')} ${item.id}`"
+            :disabled="isDownloading"
+            @click="startDownload(item.id)"
+          >
+            {{ t('download.download') }}
+          </v-btn>
+        </v-card>
+      </div>
       <div ref="sentinelRef" class="infinite-scroll-sentinel" />
 
       <div class="text-center text-body-small text-on-surface-variant mt-3">
@@ -330,14 +248,109 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.version-icon-avatar {
-  background: transparent;
+.version-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content 184px 40px;
+  align-items: center;
+  gap: 10px;
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: rgb(var(--v-theme-background));
+  padding-block: 12px 16px;
+  margin-block-start: -12px;
+}
+
+.version-toolbar .segmented-control {
+  background: rgb(var(--v-theme-surface-container-highest));
+}
+
+.versions {
+  --item-width: 300px;
+}
+
+.version-card {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 15px 16px;
 }
 
 .version-icon {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
+  width: 36px;
+}
+
+.version-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.version-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+  font-size: 0.9375rem;
+}
+
+.version-card .v-btn {
+  min-height: 32px;
+  font-size: 0.8125rem;
+}
+
+.version-type {
+  flex: none;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  padding: 2px 6px;
+  color: rgb(var(--v-theme-on-surface-variant));
+  background: rgb(var(--v-theme-surface-container-high));
+  border-radius: 5px;
+}
+
+time {
+  color: var(--app-muted);
+}
+
+.installed {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: rgb(var(--v-theme-success));
+}
+
+@container workspace (width < 670px) {
+  .version-toolbar {
+    grid-template-columns: minmax(0, 1fr) 184px 40px;
+  }
+
+  .version-toolbar > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container workspace (width < 520px) {
+  .version-toolbar {
+    grid-template-columns: minmax(0, 1fr) 154px 40px;
+    gap: 6px;
+  }
+
+  .version-toolbar :deep(.v-field__prepend-inner:has(.mdi-sort)) {
+    display: none;
+  }
+
+  .version-toolbar :deep(.segmented-control .v-btn) {
+    padding-inline: 5px;
+  }
+}
+
+@media (height < 410px) {
+  .version-toolbar {
+    position: static;
+  }
 }
 
 .infinite-scroll-sentinel {

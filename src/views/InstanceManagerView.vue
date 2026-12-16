@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import InstanceCard from '../components/instance/InstanceCard.vue';
+import BlockIcon from '../components/BlockIcon.vue';
 import InstanceAvatar from '../components/instance/InstanceAvatar.vue';
 import ExportModpackDialog from '../components/instance/ExportModpackDialog.vue';
 import { useNotificationStore } from '../stores/notificationStore';
@@ -209,103 +210,56 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <v-container fluid class="page-container pa-4">
-    <div class="d-flex align-center justify-space-between mb-4">
-      <div class="d-flex align-center flex-grow-1 mr-4">
-        <v-text-field
-          v-model="searchQuery"
-          :label="t('instanceManager.searchLabel')"
-          density="comfortable"
-          variant="outlined"
-          hide-details
-          clearable
-          class="search-field"
-          style="max-width: 300px"
-        >
-          <template #prepend-inner>
-            <v-icon size="18" color="on-surface-variant">mdi-magnify</v-icon>
-          </template>
-        </v-text-field>
+  <v-container fluid class="page-container">
+    <div class="instance-toolbar">
+      <v-text-field
+        v-model="searchQuery"
+        :placeholder="t('instanceManager.searchLabel')"
+        :aria-label="t('instanceManager.searchLabel')"
+        prepend-inner-icon="mdi-magnify"
+        hide-details
+        clearable
+      />
 
-        <v-select
-          v-model="sortBy"
-          :aria-label="t('instanceManager.sortLabel')"
-          :items="sortOptions"
-          hide-details
-          density="comfortable"
-          variant="outlined"
-          class="ml-3"
-          style="max-width: 180px"
-        >
-          <template #prepend-inner>
-            <v-icon size="18" color="on-surface-variant">mdi-sort</v-icon>
-          </template>
-        </v-select>
+      <v-select
+        v-model="sortBy"
+        :aria-label="t('instanceManager.sortLabel')"
+        :items="sortOptions"
+        hide-details
+        prepend-inner-icon="mdi-sort"
+      />
 
-        <v-btn-toggle
-          v-model="viewMode"
-          mandatory
-          border
-          divided
-          rounded="pill"
-          density="comfortable"
-          variant="text"
-          color="primary"
-          class="ml-3"
-        >
-          <v-btn value="grid" icon :aria-label="t('instanceManager.gridView')">
-            <v-icon size="18">mdi-view-grid</v-icon>
-          </v-btn>
-          <v-btn value="list" icon :aria-label="t('instanceManager.listView')">
-            <v-icon size="18">mdi-view-list</v-icon>
-          </v-btn>
-        </v-btn-toggle>
-      </div>
-
-      <div class="d-flex align-center ga-2">
-        <v-btn
-          icon
-          variant="tonal"
-          color="secondary"
-          size="small"
-          :aria-label="t('instanceManager.refreshList')"
-          :loading="refreshing"
-          @click="loadInstances"
-        >
-          <v-icon size="20">mdi-refresh</v-icon>
-          <v-tooltip activator="parent" location="bottom">{{ t('instanceManager.refreshList') }}</v-tooltip>
+      <v-btn-toggle v-model="viewMode" mandatory variant="text" color="primary" class="segmented-control">
+        <v-btn value="grid" icon :aria-label="t('instanceManager.gridView')">
+          <v-icon size="18">mdi-view-grid</v-icon>
         </v-btn>
-        <v-btn color="primary" to="/add-instance">
-          <v-icon start size="18">mdi-plus</v-icon>
-          {{ t('instanceManager.newInstance') }}
+        <v-btn value="list" icon :aria-label="t('instanceManager.listView')">
+          <v-icon size="18">mdi-view-list</v-icon>
         </v-btn>
-      </div>
+      </v-btn-toggle>
+      <v-btn
+        icon
+        variant="text"
+        class="toolbar-refresh"
+        :aria-label="t('instanceManager.refreshList')"
+        :loading="refreshing"
+        @click="loadInstances"
+      >
+        <v-icon size="20">mdi-refresh</v-icon>
+        <v-tooltip activator="parent" location="bottom">{{ t('instanceManager.refreshList') }}</v-tooltip>
+      </v-btn>
+      <v-btn color="primary" height="40" to="/add-instance">
+        <v-icon start size="18">mdi-plus</v-icon>
+        {{ t('instanceManager.newInstance') }}
+      </v-btn>
     </div>
 
-    <template v-if="loading">
-      <v-row density="compact">
-        <v-col v-for="i in 6" :key="i" cols="12" sm="6" md="4">
-          <v-card color="surface-container" variant="flat" class="skeleton-card">
-            <v-card-text class="pa-4">
-              <div class="d-flex align-center mb-3">
-                <v-skeleton-loader type="avatar" class="mr-3" style="width: 44px; height: 44px" />
-                <div class="flex-grow-1">
-                  <v-skeleton-loader type="text" style="width: 60%" />
-                  <v-skeleton-loader type="text" style="width: 40%" class="mt-1" />
-                </div>
-              </div>
-              <v-skeleton-loader type="text" style="width: 50%" class="mb-3" />
-              <v-skeleton-loader type="button" style="width: 100%" />
-            </v-card-text>
-          </v-card>
-        </v-col>
-      </v-row>
-    </template>
+    <div v-if="loading" class="catalog-grid instances">
+      <v-skeleton-loader v-for="i in 6" :key="i" type="heading, list-item-two-line, button" />
+    </div>
 
     <div v-else-if="instances.length === 0" class="text-center py-12">
-      <v-avatar size="80" color="surface-container-high" class="mb-4">
-        <v-icon size="40" color="on-surface-variant">mdi-cube-outline</v-icon>
-      </v-avatar>
+      <BlockIcon type="release" class="mx-auto mb-4" width="64" />
       <div class="text-title-large font-weight-medium mb-2">{{ t('instanceManager.emptyTitle') }}</div>
       <div class="text-body-medium text-on-surface-variant mb-4">{{ t('instanceManager.emptyHint') }}</div>
       <v-btn color="primary" to="/add-instance">
@@ -322,21 +276,21 @@ onUnmounted(() => {
       <div class="text-body-medium text-on-surface-variant">{{ t('instanceManager.noMatchHint') }}</div>
     </div>
 
-    <v-row v-else-if="viewMode === 'grid'" density="compact">
-      <v-col v-for="instance in filteredInstances" :key="instance.name" cols="12" sm="6" md="4">
-        <InstanceCard
-          :instance="instance"
-          :launching="launchingInstanceId === instance.id"
-          @launch="launchInstance"
-          @open-folder="openInstanceFolder"
-          @open="openInstanceDetail"
-          @export-diagnostics="exportDiagnostics"
-          @export-modpack="openExportDialog"
-          @rename="openRenameDialog"
-          @delete="openDeleteDialog"
-        />
-      </v-col>
-    </v-row>
+    <div v-else-if="viewMode === 'grid'" class="catalog-grid instances">
+      <InstanceCard
+        v-for="instance in filteredInstances"
+        :key="instance.name"
+        :instance="instance"
+        :launching="launchingInstanceId === instance.id"
+        @launch="launchInstance"
+        @open-folder="openInstanceFolder"
+        @open="openInstanceDetail"
+        @export-diagnostics="exportDiagnostics"
+        @export-modpack="openExportDialog"
+        @rename="openRenameDialog"
+        @delete="openDeleteDialog"
+      />
+    </div>
 
     <v-card v-else color="surface-container" variant="flat">
       <v-list lines="two" bg-color="transparent">
@@ -487,7 +441,29 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.search-field :deep(.v-field) {
-  border-radius: 8px;
+.instance-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 190px 88px 40px auto;
+  gap: 10px;
+  margin-block-end: 16px;
+  align-items: center;
+}
+
+.instance-toolbar .segmented-control {
+  background: rgb(var(--v-theme-surface-container-highest));
+}
+
+.instances {
+  --item-width: 280px;
+}
+
+@container workspace (width < 690px) {
+  .instance-toolbar {
+    grid-template-columns: minmax(0, 1fr) 88px 40px auto;
+  }
+
+  .instance-toolbar > :first-child {
+    grid-column: 1 / -1;
+  }
 }
 </style>

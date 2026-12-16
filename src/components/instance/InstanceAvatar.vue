@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { GameInstance } from '../../types/events';
-import { getLoaderColor, getLoaderIcon } from '../../utils/format';
-
-/** 原版实例统一用项目自带的草方块图标 */
-const VANILLA_ICON = '/icons/grass_block.svg';
+import { getLoaderIcon } from '../../utils/format';
+import BlockIcon from '../BlockIcon.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -17,19 +15,19 @@ const props = withDefaults(
 );
 
 const isVanilla = computed(() => !props.instance.loaderType || props.instance.loaderType === 'None');
-const iconUrl = computed(() => props.instance.iconUrl || (isVanilla.value ? VANILLA_ICON : ''));
-const loaderColor = computed(() => getLoaderColor(props.instance.loaderType));
+const iconUrl = computed(() => props.instance.iconUrl);
 const loaderIcon = computed(() => getLoaderIcon(props.instance.loaderType));
 const glyphSize = computed(() => Math.round(props.size * 0.5));
 </script>
 
 <template>
-  <v-avatar :size="size" :color="iconUrl ? 'transparent' : loaderColor.bgColor">
+  <BlockIcon v-if="isVanilla && !iconUrl" type="release" :width="size" :height="size" />
+  <v-avatar v-else :size="size" :color="iconUrl ? 'transparent' : 'primary-container'" rounded="lg">
     <v-img v-if="iconUrl" :src="iconUrl" cover>
       <template #error>
-        <v-icon :size="glyphSize" :color="loaderColor.color">{{ loaderIcon }}</v-icon>
+        <v-icon :size="glyphSize" color="primary">{{ loaderIcon }}</v-icon>
       </template>
     </v-img>
-    <v-icon v-else :size="glyphSize" :color="loaderColor.color">{{ loaderIcon }}</v-icon>
+    <v-icon v-else :size="glyphSize" color="on-primary-container">{{ loaderIcon }}</v-icon>
   </v-avatar>
 </template>

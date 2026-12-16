@@ -1,8 +1,8 @@
 /** 应用外壳：侧边栏、标题栏、快捷键、主题切换 */
 export default {
   nav: {
-    launch: '启动',
-    download: '下载',
+    launch: '启动游戏',
+    download: '版本下载',
     addInstance: '添加实例',
     instanceList: '实例列表',
     settings: '设置',

@@ -37,9 +37,10 @@ const toneDark = {
 };
 
 const fieldDefaults = {
-  rounded: 'xl',
+  rounded: 'lg',
   variant: 'outlined',
-  density: 'comfortable',
+  density: 'compact',
+  color: 'primary',
 };
 
 const menuProps = {
@@ -75,15 +76,15 @@ const vuetify = createVuetify({
     adapter: createVueI18nAdapter({ i18n, useI18n }),
   },
   defaults: {
-    VBtn: { rounded: 'xl', fontWeight: 500 },
-    VCard: { rounded: 'xl' },
+    VBtn: { rounded: 'lg', fontWeight: 500 },
+    VCard: { rounded: 'lg' },
     VTextField: fieldDefaults,
     VSelect: { ...fieldDefaults, menuProps },
     VAutocomplete: { ...fieldDefaults, menuProps },
     VCombobox: { ...fieldDefaults, menuProps },
     VMenu: { rounded: 'lg', offset: 4, transition: false, location: 'bottom end' },
-    VAlert: { rounded: 'xl' },
-    VDialog: { rounded: 'xl', transition: false },
+    VAlert: { rounded: 'lg' },
+    VDialog: { rounded: 'lg', transition: false },
     VList: { rounded: 'lg' },
     VListItem: { rounded: 'lg' },
   },

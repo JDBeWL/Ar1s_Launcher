@@ -65,21 +65,6 @@ const LOADER_ICONS: Record<string, { list: string; select: string }> = {
   none: { list: 'mdi-minecraft', select: 'mdi-close-circle-outline' },
 };
 
-const LOADER_COLORS: Record<string, { color: string; bgColor: string }> = {
-  forge: { color: 'blue', bgColor: 'blue-container' },
-  fabric: { color: 'red', bgColor: 'red-container' },
-  quilt: { color: 'purple', bgColor: 'purple-container' },
-  neoforge: { color: 'orange', bgColor: 'orange-container' },
-  modded: { color: 'teal', bgColor: 'teal-container' },
-  unknown: { color: 'grey', bgColor: 'grey-container' },
-  none: { color: 'primary', bgColor: 'primary-container' },
-};
-
-export function getLoaderColor(loaderType?: string): { color: string; bgColor: string } {
-  const key = (loaderType || 'none').toLowerCase();
-  return LOADER_COLORS[key] || LOADER_COLORS['none'];
-}
-
 export function getLoaderIcon(loaderType?: string, context: 'list' | 'select' = 'list'): string {
   const key = (loaderType || 'none').toLowerCase();
   const icons = LOADER_ICONS[key];

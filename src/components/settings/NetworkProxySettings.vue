@@ -135,10 +135,7 @@ onMounted(load);
       <v-btn-toggle
         :model-value="mode"
         mandatory
-        border
-        divided
-        rounded="pill"
-        density="comfortable"
+        class="segmented-control"
         variant="text"
         color="primary"
         :disabled="loading || applying"

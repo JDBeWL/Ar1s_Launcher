@@ -8,7 +8,11 @@ import type { RouteRecordRaw } from 'vue-router';
 const routes: RouteRecordRaw[] = [
   { path: '/', component: () => import('../views/HomeView.vue') },
   { path: '/download', component: () => import('../views/DownloadView.vue') },
-  { path: '/settings', component: () => import('../views/SettingsView.vue') },
+  {
+    path: '/settings',
+    component: () => import('../views/SettingsView.vue'),
+    props: (route) => ({ section: route.query.section === 'auth' ? 'auth' : 'general' }),
+  },
   {
     path: '/instance-manager',
     name: 'instance-manager',
@@ -19,7 +23,14 @@ const routes: RouteRecordRaw[] = [
     name: 'instance-detail',
     component: () => import('../views/InstanceDetailView.vue'),
   },
-  { path: '/add-instance', component: () => import('../views/AddInstanceView.vue') },
+  {
+    path: '/add-instance',
+    component: () => import('../views/AddInstanceView.vue'),
+    props: (route) => {
+      const tab = route.query.tab;
+      return { tab: tab === 'online' || tab === 'local' ? tab : 'custom' };
+    },
+  },
   { path: '/install-modpack', component: () => import('../views/InstallModpackView.vue') },
 ];
 

@@ -2,6 +2,8 @@
 import { onMounted, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import BlockIcon from '../BlockIcon.vue';
+import VersionFilter from '../VersionFilter.vue';
 import { useInstanceCreation } from '../../composables/useInstanceCreation';
 import { getLoaderIcon } from '../../utils/format';
 import type { ForgeVersion, LoaderVersionInfo } from '../../types/events';
@@ -82,106 +84,72 @@ onMounted(() => {
 </script>
 
 <template>
-  <div>
-    <v-card color="surface-container" variant="flat" class="mb-4">
-      <v-card-text class="pa-4">
-        <div class="d-flex align-center justify-space-between mb-4">
-          <div class="d-flex align-center">
-            <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-minecraft</v-icon>
-            <span class="text-title-medium">{{ t('customInstall.gameVersionTitle') }}</span>
-          </div>
-          <v-btn-toggle
-            v-model="versionTypeFilter"
-            mandatory
-            border
-            divided
-            rounded="pill"
-            density="comfortable"
-            variant="text"
-            color="primary"
+  <div class="install-grid">
+    <v-card color="surface-container" variant="flat" class="install-form">
+      <section>
+        <div class="section-title">
+          <h2><span>1</span>{{ t('customInstall.gameVersionTitle') }}</h2>
+          <VersionFilter v-model="versionTypeFilter" class="version-filter" />
+        </div>
+        <div class="version-fields">
+          <v-select
+            v-model="selectedVersion"
+            :items="filteredVersions"
+            item-title="id"
+            item-value="id"
+            :loading="loadingVersions"
+            :label="t('customInstall.versionLabel')"
+            hide-details
+            return-object
           >
-            <v-btn value="release">{{ t('customInstall.release') }}</v-btn>
-            <v-btn value="snapshot">{{ t('customInstall.snapshot') }}</v-btn>
-            <v-btn value="all">{{ t('customInstall.all') }}</v-btn>
-          </v-btn-toggle>
+            <template #prepend-inner>
+              <v-icon size="18" color="on-surface-variant">mdi-gamepad-variant</v-icon>
+            </template>
+            <template #item="{ item, props }">
+              <v-list-item v-bind="props">
+                <template #append>
+                  <v-chip size="x-small" :color="item.type === 'release' ? 'success' : 'warning'" variant="tonal">
+                    {{ item.type === 'release' ? t('customInstall.release') : t('customInstall.snapshot') }}
+                  </v-chip>
+                </template>
+              </v-list-item>
+            </template>
+            <template #no-data>
+              <v-list-item>
+                <v-list-item-title class="text-on-surface-variant">
+                  {{ loadingVersions ? t('customInstall.loading') : t('customInstall.noVersionFound') }}
+                </v-list-item-title>
+              </v-list-item>
+            </template>
+          </v-select>
+
+          <v-text-field
+            v-model="searchVersion"
+            :placeholder="t('customInstall.searchLabel')"
+            :aria-label="t('customInstall.searchLabel')"
+            hide-details
+            clearable
+          >
+            <template #prepend-inner>
+              <v-icon size="18" color="on-surface-variant">mdi-magnify</v-icon>
+            </template>
+          </v-text-field>
         </div>
-
-        <v-row density="compact">
-          <v-col cols="12" sm="8">
-            <v-select
-              v-model="selectedVersion"
-              :items="filteredVersions"
-              item-title="id"
-              item-value="id"
-              :label="t('customInstall.versionLabel')"
-              density="comfortable"
-              variant="outlined"
-              hide-details
-              return-object
-            >
-              <template #prepend-inner>
-                <v-icon size="18" color="on-surface-variant">mdi-gamepad-variant</v-icon>
-              </template>
-              <template #item="{ item, props }">
-                <v-list-item v-bind="props">
-                  <template #append>
-                    <v-chip size="x-small" :color="item.type === 'release' ? 'success' : 'warning'" variant="tonal">
-                      {{ item.type === 'release' ? t('customInstall.release') : t('customInstall.snapshot') }}
-                    </v-chip>
-                  </template>
-                </v-list-item>
-              </template>
-              <template #no-data>
-                <v-list-item>
-                  <v-list-item-title class="text-on-surface-variant">
-                    {{ loadingVersions ? t('customInstall.loading') : t('customInstall.noVersionFound') }}
-                  </v-list-item-title>
-                </v-list-item>
-              </template>
-            </v-select>
-          </v-col>
-          <v-col cols="12" sm="4">
-            <v-text-field
-              v-model="searchVersion"
-              :label="t('customInstall.searchLabel')"
-              density="comfortable"
-              variant="outlined"
-              hide-details
-              clearable
-            >
-              <template #prepend-inner>
-                <v-icon size="18" color="on-surface-variant">mdi-magnify</v-icon>
-              </template>
-            </v-text-field>
-          </v-col>
-        </v-row>
-      </v-card-text>
-    </v-card>
-
-    <v-card color="surface-container" variant="flat" class="mb-4">
-      <v-card-text class="pa-4">
-        <div class="d-flex align-center mb-4">
-          <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-puzzle</v-icon>
-          <span class="text-title-medium">{{ t('customInstall.loaderTitle') }}</span>
-          <v-chip size="x-small" class="ml-2" color="secondary" variant="tonal">
-            {{ t('customInstall.optional') }}
-          </v-chip>
-          <v-spacer />
-          <v-fade-transition>
-            <v-progress-circular v-if="loadingAvailableLoaders" indeterminate size="16" width="2" color="primary" />
-          </v-fade-transition>
+      </section>
+      <section>
+        <div class="section-title">
+          <h2>
+            <span>2</span>{{ t('customInstall.loaderTitle') }}
+            <small>{{ t('customInstall.optional') }}</small>
+          </h2>
+          <v-progress-circular v-if="loadingAvailableLoaders" indeterminate size="16" width="2" color="primary" />
         </div>
-
         <v-btn-toggle
           v-model="selectedModLoaderType"
           mandatory
-          border
-          divided
-          rounded="pill"
-          density="comfortable"
           variant="text"
           color="primary"
-          class="mb-4"
+          class="segmented-control loader-options"
         >
           <v-btn
             v-for="loader in modLoaderTypes"
@@ -198,7 +166,7 @@ onMounted(() => {
         </v-btn-toggle>
 
         <v-expand-transition>
-          <div v-if="selectedModLoaderType !== 'None'">
+          <div v-if="selectedModLoaderType !== 'None'" class="mt-3">
             <v-select
               v-model="selectedModLoaderVersion"
               :items="modLoaderVersions"
@@ -206,8 +174,6 @@ onMounted(() => {
               item-value="version"
               :label="t('customInstall.loaderVersionLabel')"
               :placeholder="t('customInstall.loaderVersionPlaceholder', { loader: selectedModLoaderType })"
-              density="comfortable"
-              variant="outlined"
               :disabled="loadingModLoaderVersions"
               hide-details
               return-object
@@ -256,26 +222,21 @@ onMounted(() => {
           </div>
         </v-expand-transition>
 
-        <v-alert v-if="!selectedVersion" type="info" variant="tonal" density="compact" class="mt-2">
+        <p v-if="!selectedVersion" class="field-hint">
+          <v-icon size="15" class="mr-1">mdi-information-outline</v-icon>
           {{ t('customInstall.selectVersionFirst') }}
-        </v-alert>
-      </v-card-text>
-    </v-card>
-
-    <v-card color="surface-container" variant="flat" class="mb-4">
-      <v-card-text class="pa-4">
-        <div class="d-flex align-center mb-4">
-          <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-rename</v-icon>
-          <span class="text-title-medium">{{ t('customInstall.nameTitle') }}</span>
+        </p>
+      </section>
+      <section>
+        <div class="section-title">
+          <h2><span>3</span>{{ t('customInstall.nameTitle') }}</h2>
         </div>
-
         <v-text-field
           v-model="instanceName"
-          :label="t('customInstall.nameLabel')"
-          :placeholder="defaultInstanceName || undefined"
+          :aria-label="t('customInstall.nameLabel')"
+          :placeholder="defaultInstanceName || t('customInstall.nameLabel')"
+          prepend-inner-icon="mdi-pencil-outline"
           :error-messages="instanceNameError || undefined"
-          density="comfortable"
-          variant="outlined"
           hide-details="auto"
           counter="64"
           maxlength="64"
@@ -289,89 +250,211 @@ onMounted(() => {
           </template>
         </v-text-field>
 
-        <div class="text-body-small text-on-surface-variant mt-2">
-          {{ t('customInstall.nameHintPrefix') }}
-          <span class="font-weight-medium">{{ defaultInstanceName || t('customInstall.versionIdFallback') }}</span>
-          {{ t('customInstall.nameHintSuffix') }}
-        </div>
-      </v-card-text>
+        <i18n-t keypath="customInstall.nameHint" tag="p" class="field-hint">
+          <template #version>
+            <strong>{{ defaultInstanceName || t('customInstall.versionIdFallback') }}</strong>
+          </template>
+        </i18n-t>
+      </section>
     </v-card>
 
-    <v-expand-transition>
-      <v-card v-if="showProgress" color="surface-container-high" variant="flat" class="mb-4">
-        <v-card-text class="pa-4">
-          <div class="d-flex align-center justify-space-between mb-2 num-mono">
-            <div class="d-flex align-center">
-              <v-progress-circular
-                v-if="progressIndeterminate"
-                indeterminate
-                size="18"
-                width="2"
-                color="primary"
-                class="mr-2"
-              />
-              <v-icon v-else size="18" color="primary" class="mr-2">mdi-download</v-icon>
-              <span class="text-body-medium">{{ progressText }}</span>
-            </div>
-            <span class="text-body-medium font-weight-medium text-primary">{{ progressValue }}%</span>
-          </div>
-          <v-progress-linear
-            :model-value="progressValue"
-            :indeterminate="progressIndeterminate"
-            height="6"
-            rounded
-            color="primary"
-            bg-color="surface-container"
-          />
-        </v-card-text>
-      </v-card>
-    </v-expand-transition>
-
-    <v-card v-if="selectedVersion && !showProgress" color="primary-container" variant="flat" class="mb-4">
-      <v-card-text class="pa-4">
-        <div class="d-flex align-center justify-space-between">
-          <div>
-            <div class="text-body-medium text-on-primary-container opacity-70">
-              {{ t('customInstall.aboutToCreate') }}
-            </div>
-            <div class="text-body-large font-weight-medium text-on-primary-container">
-              {{ effectiveInstanceName }}
-            </div>
-            <div class="d-flex align-center ga-1 mt-1">
-              <v-chip size="x-small" color="on-primary-container" variant="outlined">
-                {{ selectedVersion.id }}
-              </v-chip>
-              <v-chip
-                v-if="
-                  selectedModLoaderType !== 'None' && selectedModLoaderVersion && 'version' in selectedModLoaderVersion
-                "
-                size="x-small"
-                color="on-primary-container"
-                variant="outlined"
-              >
-                {{ selectedModLoaderType }} {{ selectedModLoaderVersion.version }}
-              </v-chip>
-            </div>
-          </div>
-          <v-btn
-            color="on-primary-container"
-            variant="flat"
-            :disabled="!canCreate"
-            :loading="installing"
-            @click="handleCreate"
-          >
-            <v-icon start>mdi-download</v-icon>
-            {{ t('customInstall.createInstance') }}
-          </v-btn>
+    <v-card color="surface-container" variant="flat" class="preview">
+      <h2>{{ t('customInstall.preview') }}</h2>
+      <div class="preview-id">
+        <BlockIcon :type="selectedVersion?.type || 'release'" />
+        <strong>{{ effectiveInstanceName || t('customInstall.untitled') }}</strong>
+      </div>
+      <dl>
+        <dt>{{ t('customInstall.gameVersionTitle') }}</dt>
+        <dd>{{ selectedVersion?.id || '—' }}</dd>
+        <dt>{{ t('customInstall.loaderTitle') }}</dt>
+        <dd>{{ selectedModLoaderType === 'None' ? t('loader.vanilla') : selectedModLoaderType }}</dd>
+        <template v-if="selectedModLoaderType !== 'None' && selectedModLoaderVersion">
+          <dt>{{ t('customInstall.loaderVersionLabel') }}</dt>
+          <dd>{{ selectedModLoaderVersion.version }}</dd>
+        </template>
+      </dl>
+      <div v-if="showProgress" role="status" class="install-progress text-body-small">
+        <div class="d-flex align-center justify-space-between ga-2 mb-2">
+          <span>{{ progressText }}</span>
+          <span class="num-mono text-primary">{{ progressValue }}%</span>
         </div>
-      </v-card-text>
-    </v-card>
-
-    <div v-else-if="!showProgress" class="d-flex justify-end">
-      <v-btn color="primary" size="large" disabled>
-        <v-icon start>mdi-download</v-icon>
+        <v-progress-linear
+          :model-value="progressValue"
+          :indeterminate="progressIndeterminate"
+          height="6"
+          rounded
+          color="primary"
+        />
+      </div>
+      <v-btn
+        v-else
+        block
+        color="primary"
+        variant="flat"
+        height="40"
+        prepend-icon="mdi-plus"
+        :disabled="!canCreate"
+        :loading="installing"
+        @click="handleCreate"
+      >
         {{ t('customInstall.createInstance') }}
       </v-btn>
-    </div>
+    </v-card>
   </div>
 </template>
+
+<style scoped>
+.install-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(208px, 30cqi, 300px);
+  gap: 16px;
+}
+
+.install-form {
+  container: form / inline-size;
+  padding-inline: 18px;
+}
+
+section {
+  padding-block: 18px;
+}
+
+section + section {
+  border-block-start: 1px solid var(--app-line);
+}
+
+.section-title,
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.section-title {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-block-end: 12px;
+}
+
+h2 {
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+h2 span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--app-accent-soft);
+  color: rgb(var(--v-theme-primary));
+  font-size: 0.8125rem;
+}
+
+h2 small,
+.field-hint {
+  font-weight: 400;
+  color: var(--app-muted);
+  font-size: 0.75rem;
+}
+
+.field-hint {
+  margin-block: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.version-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.version-filter.segmented-control {
+  height: 34px;
+  padding: 3px;
+}
+
+.loader-options.segmented-control > .v-btn {
+  padding-inline: 6px;
+}
+
+.preview {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.preview .v-btn {
+  flex: none;
+}
+
+.preview-id {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 16px;
+  padding-block: 12px;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.preview-id .block-icon {
+  width: 64px;
+  filter: drop-shadow(0 6px 5px rgba(42, 35, 51, 0.14));
+}
+
+dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px 8px;
+  font-size: 0.8125rem;
+  padding-block: 16px 4px;
+  border-block-start: 1px solid var(--app-line);
+}
+
+dt {
+  color: var(--app-muted);
+}
+
+dd {
+  text-align: end;
+  margin: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.install-progress {
+  overflow-wrap: anywhere;
+}
+
+@container form (width < 450px) {
+  .loader-options .v-icon {
+    display: none;
+  }
+}
+
+@container workspace (width < 700px) {
+  .install-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .preview h2 {
+    display: none;
+  }
+
+  .preview-id {
+    display: flex;
+    align-items: center;
+    padding: 0;
+  }
+
+  .preview-id .block-icon {
+    width: 36px;
+  }
+}
+</style>

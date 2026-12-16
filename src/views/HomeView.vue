@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { VStepperVertical, VStepperVerticalItem } from 'vuetify/components';
+import { useRouter } from 'vue-router';
+import BlockIcon from '../components/BlockIcon.vue';
 import InstanceAvatar from '../components/instance/InstanceAvatar.vue';
 import PlayerHead from '../components/PlayerHead.vue';
 import { useVersionManager } from '../composables/useVersionManager';
@@ -13,6 +14,8 @@ import { logError } from '../utils/logger';
 import type { GameInstance } from '../types/events';
 
 const { t } = useI18n();
+const router = useRouter();
+const accountRoute = '/settings?section=auth';
 
 const { selectedVersion: selectedInstance, loadGameDir, initListeners } = useVersionManager();
 
@@ -20,11 +23,6 @@ const { loading: launchLoading, launchInstance, isRepairing, repairProgress } = 
 
 const authStore = useAuthStore();
 const pageLoading = ref(true);
-
-const isReady = computed(() => {
-  if (!selectedInstance.value) return false;
-  return authStore.isLoggedIn;
-});
 
 const instances = ref<GameInstance[]>([]);
 const instancesLoading = ref(false);
@@ -41,7 +39,7 @@ const recentPlays = computed(() => {
 
 const instanceSummary = computed(() => {
   const i = selectedInstanceData.value;
-  if (!i) return t('home.selectInstanceHint');
+  if (!i) return t('home.createHint');
   const loader =
     i.loaderType && i.loaderType !== 'None' && i.loaderType !== 'Modded'
       ? i.loaderVersion
@@ -61,7 +59,7 @@ const instanceSummary = computed(() => {
   if (parts.length === 0 && i.lastPlayed != null) {
     parts.push(t('home.lastPlayed', { time: formatLastPlayed(i.lastPlayed) }));
   }
-  return parts.join(' · ');
+  return parts.join(' · ') || t('loader.vanilla');
 });
 
 const accountLabel = computed(() => {
@@ -71,9 +69,8 @@ const accountLabel = computed(() => {
 
 function quickLaunch(instanceName: string) {
   selectedInstance.value = instanceName;
-  if (isReady.value) {
-    handleLaunch();
-  }
+  if (authStore.isLoggedIn) void handleLaunch();
+  else void router.push(accountRoute);
 }
 
 async function loadInstances() {
@@ -100,248 +97,203 @@ async function handleLaunch() {
 
 onMounted(async () => {
   await Promise.all([loadGameDir(), authStore.init(), initListeners()]);
-  pageLoading.value = false;
   await loadInstances();
+  pageLoading.value = false;
 });
 </script>
 
 <template>
-  <v-container fluid class="page-container pa-4">
+  <v-container fluid class="page-container home">
     <template v-if="pageLoading">
-      <v-card color="surface-container" variant="flat" class="mb-4">
-        <v-card-text class="pa-5">
-          <div class="d-flex align-center flex-wrap ga-5">
-            <v-skeleton-loader type="avatar" />
-            <div class="hero-id">
-              <v-skeleton-loader type="heading" boilerplate style="width: 180px" />
-              <v-skeleton-loader type="text" boilerplate style="width: 240px" class="mt-1" />
-              <v-skeleton-loader type="text" boilerplate style="width: 140px" />
-            </div>
-            <div class="hero-actions">
-              <v-skeleton-loader type="text" class="flex-grow-1" style="height: 40px" />
-              <v-skeleton-loader type="button" style="width: 200px; height: 52px" />
-            </div>
-          </div>
-        </v-card-text>
-      </v-card>
-
-      <v-row>
-        <v-col cols="12" md="7">
-          <v-card color="surface-container" variant="flat" class="h-100">
-            <v-card-text class="pa-4">
-              <v-skeleton-loader type="list-item-two-line" />
-              <v-skeleton-loader type="list-item-two-line" />
-              <v-skeleton-loader type="list-item-two-line" />
-            </v-card-text>
-          </v-card>
-        </v-col>
-        <v-col cols="12" md="5">
-          <v-card color="surface-container" variant="flat" class="h-100">
-            <v-card-text class="pa-4">
-              <v-skeleton-loader type="text" style="width: 100px" class="mb-3" />
-              <v-skeleton-loader type="button" style="width: 100%" class="mb-2" />
-              <v-skeleton-loader type="button" style="width: 100%" />
-            </v-card-text>
-          </v-card>
-        </v-col>
-      </v-row>
+      <v-skeleton-loader type="image, list-item-avatar" class="launch-panel" />
+      <v-skeleton-loader type="list-item-two-line@3" />
     </template>
-
     <template v-else>
-      <!-- 启动区卡片按内容高度，不要加 h-100 -->
-      <v-card color="surface-container" variant="flat" class="mb-4">
-        <v-card-text class="pa-5">
-          <div class="d-flex align-center flex-wrap ga-5">
-            <InstanceAvatar v-if="selectedInstanceData" :instance="selectedInstanceData" :size="72" />
-            <v-avatar v-else size="72" color="primary">
-              <v-icon size="36" color="on-primary">mdi-minecraft</v-icon>
-            </v-avatar>
+      <v-card class="launch-panel" color="surface-container" variant="flat">
+        <div class="landscape">
+          <div class="edition">
+            <v-icon size="17">mdi-cube-outline</v-icon>
+            Minecraft Java Edition
+          </div>
+          <h2 class="game-title text-truncate" :title="selectedInstance || undefined">
+            {{ selectedInstance || t('home.welcome') }}
+          </h2>
+          <p class="game-summary" :title="instanceSummary">{{ instanceSummary }}</p>
 
-            <div class="hero-id">
-              <div class="text-headline-small text-truncate">
-                {{ selectedInstance || t('home.noInstanceSelected') }}
-              </div>
-              <div class="text-body-medium text-on-surface-variant text-truncate">{{ instanceSummary }}</div>
-              <div class="d-flex align-center ga-2 mt-1">
-                <PlayerHead v-if="authStore.msSkinUrl" :skin-url="authStore.msSkinUrl" :size="20" />
-                <v-icon v-else size="18" :color="isReady ? 'on-surface-variant' : 'warning'">
-                  {{ authStore.authType === 'microsoft' ? 'mdi-microsoft' : 'mdi-account' }}
-                </v-icon>
-                <span class="text-body-small font-weight-medium">{{ accountLabel }}</span>
-                <v-btn size="x-small" variant="text" to="/settings">{{ t('home.account') }}</v-btn>
-              </div>
-            </div>
-
-            <!-- 操作栏选择器和按钮并排，启动按钮不要拉成整栏宽 -->
-            <div class="hero-actions">
-              <v-select
-                v-model="selectedInstance"
-                :items="instanceNames"
-                :loading="instancesLoading"
-                :label="t('home.instanceLabel')"
-                density="comfortable"
-                variant="outlined"
-                hide-details
-                class="flex-grow-1"
-                style="min-width: 200px"
-              >
-                <template #append-inner>
-                  <v-btn
-                    icon
-                    variant="text"
-                    size="x-small"
-                    :aria-label="t('home.reloadInstances')"
-                    :loading="instancesLoading"
-                    @click.stop="loadInstances"
-                  >
-                    <v-icon size="16">mdi-refresh</v-icon>
-                  </v-btn>
-                </template>
-                <template #no-data>
-                  <v-list-item>
-                    <v-list-item-title class="text-on-surface-variant">{{
-                      t('home.noInstancesYet')
-                    }}</v-list-item-title>
-                  </v-list-item>
-                </template>
-              </v-select>
-
+          <div class="launch-actions">
+            <template v-if="!instances.length">
+              <v-btn to="/add-instance" prepend-icon="mdi-plus" class="hero-primary" variant="flat">
+                {{ t('home.createInstance') }}
+              </v-btn>
               <v-btn
-                size="x-large"
-                :color="isReady ? 'primary' : 'surface-container-high'"
+                to="/add-instance?tab=local"
+                prepend-icon="mdi-file-import-outline"
+                class="hero-secondary"
+                variant="text"
+              >
+                {{ t('home.importModpack') }}
+              </v-btn>
+            </template>
+            <template v-else>
+              <v-btn
+                v-if="authStore.isLoggedIn"
+                prepend-icon="mdi-play"
+                class="hero-primary"
+                variant="flat"
                 :loading="launchLoading"
-                :disabled="!isReady"
-                class="launch-btn"
-                style="min-width: 200px"
+                :disabled="!selectedInstance"
                 @click="handleLaunch"
               >
-                <v-icon start size="24">mdi-play</v-icon>
                 {{ t('home.launchGame') }}
               </v-btn>
-            </div>
-          </div>
-
-          <div v-if="!isReady" class="launch-guide mt-4">
-            <v-stepper-vertical hide-actions flat>
-              <v-stepper-vertical-item
-                :complete="!!selectedInstance"
-                :color="selectedInstance ? 'success' : 'warning'"
-                :icon="selectedInstance ? 'mdi-check' : 'mdi-cube-outline'"
-                :title="t('home.stepSelectInstance')"
-                value="version"
-              >
-                <div class="text-body-small text-on-surface-variant">{{ t('home.stepSelectInstanceHint') }}</div>
-              </v-stepper-vertical-item>
-              <v-stepper-vertical-item
-                :complete="!!authStore.displayName"
-                :color="authStore.displayName ? 'success' : 'warning'"
-                :icon="authStore.displayName ? 'mdi-check' : 'mdi-account-outline'"
-                :title="authStore.authType === 'microsoft' ? t('home.stepLoginMicrosoft') : t('home.stepSetPlayerName')"
-                value="auth"
-              >
-                <div class="text-body-small text-on-surface-variant">
-                  <i18n-t keypath="home.stepAuthHint" tag="span">
-                    <template #link>
-                      <router-link to="/settings" class="text-primary">{{ t('home.settingsLink') }}</router-link>
-                    </template>
-                  </i18n-t>
-                </div>
-              </v-stepper-vertical-item>
-            </v-stepper-vertical>
-          </div>
-        </v-card-text>
-      </v-card>
-
-      <v-row>
-        <v-col cols="12" md="7">
-          <div class="d-flex flex-column h-100">
-            <v-card color="surface-container" variant="flat" class="d-flex flex-column flex-grow-1">
-              <v-card-text class="pa-4 d-flex align-center card-head-row">
-                <div class="d-flex align-center flex-grow-1">
-                  <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-history</v-icon>
-                  <span class="text-title-medium">{{ t('home.recentPlays') }}</span>
-                </div>
-                <span class="text-body-small text-on-surface-variant mr-3">
-                  {{ t('home.instanceCount', { count: instances.length }, instances.length) }}
-                </span>
-                <v-btn size="x-small" variant="text" to="/instance-manager">{{ t('home.instanceListLink') }}</v-btn>
-              </v-card-text>
-              <v-divider />
-              <v-card-text class="pa-4 flex-grow-1">
-                <div v-if="recentPlays.length === 0" class="text-body-small text-on-surface-variant">
-                  {{ t('home.noRecentPlays') }}
-                </div>
-                <v-list v-else density="compact" bg-color="transparent">
-                  <v-list-item v-for="instance in recentPlays" :key="instance.id" class="px-0">
-                    <template #prepend>
-                      <InstanceAvatar :instance="instance" :size="32" class="mr-2" />
-                    </template>
-                    <v-list-item-title class="text-body-medium">
-                      {{ instance.name }}
-                    </v-list-item-title>
-                    <v-list-item-subtitle class="text-body-small">
-                      {{ instance.gameVersion || instance.version
-                      }}<template
-                        v-if="instance.loaderType && instance.loaderType !== 'None' && instance.loaderType !== 'Modded'"
-                      >
-                        - {{ instance.loaderType
-                        }}<template v-if="instance.loaderVersion">{{
-                          ' ' + instance.loaderVersion
-                        }}</template></template
-                      >
-                      · {{ formatLastPlayed(instance.lastPlayed) }}
-                    </v-list-item-subtitle>
+              <v-btn v-else :to="accountRoute" prepend-icon="mdi-account-outline" class="hero-primary" variant="flat">
+                {{ authStore.authType === 'microsoft' ? t('home.stepLoginMicrosoft') : t('home.stepSetPlayerName') }}
+              </v-btn>
+              <v-menu location="bottom start" max-height="320" min-width="240" max-width="360">
+                <template #activator="{ props }">
+                  <v-btn
+                    v-bind="props"
+                    class="hero-secondary"
+                    variant="text"
+                    append-icon="mdi-chevron-down"
+                    :disabled="launchLoading"
+                  >
+                    {{ t('home.switchInstance') }}
+                  </v-btn>
+                </template>
+                <v-list density="compact">
+                  <v-list-item
+                    v-for="instance in instances"
+                    :key="instance.id"
+                    :active="selectedInstance === instance.name"
+                    color="primary"
+                    @click="selectedInstance = instance.name"
+                  >
+                    <template #prepend><InstanceAvatar :instance="instance" :size="28" class="mr-3" /></template>
+                    <v-list-item-title :title="instance.name">{{ instance.name }}</v-list-item-title>
                     <template #append>
-                      <div class="d-flex align-center">
-                        <v-btn
-                          size="x-small"
-                          variant="text"
-                          color="primary"
-                          :aria-label="`${t('home.launch')} ${instance.name}`"
-                          @click="quickLaunch(instance.name)"
-                        >
-                          {{ t('home.launch') }}
-                        </v-btn>
-                        <v-btn
-                          size="x-small"
-                          variant="text"
-                          :aria-label="`${t('home.details')} ${instance.name}`"
-                          :to="{ name: 'instance-detail', params: { name: instance.name } }"
-                        >
-                          {{ t('home.details') }}
-                        </v-btn>
-                      </div>
+                      <v-icon v-if="selectedInstance === instance.name" size="18">mdi-check</v-icon>
                     </template>
                   </v-list-item>
                 </v-list>
-              </v-card-text>
-            </v-card>
+              </v-menu>
+            </template>
           </div>
-        </v-col>
+        </div>
+        <div class="account-row">
+          <PlayerHead v-if="authStore.msSkinUrl" :skin-url="authStore.msSkinUrl" :size="32" />
+          <v-avatar v-else size="34" class="account-avatar">
+            <v-icon size="20">{{
+              authStore.authType === 'microsoft' ? 'mdi-microsoft' : 'mdi-account-outline'
+            }}</v-icon>
+          </v-avatar>
+          <span class="text-truncate font-weight-medium" :title="accountLabel">{{ accountLabel }}</span>
+          <span class="account-kind">{{
+            authStore.authType === 'microsoft' ? 'Microsoft' : t('settings.auth.offline')
+          }}</span>
+          <v-btn size="small" variant="text" :to="accountRoute" append-icon="mdi-chevron-right" class="ml-auto">
+            {{ t('home.account') }}
+          </v-btn>
+        </div>
+      </v-card>
 
-        <v-col cols="12" md="5">
-          <div class="d-flex flex-column h-100">
-            <v-card color="surface-container" variant="flat">
-              <v-card-text class="pa-4">
-                <div class="d-flex align-center mb-3">
-                  <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-lightning-bolt</v-icon>
-                  <span class="text-title-medium">{{ t('home.quickActions') }}</span>
-                </div>
-                <div class="d-flex flex-column ga-2">
-                  <v-btn variant="tonal" color="primary" block to="/download">
-                    <v-icon start size="18">mdi-download</v-icon>
-                    {{ t('home.downloadVersion') }}
-                  </v-btn>
-                  <v-btn variant="tonal" color="secondary" block to="/add-instance">
-                    <v-icon start size="18">mdi-plus</v-icon>
-                    {{ t('home.createInstance') }}
-                  </v-btn>
-                </div>
-              </v-card-text>
-            </v-card>
+      <div class="home-columns">
+        <v-card variant="flat" color="surface-container" class="recent-panel">
+          <div class="home-heading">
+            <v-icon size="20">mdi-history</v-icon>
+            <h2>{{ t('home.recentPlays') }}</h2>
+            <v-btn
+              icon="mdi-refresh"
+              variant="text"
+              size="x-small"
+              :aria-label="t('home.reloadInstances')"
+              :title="t('home.reloadInstances')"
+              :loading="instancesLoading"
+              :disabled="launchLoading"
+              @click="loadInstances"
+            />
+            <v-btn
+              size="small"
+              variant="text"
+              color="primary"
+              to="/instance-manager"
+              class="ml-auto"
+              append-icon="mdi-chevron-right"
+            >
+              {{ t('home.instanceListLink') }}
+              <span v-if="instances.length" class="ml-1">{{ instances.length }}</span>
+            </v-btn>
           </div>
-        </v-col>
-      </v-row>
+          <div v-if="!recentPlays.length" class="recent-empty">
+            <BlockIcon type="release" class="empty-block" />
+            <strong>{{ t('home.noRecentPlays') }}</strong>
+            <p>{{ t('home.recentHint') }}</p>
+          </div>
+          <v-list v-else density="compact" bg-color="transparent" class="py-0">
+            <v-list-item v-for="instance in recentPlays" :key="instance.id" class="recent-item">
+              <template #prepend>
+                <InstanceAvatar :instance="instance" :size="34" class="mr-3" />
+              </template>
+              <v-list-item-title class="text-body-medium font-weight-medium" :title="instance.name">
+                {{ instance.name }}
+              </v-list-item-title>
+              <v-list-item-subtitle class="text-body-small">
+                {{ instance.gameVersion || instance.version }}
+                <template
+                  v-if="instance.loaderType && instance.loaderType !== 'None' && instance.loaderType !== 'Modded'"
+                >
+                  · {{ instance.loaderType }} {{ instance.loaderVersion }}
+                </template>
+                · {{ formatLastPlayed(instance.lastPlayed) }}
+              </v-list-item-subtitle>
+              <template #append>
+                <v-btn
+                  size="small"
+                  icon="mdi-play"
+                  variant="tonal"
+                  color="primary"
+                  :disabled="launchLoading"
+                  :aria-label="`${t('home.launch')} ${instance.name}`"
+                  :title="t('home.launch')"
+                  @click="quickLaunch(instance.name)"
+                />
+                <v-btn
+                  size="small"
+                  variant="text"
+                  icon="mdi-chevron-right"
+                  :aria-label="`${t('home.details')} ${instance.name}`"
+                  :title="t('home.details')"
+                  :to="{ name: 'instance-detail', params: { name: instance.name } }"
+                />
+              </template>
+            </v-list-item>
+          </v-list>
+        </v-card>
+
+        <v-card variant="flat" color="surface-container" class="quick-panel">
+          <div class="home-heading">
+            <v-icon size="20">mdi-lightning-bolt-outline</v-icon>
+            <h2>{{ t('home.quickActions') }}</h2>
+          </div>
+          <router-link to="/download" class="quick-link">
+            <v-icon class="quick-icon">mdi-tray-arrow-down</v-icon>
+            <span
+              >{{ t('home.downloadVersion') }}<small>{{ t('home.versionHint') }}</small></span
+            >
+            <v-icon size="18">mdi-chevron-right</v-icon>
+          </router-link>
+          <router-link to="/add-instance?tab=online" class="quick-link">
+            <v-icon class="quick-icon pack-icon">mdi-package-variant-closed</v-icon>
+            <span>{{ t('home.browseModpacks') }}<small>Modrinth · CurseForge</small></span>
+            <v-icon size="18">mdi-chevron-right</v-icon>
+          </router-link>
+          <router-link v-if="instances.length" to="/add-instance" class="quick-link">
+            <v-icon class="quick-icon">mdi-plus</v-icon>
+            <span>{{ t('home.createInstance') }}</span>
+            <v-icon size="18">mdi-chevron-right</v-icon>
+          </router-link>
+        </v-card>
+      </div>
     </template>
 
     <v-dialog :model-value="isRepairing" persistent max-width="380">
@@ -378,35 +330,239 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.launch-btn {
+.home {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.home .launch-panel {
+  border-radius: 16px;
+}
+
+.landscape {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-block-size: clamp(210px, min(34cqi, 40dvh), 340px);
+  padding: 26px clamp(20px, 4cqi, 48px);
+  background:
+    linear-gradient(90deg, rgba(12, 12, 43, 0.8), rgba(17, 15, 56, 0.54) 34%, transparent 65%),
+    #202046 url('/twilight.webp') center 48% / cover;
+  color: white;
+}
+
+.edition {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #e4e1ff;
+  font-size: 0.6875rem;
   font-weight: 700;
-  font-size: 1.1rem;
-  letter-spacing: 0.5px;
-  height: 52px !important;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
 }
 
-.launch-btn:not(:disabled) {
-  box-shadow: 0 4px 16px rgba(var(--v-theme-primary), 0.35);
+.game-title {
+  margin-block-start: 10px;
+  max-inline-size: 56%;
+  text-shadow: 0 1px 5px rgb(12 12 43 / 35%);
+  font-size: clamp(1.75rem, 1rem + 2cqi, 2.5rem);
+  font-weight: 700;
+  line-height: 1.25;
 }
 
-.hero-id {
-  flex: 1 1 240px;
-  min-width: 0;
+.game-summary {
+  max-inline-size: 55%;
+  margin-block: 8px 0;
+  color: #f1efff;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
 }
 
-.hero-actions {
-  flex: 1 1 440px;
+.launch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-block-start: 24px;
+}
+
+.launch-actions .v-btn {
+  min-width: 126px;
+  height: 40px;
+  font-weight: 700;
+}
+
+.hero-primary {
+  background: white;
+  color: #2c2057;
+}
+
+.hero-secondary {
+  color: white;
+  background-color: rgba(28, 25, 68, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+}
+
+.account-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 13px 16px 13px 20px;
+  font-size: 0.875rem;
+}
+
+.account-avatar {
+  background: var(--app-accent-soft);
+  color: rgb(var(--v-theme-primary));
+}
+
+.account-kind {
+  flex: none;
+  padding-inline: 8px;
+  line-height: 22px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  background: rgb(var(--v-theme-surface-container-high));
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
+.home-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(252px, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.home-columns > .v-card {
+  padding: 10px;
+  min-block-size: 195px;
+}
+
+.home-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding-inline: 8px 0;
+}
+
+.home-heading h2 {
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.home-heading > .v-icon {
+  color: rgb(var(--v-theme-primary));
+}
+
+.recent-panel {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+
+.recent-item {
+  min-height: 54px;
+  padding-inline: 8px 0;
+}
+
+.home:has(.recent-item) .landscape {
+  min-block-size: clamp(210px, min(32cqi, 34dvh), 320px);
+}
+
+.home:has(.recent-item) .quick-link {
+  min-height: 56px;
+}
+
+.recent-item :deep(.v-list-item__prepend .v-list-item__spacer) {
+  width: 0;
+}
+
+.recent-empty {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  text-align: center;
+  padding: 10px 10px 18px;
+  font-size: 0.875rem;
+}
+
+.empty-block {
+  inline-size: 48px;
+  margin-block-end: 8px;
+  filter: drop-shadow(0 5px 5px rgba(42, 35, 51, 0.14));
+}
+
+.recent-empty p,
+.quick-link small {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--app-muted);
+}
+
+.quick-link {
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.launch-guide :deep(.v-stepper-vertical) {
-  background: transparent;
-  padding: 0;
-}
-
-.launch-guide :deep(.v-stepper-vertical-item__title) {
+  min-height: 65px;
+  border-radius: 9px;
+  padding-inline: 9px;
+  color: inherit;
+  text-decoration: none;
   font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.quick-link:hover {
+  background: rgb(var(--v-theme-surface-container-low));
+}
+
+.quick-link small {
+  display: block;
+  margin-block-start: 2px;
+}
+
+.quick-icon {
+  width: 38px;
+  height: 38px;
+  font-size: 21px;
+  background: var(--app-accent-soft);
+  color: rgb(var(--v-theme-primary));
+  border-radius: 10px;
+}
+
+.pack-icon {
+  background: rgba(var(--v-theme-success), 0.11);
+  color: rgb(var(--v-theme-success));
+}
+
+.quick-link > :last-child {
+  margin-inline-start: auto;
+  color: var(--app-muted);
+}
+
+@container workspace (width < 670px) {
+  .home-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .landscape {
+    background-position:
+      center,
+      75% center;
+    background-image:
+      linear-gradient(90deg, rgba(12, 12, 43, 0.88), rgba(17, 15, 56, 0.56) 48%, transparent 84%), url('/twilight.webp');
+  }
+
+  .game-title,
+  .game-summary {
+    max-inline-size: 80%;
+    text-shadow: 0 1px 6px #14132b;
+  }
 }
 </style>

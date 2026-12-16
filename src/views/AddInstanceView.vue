@@ -1,12 +1,12 @@
 <template>
-  <v-container fluid class="page-container pa-4">
-    <v-tabs v-model="installType" color="primary" class="mb-4" grow>
+  <v-container fluid class="page-container add-page">
+    <v-tabs v-model="installType" color="primary" class="install-tabs" height="42">
       <v-tab value="custom">
-        <v-icon start size="20">mdi-cog</v-icon>
+        <v-icon start size="20">mdi-tune-variant</v-icon>
         {{ t('addInstance.customInstall') }}
       </v-tab>
       <v-tab value="online">
-        <v-icon start size="20">mdi-cloud-download</v-icon>
+        <v-icon start size="20">mdi-package-variant-closed</v-icon>
         {{ t('addInstance.modpack') }}
       </v-tab>
       <v-tab value="local">
@@ -21,18 +21,7 @@
       </v-window-item>
 
       <v-window-item value="online">
-        <v-chip-group v-model="selectedPlatform" mandatory selected-class="text-primary" class="mb-4">
-          <v-chip value="modrinth" variant="tonal" filter size="large">
-            <v-icon start size="18">mdi-alpha-m-circle</v-icon>
-            Modrinth
-          </v-chip>
-          <v-chip value="curseforge" variant="tonal" filter size="large">
-            <v-icon start size="18">mdi-fire</v-icon>
-            CurseForge
-          </v-chip>
-        </v-chip-group>
-
-        <ModrinthBrowser :source="selectedPlatform" />
+        <ModrinthBrowser v-model:source="selectedPlatform" />
       </v-window-item>
 
       <v-window-item value="local">
@@ -43,7 +32,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, defineAsyncComponent } from 'vue';
+import { ref, defineAsyncComponent, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const CustomInstallForm = defineAsyncComponent(() => import('../components/add-instance/CustomInstallForm.vue'));
@@ -52,6 +41,40 @@ const LocalModpackImport = defineAsyncComponent(() => import('../components/add-
 
 const { t } = useI18n();
 
-const installType = ref('custom');
+const props = defineProps<{ tab: 'custom' | 'online' | 'local' }>();
+const installType = ref(props.tab);
+watch(
+  () => props.tab,
+  (tab) => (installType.value = tab),
+);
 const selectedPlatform = ref<'modrinth' | 'curseforge'>('modrinth');
 </script>
+
+<style scoped>
+.add-page {
+  padding-block-start: 10px;
+}
+
+.install-tabs {
+  border-block-end: 1px solid var(--app-line);
+  margin-block-end: 18px;
+}
+
+.install-tabs :deep(.v-tab) {
+  padding-inline: 20px;
+  font-weight: 500;
+  font-size: 0.875rem;
+  border-radius: 8px 8px 0 0;
+}
+
+.install-tabs :deep(.v-tab--selected) {
+  font-weight: 700;
+}
+
+@container workspace (width < 550px) {
+  .install-tabs :deep(.v-tab) {
+    flex: 1;
+    padding-inline: 10px;
+  }
+}
+</style>

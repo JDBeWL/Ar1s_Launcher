@@ -1,6 +1,6 @@
 [package]
 name = "ar1s_launcher"
-version = "1.0.0"
+version = "1.0.1"
 description = "Ar1s Launcher"
 authors = ["JDBeWL"]
 edition = "2024"

@@ -8,10 +8,7 @@ import { logError } from '../../utils/logger';
 import type { ModrinthModpack } from '../../types/events';
 import ModpackCard from './ModpackCard.vue';
 
-const props = defineProps<{
-  /** 数据源由页面级的平台切换决定 */
-  source: 'modrinth' | 'curseforge';
-}>();
+const source = defineModel<'modrinth' | 'curseforge'>('source', { required: true });
 
 const router = useRouter();
 const { t } = useI18n();
@@ -37,7 +34,7 @@ const {
   searchModpacks,
   submitModpackSearch,
   onModpackPageChange,
-} = useModrinth(() => props.source);
+} = useModrinth(() => source.value);
 
 function onSearchEnter(event: KeyboardEvent) {
   // 中文输入法选词时的回车不是提交搜索
@@ -49,7 +46,7 @@ function onSearchEnter(event: KeyboardEvent) {
 // minekuai 的项目库收录不全（新包搜不到但 versions 端点有数据），
 // 解析出数字 ID 后照常进版本列表与安装流程
 const directRefInput = computed(() => {
-  if (props.source !== 'curseforge') return null;
+  if (source.value !== 'curseforge') return null;
   const text = modpackSearchQuery.value?.trim();
   if (!text) return null;
   if (/^\d{2,10}$/.test(text)) return text;
@@ -86,10 +83,10 @@ async function installFromDirectRef() {
 // 切源时清掉旧分类，否则残留值会把结果过滤成 0；
 // follows 是 Modrinth 独有排序，一并重置。筛选联动可能额外触发一次搜索，序号守卫会丢弃过期响应
 watch(
-  () => props.source,
+  () => source.value,
   () => {
     selectedCategory.value = null;
-    if (props.source === 'curseforge' && sortBy.value === 'follows') {
+    if (source.value === 'curseforge' && sortBy.value === 'follows') {
       sortBy.value = 'relevance';
     }
     modpackCurrentPage.value = 1;
@@ -104,7 +101,7 @@ function selectModpack(modpack: ModrinthModpack) {
     query: {
       projectId: modpack.slug,
       title: modpack.title,
-      source: props.source,
+      source: source.value,
     },
   });
 }
@@ -117,85 +114,56 @@ onMounted(async () => {
 
 <template>
   <div>
-    <v-card variant="flat" color="surface-container" class="mb-4">
-      <v-card-text class="pa-4">
-        <v-row density="compact">
-          <v-col cols="12" sm="6">
-            <v-text-field
-              density="comfortable"
-              v-model="modpackSearchQuery"
-              :label="t('modpackBrowser.searchLabel')"
-              :placeholder="t('modpackBrowser.searchPlaceholder')"
-              hide-details
-              clearable
-              @keydown.enter="onSearchEnter"
-            >
-              <template #prepend-inner>
-                <v-icon size="20" color="on-surface-variant">mdi-magnify</v-icon>
-              </template>
-            </v-text-field>
-          </v-col>
-          <v-col cols="6" sm="3">
-            <v-select
-              density="comfortable"
-              v-model="selectedGameVersion"
-              :items="gameVersions"
-              :label="t('modpackBrowser.gameVersionLabel')"
-              clearable
-              hide-details
-            >
-              <template #prepend-inner>
-                <v-icon size="20" color="on-surface-variant">mdi-minecraft</v-icon>
-              </template>
-            </v-select>
-          </v-col>
-          <v-col cols="6" sm="3">
-            <v-select
-              density="comfortable"
-              v-model="selectedLoader"
-              :items="loaders"
-              :label="t('modpackBrowser.loaderLabel')"
-              clearable
-              hide-details
-            >
-              <template #prepend-inner>
-                <v-icon size="20" color="on-surface-variant">mdi-puzzle</v-icon>
-              </template>
-            </v-select>
-          </v-col>
-        </v-row>
-
-        <v-row density="compact" class="mt-2">
-          <v-col cols="6">
-            <v-select
-              density="comfortable"
-              v-model="selectedCategory"
-              :items="categoryOptions"
-              :label="t('modpackBrowser.categoryLabel')"
-              clearable
-              hide-details
-            >
-              <template #prepend-inner>
-                <v-icon size="20" color="on-surface-variant">mdi-tag</v-icon>
-              </template>
-            </v-select>
-          </v-col>
-          <v-col cols="6">
-            <v-select
-              density="comfortable"
-              v-model="sortBy"
-              :items="modpackSortOptions"
-              :label="t('modpackBrowser.sortLabel')"
-              hide-details
-            >
-              <template #prepend-inner>
-                <v-icon size="20" color="on-surface-variant">mdi-sort</v-icon>
-              </template>
-            </v-select>
-          </v-col>
-        </v-row>
-      </v-card-text>
-    </v-card>
+    <div class="pack-search">
+      <v-btn-toggle v-model="source" mandatory variant="text" color="primary" class="segmented-control">
+        <v-btn value="modrinth" prepend-icon="mdi-alpha-m-circle-outline">Modrinth</v-btn>
+        <v-btn value="curseforge" prepend-icon="mdi-fire">CurseForge</v-btn>
+      </v-btn-toggle>
+      <v-text-field
+        v-model="modpackSearchQuery"
+        :aria-label="t('modpackBrowser.searchLabel')"
+        :placeholder="t('modpackBrowser.searchPlaceholder')"
+        prepend-inner-icon="mdi-magnify"
+        hide-details
+        clearable
+        @keydown.enter="onSearchEnter"
+      >
+        <template #append-inner>
+          <v-btn
+            icon="mdi-arrow-right"
+            size="x-small"
+            color="primary"
+            variant="text"
+            :aria-label="t('modpackBrowser.searchLabel')"
+            @click="submitModpackSearch"
+          />
+        </template>
+      </v-text-field>
+    </div>
+    <div class="pack-filters">
+      <v-select
+        v-model="selectedGameVersion"
+        :items="gameVersions"
+        :label="t('modpackBrowser.gameVersionLabel')"
+        clearable
+        hide-details
+      />
+      <v-select
+        v-model="selectedLoader"
+        :items="loaders"
+        :label="t('modpackBrowser.loaderLabel')"
+        clearable
+        hide-details
+      />
+      <v-select
+        v-model="selectedCategory"
+        :items="categoryOptions"
+        :label="t('modpackBrowser.categoryLabel')"
+        clearable
+        hide-details
+      />
+      <v-select v-model="sortBy" :items="modpackSortOptions" :label="t('modpackBrowser.sortLabel')" hide-details />
+    </div>
 
     <v-card v-if="directRefInput" variant="tonal" color="primary" class="mb-4" data-testid="cf-direct-install">
       <v-card-text class="d-flex align-center flex-wrap ga-3">
@@ -235,11 +203,15 @@ onMounted(async () => {
     </div>
 
     <template v-else>
-      <v-row density="compact">
-        <v-col v-for="modpack in modpacks" :key="modpack.slug" cols="12" sm="6" md="4">
-          <ModpackCard :modpack="modpack" :selected="selectedModpack?.slug === modpack.slug" @select="selectModpack" />
-        </v-col>
-      </v-row>
+      <div class="catalog-grid pack-grid">
+        <ModpackCard
+          v-for="modpack in modpacks"
+          :key="modpack.slug"
+          :modpack="modpack"
+          :selected="selectedModpack?.slug === modpack.slug"
+          @select="selectModpack"
+        />
+      </div>
 
       <div v-if="modpackTotalPages > 1" class="d-flex flex-column align-center mt-5">
         <v-pagination
@@ -257,3 +229,41 @@ onMounted(async () => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.pack-search,
+.pack-filters {
+  display: grid;
+  gap: 10px;
+}
+
+.pack-search {
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin-block-end: 14px;
+}
+
+.pack-search .segmented-control {
+  background: rgb(var(--v-theme-surface-container-highest));
+}
+
+.pack-filters {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-block-end: 18px;
+}
+
+.pack-grid {
+  --item-width: 275px;
+}
+
+@container workspace (width < 690px) {
+  .pack-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container workspace (width < 560px) {
+  .pack-search {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>
