@@ -69,12 +69,14 @@ pub fn validate_version_files_sync(version_id: String) -> Result<Vec<String>, La
         ));
     }
 
-    let mut versions_to_check = vec![version_json.clone()];
-    let mut current_json = version_json.clone();
+    let mut versions_to_check = vec![version_json];
     // 环形继承链会让下面的循环永不终止且列表无限膨胀，按版本 id 去重
     let mut visited_inherits = std::collections::HashSet::new();
 
-    while let Some(inherits_from) = current_json["inheritsFrom"].as_str() {
+    while let Some(inherits_from) = versions_to_check
+        .last()
+        .and_then(|json| json["inheritsFrom"].as_str())
+    {
         if !visited_inherits.insert(inherits_from.to_string()) {
             warn!("版本继承链存在循环，停止追踪: {}", inherits_from);
             break;
@@ -99,11 +101,11 @@ pub fn validate_version_files_sync(version_id: String) -> Result<Vec<String>, La
 
         let parent_str = fs::read_to_string(&base_version_json_path)?;
         let parent_json: serde_json::Value = serde_json::from_str(&parent_str)?;
-        versions_to_check.push(parent_json.clone());
-        current_json = parent_json;
+        versions_to_check.push(parent_json);
     }
 
     // 继承链上所有版本声明的库和资源索引都要检查
+    let mut checked = std::collections::HashSet::new();
     for ver_json in &versions_to_check {
         let ver_id = ver_json["id"].as_str().unwrap_or("unknown");
 
@@ -114,6 +116,9 @@ pub fn validate_version_files_sync(version_id: String) -> Result<Vec<String>, La
         if let Some(libraries) = ver_json["libraries"].as_array() {
             debug!("检查版本 {} 的 {} 个库", ver_id, libraries.len());
             for file in resolve_library_files(ver_json) {
+                if !checked.insert(file.relative_path.clone()) {
+                    continue;
+                }
                 let lib_path = libraries_base_dir.join(&file.relative_path);
                 if !lib_path.exists() {
                     debug!(

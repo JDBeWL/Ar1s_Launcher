@@ -66,9 +66,42 @@ function setup() {
 describe('useGameLaunch 文件修复', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.listen.mockResolvedValue(vi.fn());
+    mocks.downloadVersion.mockResolvedValue(undefined);
     mocks.checkJavaCompatibility.mockResolvedValue({ compatible: true });
     mocks.validateVersionFiles.mockResolvedValue(['missing.jar']);
     mocks.confirm.mockResolvedValue(true);
+  });
+
+  it('修复后重新检查文件和 Java，自动启动一次', async () => {
+    mocks.validateVersionFiles.mockResolvedValueOnce(['missing.jar']).mockResolvedValue([]);
+    mocks.checkJavaCompatibility.mockResolvedValueOnce({ compatible: false });
+    const { launchInstance } = setup();
+    expect(await launchInstance('A')).toBe(true);
+    expect(mocks.choice).not.toHaveBeenCalled();
+    expect(mocks.checkJavaCompatibility).toHaveBeenCalledTimes(2);
+    expect(mocks.launchInstance).toHaveBeenCalledOnce();
+  });
+
+  it('修复后仍有缺失时不循环修复也不启动', async () => {
+    const { launchInstance } = setup();
+    expect(await launchInstance('A')).toBe(false);
+    expect(mocks.downloadVersion).toHaveBeenCalledOnce();
+    expect(mocks.validateVersionFiles).toHaveBeenCalledTimes(2);
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledOnce();
+  });
+
+  it('启动失败后释放防重复点击状态', async () => {
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    mocks.launchInstance.mockRejectedValueOnce(new Error('spawn failed'));
+    const { launchInstance, loading } = setup();
+    const pending = launchInstance('A');
+    expect(await launchInstance('A')).toBe(false);
+    expect(await pending).toBe(false);
+    expect(loading.value).toBe(false);
+    expect(await launchInstance('A')).toBe(true);
+    expect(mocks.launchInstance).toHaveBeenCalledTimes(2);
   });
 
   it('事件订阅失败时不留下修复中状态', async () => {

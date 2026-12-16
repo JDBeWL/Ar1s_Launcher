@@ -131,7 +131,8 @@ pub struct InstanceProfile {
     /// 版本 JSON 读不到时为 false，此时不做硬拦
     pub resolved: bool,
     pub version_id: String,
-    pub game_dir: PathBuf,
+    pub base_version_id: String,
+    pub mod_files: Vec<String>,
 }
 
 pub fn class_file_to_java(major: u32) -> Option<u32> {
@@ -343,6 +344,7 @@ fn cached_jar_java(path: &Path, len: u64, modified: Option<SystemTime>) -> Optio
     Some(profile)
 }
 
+#[derive(PartialEq, Eq)]
 struct ModFile {
     path: PathBuf,
     name: String,
@@ -361,7 +363,7 @@ fn scan_mod_file(file: &ModFile) -> Option<ModProbe> {
     })
 }
 
-fn scan_mod_files(files: Vec<ModFile>) -> Vec<ModProbe> {
+fn scan_mod_files(files: &[ModFile]) -> Vec<ModProbe> {
     if files.is_empty() {
         return Vec::new();
     }
@@ -392,7 +394,7 @@ fn scan_mod_files(files: Vec<ModFile>) -> Vec<ModProbe> {
 }
 
 /// 禁用中的 *.jar.disabled 不算
-pub fn scan_mods(mods_dir: &Path) -> Vec<ModProbe> {
+fn mod_snapshot(mods_dir: &Path) -> Vec<ModFile> {
     let Ok(entries) = fs::read_dir(mods_dir) else {
         return Vec::new();
     };
@@ -418,9 +420,41 @@ pub fn scan_mods(mods_dir: &Path) -> Vec<ModProbe> {
         });
     }
 
-    let mut probes = scan_mod_files(files);
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    files
+}
+
+// 预检和启动之间可能安装或禁用模组。只复用完全相同的文件快照，
+// 版本声明和客户端 JAR 仍然独立检查，避免修复后沿用旧判据。
+struct ModScan {
+    files: Vec<ModFile>,
+    probes: Vec<ModProbe>,
+}
+
+fn scan_mods(mods_dir: &Path) -> (Vec<String>, Vec<ModProbe>) {
+    static LAST: Mutex<Option<ModScan>> = Mutex::new(None);
+    let files = mod_snapshot(mods_dir);
+    let names = files.iter().map(|file| file.name.clone()).collect();
+    let reusable = files.iter().all(|file| file.modified.is_some());
+    if reusable
+        && let Ok(cache) = LAST.lock()
+        && let Some(scan) = cache.as_ref()
+        && scan.files == files
+    {
+        return (names, scan.probes.clone());
+    }
+    let mut probes = scan_mod_files(&files);
     probes.sort_by(|a, b| b.java.cmp(&a.java).then_with(|| a.file.cmp(&b.file)));
-    probes
+    if reusable
+        && probes.len() == files.len()
+        && let Ok(mut cache) = LAST.lock()
+    {
+        *cache = Some(ModScan {
+            files,
+            probes: probes.clone(),
+        });
+    }
+    (names, probes)
 }
 
 pub fn build_requirement(
@@ -667,7 +701,7 @@ pub fn analyze(version_id: &str, game_dir: &Path) -> InstanceProfile {
     // 兼容上限按这一代加载器算：1.13 的 Forge 换到 Java 25 是必崩，不是“不推荐”
     let mc = crate::utils::minecraft::parse_mc_version(&base_version_id);
 
-    let mods = scan_mods(&mods_dir(
+    let (mod_files, mods) = scan_mods(&mods_dir(
         game_dir,
         version_id,
         crate::services::config::is_version_isolated(),
@@ -688,7 +722,8 @@ pub fn analyze(version_id: &str, game_dir: &Path) -> InstanceProfile {
         declared_java: declared,
         resolved: instance_json.is_some(),
         version_id: version_id.to_string(),
-        game_dir: game_dir.to_path_buf(),
+        base_version_id,
+        mod_files,
     }
 }
 
@@ -935,6 +970,23 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_keeps_unreadable_jars_and_tracks_disabled_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = dir.path().join("a.jar");
+        write_jar_entries(&jar, &[("A.class", 61)]);
+        for _ in 0..2 {
+            let (names, probes) = scan_mods(dir.path());
+            assert_eq!(names, ["a.jar"]);
+            assert_eq!(probes[0].java, 17);
+        }
+        fs::rename(jar, dir.path().join("a.jar.disabled")).unwrap();
+        fs::write(dir.path().join("b.jar"), b"broken").unwrap();
+        let (names, probes) = scan_mods(dir.path());
+        assert_eq!(names, ["b.jar"]);
+        assert!(probes.is_empty());
+    }
+
+    #[test]
     fn test_scan_mods_does_not_raise_floor_for_a_lone_class() {
         let tmp = tempfile::tempdir().unwrap();
         let jar = tmp.path().join("watervision.jar");
@@ -944,7 +996,7 @@ mod tests {
         entries.push(("com/new/ExternalGlTexture.class".to_string(), 65));
         write_jar_entries(&jar, &entries);
 
-        let probes = scan_mods(tmp.path());
+        let (_, probes) = scan_mods(tmp.path());
         assert_eq!(probes.len(), 1);
         assert_eq!(probes[0].java, 17);
         assert_eq!(probes[0].highest, 21);
@@ -1242,7 +1294,8 @@ mod tests {
             declared_java: Some(8),
             resolved: true,
             version_id: "1.8.9-forge-14.23.5.2860".to_string(),
-            game_dir: PathBuf::from("/tmp"),
+            base_version_id: "test".into(),
+            mod_files: vec![],
         };
         let report = build_report(
             &profile,
@@ -1293,7 +1346,8 @@ mod tests {
             declared_java: Some(8),
             resolved: true,
             version_id: "1.13.2-Forge".to_string(),
-            game_dir: PathBuf::from("/tmp"),
+            base_version_id: "test".into(),
+            mod_files: vec![],
         };
 
         let report = build_report(
@@ -1319,7 +1373,8 @@ mod tests {
             declared_java: Some(21),
             resolved: true,
             version_id: "1.21.4".to_string(),
-            game_dir: PathBuf::from("/tmp"),
+            base_version_id: "test".into(),
+            mod_files: vec![],
         };
         let candidates = vec![
             cand("C:/java-17/bin/java.exe", 17),
@@ -1339,7 +1394,7 @@ mod tests {
         write_jar(&mods.join("live.jar"), 65);
         write_jar(&mods.join("dead.jar.disabled"), 65);
 
-        let probes = scan_mods(&mods);
+        let (_, probes) = scan_mods(&mods);
         assert_eq!(probes.len(), 1, "{:?}", probes);
         assert_eq!(probes[0].file, "live.jar");
     }

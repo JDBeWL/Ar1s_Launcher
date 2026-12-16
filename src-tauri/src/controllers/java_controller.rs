@@ -109,7 +109,12 @@ pub async fn check_java_compatibility(
             );
         }
 
-        let candidates = java::collect_candidates(&config);
+        // 已兼容时前端不会显示推荐列表，正式启动再按最新配置选取。
+        let candidates = if compatible {
+            Vec::new()
+        } else {
+            java::collect_candidates(&config)
+        };
         let match_result = java::choose_java(req, &candidates);
         let recommended_java_path = match_result.as_ref().map(|r| r.path.clone());
         let recommended_java_version = match_result.as_ref().map(|r| r.version);

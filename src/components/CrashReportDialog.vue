@@ -183,13 +183,13 @@ async function relaunch() {
   padding: 0 6px;
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.08);
-  font-size: 0.8125rem;
+  font-size: var(--app-size-body);
 }
 
 .context-row {
   display: flex;
   gap: 8px;
-  font-size: 0.8125rem;
+  font-size: var(--app-size-body);
   line-height: 1.6;
 }
 
@@ -214,14 +214,13 @@ async function relaunch() {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
-  font-size: 0.75rem;
+  font-size: var(--app-size-caption);
 }
 
 .log-line {
   display: flex;
   gap: 8px;
-  font-family: monospace;
-  font-size: 0.75rem;
+  font-size: var(--app-size-caption);
 }
 
 .log-no {

@@ -45,6 +45,8 @@ pub enum AuthType {
 pub enum GcStrategy {
     #[default]
     G1,
+    /// 根据 Java、堆上限和可用处理器选择 G1 或 ZGC
+    Auto,
     /// 不指定回收器，交给 JVM 默认，与官方启动器一致
     Default,
     /// 吞吐量优先，适合核心数较少的机器

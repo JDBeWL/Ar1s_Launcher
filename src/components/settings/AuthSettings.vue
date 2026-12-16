@@ -369,8 +369,7 @@ onMounted(async () => {
 }
 
 .device-code-chip {
-  font-family: monospace;
-  font-size: 1.1rem;
+  font-size: var(--app-size-title);
   letter-spacing: 2px;
   justify-content: center;
 }

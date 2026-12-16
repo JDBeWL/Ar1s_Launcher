@@ -1,6 +1,6 @@
 /**
  * 通知与对话框存储
- * 维护最多 5 条自动消失的 snackbar，另提供返回 Promise 的 confirm 与 choice
+ * 维护等待展示的 snackbar，计时由 Vuetify 负责，另提供返回 Promise 的 confirm 与 choice
  */
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
@@ -12,8 +12,7 @@ export interface Notification {
   type: NotificationType;
   title: string;
   message?: string;
-  timeout?: number;
-  showDetail?: boolean;
+  timeout: number;
 }
 
 export interface ChoiceOption {
@@ -25,13 +24,9 @@ export interface ChoiceOption {
 }
 
 let notificationId = 0;
-const MAX_NOTIFICATIONS = 5;
 
 export const useNotificationStore = defineStore('notification', () => {
   const notifications = ref<Notification[]>([]);
-
-  /** 每条通知的自动消失定时器；手动关闭或超出上限时要把它清掉，否则留一个空转的定时器 */
-  const timers = new Map<number, ReturnType<typeof setTimeout>>();
 
   const dialogVisible = ref(false);
   const dialogTitle = ref('');
@@ -55,26 +50,11 @@ export const useNotificationStore = defineStore('notification', () => {
     const id = ++notificationId;
     notifications.value.push({ id, type, title, message, timeout });
 
-    if (notifications.value.length > MAX_NOTIFICATIONS) {
-      const dropped = notifications.value.splice(0, notifications.value.length - MAX_NOTIFICATIONS);
-      for (const old of dropped) {
-        clearTimer(old.id);
-      }
-    }
-
-    if (timeout > 0) {
-      const timer = setTimeout(() => {
-        timers.delete(id);
-        removeNotification(id);
-      }, timeout);
-      timers.set(id, timer);
-    }
-
     return id;
   }
 
   function success(title: string, message?: string) {
-    return notify('success', title, message);
+    return notify('success', title, message, 3000);
   }
 
   function error(title: string, message?: string, showDialog = false) {
@@ -83,32 +63,15 @@ export const useNotificationStore = defineStore('notification', () => {
       showErrorDialog(title, message);
       return -1;
     }
-    // 6000 要和 GlobalNotification.vue 的 snackbarTimeout 保持一致
     return notify('error', title, message, 6000);
   }
 
   function warning(title: string, message?: string) {
-    return notify('warning', title, message);
+    return notify('warning', title, message, 5000);
   }
 
   function info(title: string, message?: string) {
     return notify('info', title, message);
-  }
-
-  function clearTimer(id: number) {
-    const timer = timers.get(id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timers.delete(id);
-    }
-  }
-
-  function removeNotification(id: number) {
-    clearTimer(id);
-    const index = notifications.value.findIndex((n) => n.id === id);
-    if (index > -1) {
-      notifications.value.splice(index, 1);
-    }
   }
 
   function showErrorDialog(title: string, content: string) {
@@ -193,7 +156,7 @@ export const useNotificationStore = defineStore('notification', () => {
     error,
     warning,
     info,
-    removeNotification,
+
     showErrorDialog,
     showInfoDialog,
     closeDialog,

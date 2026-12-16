@@ -119,7 +119,7 @@ const sections = computed(() => [
 }
 
 .settings-nav-item :deep(.v-list-item-title) {
-  font-size: 0.875rem;
+  font-size: var(--app-size-body);
 }
 
 .settings-nav-item.v-list-item--active {
@@ -177,7 +177,7 @@ const sections = computed(() => [
 
 .settings-group .text-title-medium {
   font-weight: 500;
-  font-size: 1.0625rem;
+  font-size: var(--app-size-title);
 }
 
 .settings-group .v-card-text > .d-flex > .v-icon:first-child,

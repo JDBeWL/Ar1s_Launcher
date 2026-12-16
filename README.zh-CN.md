@@ -4,7 +4,7 @@
 
 一个基于Tauri框架构建的现代化Minecraft启动器，使用Vuetify提供Material Design 3风格的用户界面。
 
-![Version](https://img.shields.io/badge/version-1.0.2-blue)
+![Version](https://img.shields.io/badge/version-1.1.0-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
@@ -310,9 +310,9 @@ Ar1s_Launcher/
 
 ## 支持的整合包平台
 
-| 平台       | 状态      | 说明             |
-| ---------- | --------- | ---------------- |
-| Modrinth   | ✅ 支持   | 开源整合包平台   |
+| 平台       | 状态      | 说明               |
+| ---------- | --------- | ------------------ |
+| Modrinth   | ✅ 支持   | 开源整合包平台     |
 | CurseForge | 🧪 实验性 | 不开源的整合包平台 |
 
 ## 问题排查

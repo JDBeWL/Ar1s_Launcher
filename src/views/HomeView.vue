@@ -365,7 +365,7 @@ onMounted(async () => {
   align-items: center;
   gap: 7px;
   color: inherit;
-  font-size: 0.6875rem;
+  font-size: var(--app-size-caption);
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.14em;
@@ -383,7 +383,7 @@ onMounted(async () => {
   max-inline-size: 51%;
   margin-block: 8px 0;
   color: inherit;
-  font-size: 0.875rem;
+  font-size: var(--app-size-body);
   overflow-wrap: anywhere;
 }
 
@@ -414,7 +414,7 @@ onMounted(async () => {
   gap: 10px;
   align-items: center;
   padding: 13px 16px 13px 20px;
-  font-size: 0.875rem;
+  font-size: var(--app-size-body);
 }
 
 .account-avatar {
@@ -427,7 +427,7 @@ onMounted(async () => {
   padding-inline: 8px;
   line-height: 22px;
   border-radius: 999px;
-  font-size: 0.75rem;
+  font-size: var(--app-size-caption);
   background: rgb(var(--v-theme-surface-container-high));
   color: rgb(var(--v-theme-on-surface-variant));
 }
@@ -453,7 +453,7 @@ onMounted(async () => {
 }
 
 .home-heading h2 {
-  font-size: 1.125rem;
+  font-size: var(--app-size-title);
   font-weight: 500;
 }
 
@@ -492,7 +492,7 @@ onMounted(async () => {
   gap: 4px;
   text-align: center;
   padding: 10px 10px 18px;
-  font-size: 0.875rem;
+  font-size: var(--app-size-body);
 }
 
 .empty-block {
@@ -504,7 +504,7 @@ onMounted(async () => {
 .recent-empty p,
 .quick-link small {
   margin: 0;
-  font-size: 0.75rem;
+  font-size: var(--app-size-caption);
   font-weight: 400;
   color: var(--app-muted);
 }
@@ -518,7 +518,7 @@ onMounted(async () => {
   padding-inline: 9px;
   color: inherit;
   text-decoration: none;
-  font-size: 0.875rem;
+  font-size: var(--app-size-body);
   font-weight: 500;
 }
 

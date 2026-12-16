@@ -128,7 +128,7 @@ const swatches = computed(() =>
 }
 
 .label {
-  font-size: 12px;
+  font-size: var(--app-size-caption);
   line-height: 1.2;
   color: rgba(var(--v-theme-on-surface), 0.7);
   white-space: nowrap;

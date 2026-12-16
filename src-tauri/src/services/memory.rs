@@ -4,6 +4,7 @@
 
 use crate::errors::LauncherError;
 use crate::models::{GcStrategy, JvmAdvancedOptions};
+use crate::services::java::JavaArch;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use sysinfo::{MemoryRefreshKind, System};
@@ -26,7 +27,8 @@ pub struct MemoryStats {
     pub memory_usage_percent: f64,
 }
 
-pub const AUTO_MEMORY_MIN_MB: u32 = 2048;
+const UNKNOWN_MEMORY_MB: u32 = 2048;
+const AUTO_MEMORY_MIN_MB: u32 = 512;
 pub const AUTO_MEMORY_MAX_MB: u32 = 16384;
 
 const AUTO_MEMORY_DEFAULT_TARGET_MB: u32 = 4096;
@@ -113,7 +115,7 @@ pub fn get_system_memory() -> MemoryStats {
 
 /// 每次启动时按系统当前可用内存和实例规模计算堆大小
 ///
-/// 默认目标 4GB；大包按需求抬高。上限取可用内存的 75%，并限制在 2GB~16GB
+/// 默认目标 4GB；大包按需求抬高。上限取可用内存的 75%，正常范围为 512MB~16GB
 pub fn plan_auto_memory(
     version: &str,
     modded: bool,
@@ -143,20 +145,19 @@ pub fn compute_auto_memory(
     let need_mb = base_mb + loader_mb + mods_mb;
     let target_mb = need_mb.max(AUTO_MEMORY_DEFAULT_TARGET_MB);
 
-    let available_cap = available_memory_mb.saturating_mul(AUTO_MEMORY_AVAILABLE_PERCENT) / 100;
+    let available_cap = if available_memory_mb == 0 {
+        UNKNOWN_MEMORY_MB
+    } else {
+        available_memory_mb.saturating_mul(AUTO_MEMORY_AVAILABLE_PERCENT) / 100
+    };
     let mut cap_mb = available_cap.clamp(AUTO_MEMORY_MIN_MB, AUTO_MEMORY_MAX_MB);
-    // 32 位进程的地址空间是硬限制，无法满足 2GB 下限
+    // 32 位限制只作为上限，不强制分配 1536MB。
     if is_32bit {
         cap_mb = cap_mb.min(AUTO_MEMORY_32BIT_LIMIT_MB);
     }
 
     let clamped = target_mb > cap_mb;
-    let floor_mb = if is_32bit {
-        AUTO_MEMORY_32BIT_LIMIT_MB
-    } else {
-        AUTO_MEMORY_MIN_MB
-    };
-    let memory_mb = target_mb.min(cap_mb).max(floor_mb) / AUTO_MEMORY_STEP_MB * AUTO_MEMORY_STEP_MB;
+    let memory_mb = target_mb.min(cap_mb) / AUTO_MEMORY_STEP_MB * AUTO_MEMORY_STEP_MB;
 
     AutoMemoryPlan {
         memory_mb,
@@ -193,35 +194,55 @@ fn mods_extra_mb(count: usize) -> u32 {
         31..=80 => 1024,
         81..=150 => 2048,
         151..=250 => 3072,
-        _ => 4096,
+        251..=300 => 4096,
+        // 超大整合包每增加 25 个模组增加 256 MB，需求仍受可用内存和总上限约束。
+        _ => 4096 + ((count - 300) / 25).min(48) as u32 * AUTO_MEMORY_STEP_MB,
     }
 }
 
-/// 默认仅追加 G1GC 调优，其余维持官方启动器的最小参数集
-///
-/// 更多调优项由 `JvmAdvancedOptions` 开关控制
-pub fn optimize_jvm_memory_args(
+/// 设置预览和实际启动共用，显式指定的堆大小保留固定初始堆。
+pub fn runtime_args(
     memory_mb: u32,
+    auto_memory: bool,
     java_version: Option<u32>,
+    arch: JavaArch,
     advanced: &JvmAdvancedOptions,
 ) -> Vec<String> {
-    let mut args = Vec::new();
-
-    let cpu_cores = std::thread::available_parallelism()
-        .map(|count| count.get() as u32)
-        .unwrap_or(4);
-    // GC 线程数：留 1-2 核给游戏主线程和系统
-    let gc_threads = if cpu_cores <= 2 {
-        1
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let initial_mb = if auto_memory {
+        (memory_mb / 4).clamp(512, 2048).min(memory_mb)
     } else {
-        (cpu_cores - 1).min(4)
+        memory_mb
     };
+    let mut args = Vec::new();
+    let mut extras = parse_extra_args(&advanced.extra_args);
+    let custom = extras.iter().rev().find(|arg| is_collector(arg)).cloned();
+    extras.retain(|arg| !is_collector(arg));
+    let requested = match custom.as_deref() {
+        Some("-XX:+UseG1GC") => GcStrategy::G1,
+        Some("-XX:+UseZGC") => GcStrategy::Z,
+        Some("-XX:+UseParallelGC") => GcStrategy::Parallel,
+        Some("-XX:+UseSerialGC") => GcStrategy::Serial,
+        Some(other) => {
+            extras.push(other.to_string());
+            GcStrategy::Default
+        }
+        None => advanced.gc_strategy,
+    };
+    let java_major = java_version.unwrap_or(0);
+    let custom_heap = extras.iter().rev().find_map(|arg| {
+        arg.strip_prefix("-Xmx")
+            .or_else(|| arg.strip_prefix("-XX:MaxHeapSize="))
+    });
+    let heap_mb = custom_heap.map_or(memory_mb, |size| parse_heap_mb(size).unwrap_or(0));
+    let has_custom_heap = custom_heap.is_some();
+    let gc = select_gc(requested, java_major, arch, heap_mb, cpus);
+    if requested == GcStrategy::Z && gc != requested {
+        log::warn!("当前 Java 无法确认支持 ZGC，回退到 G1（版本 {java_version:?}，架构 {arch:?}）");
+    }
 
-    // Xms 与 Xmx 相等，避免堆动态扩缩的开销
     args.push(format!("-Xmx{}M", memory_mb));
-    args.push(format!("-Xms{}M", memory_mb));
-
-    let java_major = java_version.unwrap_or(17);
+    args.push(format!("-Xms{}M", initial_mb));
 
     // 新版 Java 下 LWJGL/JNA/JOML 正常工作的前提，不属于调优项
     if java_major >= 17 {
@@ -231,13 +252,10 @@ pub fn optimize_jvm_memory_args(
         args.push("--sun-misc-unsafe-memory-access=allow".to_string());
     }
 
-    match advanced.gc_strategy {
+    match gc {
         GcStrategy::G1 => {
             args.push("-XX:+UseG1GC".to_string());
-            args.push("-XX:G1HeapRegionSize=32M".to_string());
-            args.push("-XX:G1NewSizePercent=20".to_string());
-            args.push("-XX:G1ReservePercent=20".to_string());
-            args.push("-XX:MaxGCPauseMillis=50".to_string());
+            // 分区大小、年轻代比例和停顿目标由当前 JVM 自适应。
         }
         GcStrategy::Parallel => {
             args.push("-XX:+UseParallelGC".to_string());
@@ -246,20 +264,24 @@ pub fn optimize_jvm_memory_args(
             args.push("-XX:+UseSerialGC".to_string());
         }
         GcStrategy::Z => {
-            // ZGC 需要 Java 15+，旧版本只能回退到 G1，否则 JVM 根本起不来
-            if java_major < 15 {
-                args.push("-XX:+UseG1GC".to_string());
-            } else {
-                args.push("-XX:+UseZGC".to_string());
-                // 分代 ZGC：Java 21~23 需显式开启，Java 24+ 默认分代且该标志已移除
-                if (21..24).contains(&java_major) {
-                    args.push("-XX:+ZGenerational".to_string());
-                }
+            args.push("-XX:+UseZGC".into());
+            if (21..=22).contains(&java_major)
+                && !extras.iter().any(|a| a.ends_with("ZGenerational"))
+            {
+                args.push("-XX:+ZGenerational".into());
             }
         }
+        GcStrategy::Auto => unreachable!("auto resolved by select_gc"),
         // 不加参数，行为等同官方启动器
         GcStrategy::Default => {}
     }
+
+    extras.retain(|arg| match arg.as_str() {
+        "-XX:+ZGenerational" | "-XX:-ZGenerational" => {
+            gc == GcStrategy::Z && (21..=23).contains(&java_major)
+        }
+        _ => true,
+    });
 
     if advanced.always_pre_touch {
         args.push("-XX:+AlwaysPreTouch".to_string());
@@ -303,15 +325,73 @@ pub fn optimize_jvm_memory_args(
         args.push("-XX:HeapDumpPath=./logs/heapdump.hprof".to_string());
     }
 
-    // JIT 编译器线程数，加速启动时的代码编译
-    args.push(format!("-XX:CICompilerCount={}", gc_threads.min(4)));
-
-    args.extend(parse_extra_args(&advanced.extra_args));
-
-    // 兜底：自定义参数可能带实验性选项，统一补解锁开关防止 JVM 拒绝启动
-    ensure_experimental_unlock(&mut args);
-
+    // 用户覆盖最大堆时，避免保留一个可能更大的自动初始堆。
+    if has_custom_heap {
+        args.retain(|a| !a.starts_with("-Xmx") && !a.starts_with("-Xms"));
+    }
+    if extras
+        .iter()
+        .any(|a| a.starts_with("-Xms") || a.starts_with("-XX:InitialHeapSize="))
+    {
+        args.retain(|a| !a.starts_with("-Xms"));
+    }
+    let unlock = extras.iter().any(|a| {
+        a == UNLOCK_EXPERIMENTAL
+            || a == "-XX:+UseEpsilonGC"
+            || a.starts_with("-XX:G1NewSizePercent=")
+            || a.starts_with("-XX:G1MaxNewSizePercent=")
+    });
+    args.extend(extras);
+    if unlock {
+        ensure_experimental_unlock(&mut args);
+    }
     args
+}
+
+fn parse_heap_mb(value: &str) -> Option<u32> {
+    let scale = match value.as_bytes().last()?.to_ascii_lowercase() {
+        b'g' => 1024 * 1024 * 1024,
+        b'm' => 1024 * 1024,
+        b'k' => 1024,
+        b'0'..=b'9' => 1,
+        _ => return None,
+    };
+    let digits = if scale == 1 {
+        value
+    } else {
+        &value[..value.len() - 1]
+    };
+    u32::try_from(digits.parse::<u64>().ok()?.checked_mul(scale)? / (1024 * 1024)).ok()
+}
+
+pub(crate) fn is_collector(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-XX:+UseG1GC"
+            | "-XX:+UseZGC"
+            | "-XX:+UseParallelGC"
+            | "-XX:+UseSerialGC"
+            | "-XX:+UseShenandoahGC"
+            | "-XX:+UseConcMarkSweepGC"
+            | "-XX:+UseEpsilonGC"
+    )
+}
+
+fn select_gc(
+    requested: GcStrategy,
+    java: u32,
+    arch: JavaArch,
+    heap: u32,
+    cpus: usize,
+) -> GcStrategy {
+    match requested {
+        GcStrategy::Auto if java >= 21 && arch == JavaArch::Bits64 && heap >= 8192 && cpus >= 4 => {
+            GcStrategy::Z
+        }
+        GcStrategy::Auto => GcStrategy::G1,
+        GcStrategy::Z if java < 15 || arch == JavaArch::Bits32 => GcStrategy::G1,
+        other => other,
+    }
 }
 
 const UNLOCK_EXPERIMENTAL: &str = "-XX:+UnlockExperimentalVMOptions";
@@ -373,6 +453,64 @@ pub fn get_memory_warning_message(requested_memory_mb: u32) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn optimize_jvm_memory_args(
+        memory: u32,
+        java: Option<u32>,
+        opts: &JvmAdvancedOptions,
+    ) -> Vec<String> {
+        runtime_args(memory, false, java, JavaArch::Bits64, opts)
+    }
+
+    #[test]
+    fn custom_heap_and_collector_override_generated_defaults() {
+        let opts = JvmAdvancedOptions {
+            gc_strategy: GcStrategy::Auto,
+            extra_args: "-Xmx2g".into(),
+            ..Default::default()
+        };
+        let args = runtime_args(16384, true, Some(25), JavaArch::Bits64, &opts);
+        assert!(args.iter().any(|a| a == "-XX:+UseG1GC"));
+        assert!(!args.iter().any(|a| a.starts_with("-Xms")));
+        assert_eq!(args.iter().filter(|a| a.starts_with("-Xmx")).count(), 1);
+        assert_eq!(parse_heap_mb("8G"), Some(8192));
+        assert_eq!(parse_heap_mb("8589934592"), Some(8192));
+        let opts = JvmAdvancedOptions {
+            extra_args: "-XX:+UseParallelGC -XX:+UseZGC -XX:+ZGenerational".into(),
+            ..Default::default()
+        };
+        for (java, arch, expected) in [
+            (Some(25), JavaArch::Bits64, "-XX:+UseZGC"),
+            (Some(21), JavaArch::Bits32, "-XX:+UseG1GC"),
+            (None, JavaArch::Unknown, "-XX:+UseG1GC"),
+        ] {
+            let args = runtime_args(4096, false, java, arch, &opts);
+            assert_eq!(
+                args.iter()
+                    .filter(|arg| is_collector(arg))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+            assert!(!args.iter().any(|arg| arg.ends_with("ZGenerational")));
+        }
+    }
+
+    #[test]
+    fn adaptive_collector_requires_all_conditions() {
+        for (java, arch, heap, cpus, expected) in [
+            (21, JavaArch::Bits64, 8192, 4, GcStrategy::Z),
+            (17, JavaArch::Bits64, 8192, 4, GcStrategy::G1),
+            (21, JavaArch::Bits32, 8192, 4, GcStrategy::G1),
+            (21, JavaArch::Bits64, 4096, 4, GcStrategy::G1),
+            (21, JavaArch::Bits64, 8192, 2, GcStrategy::G1),
+        ] {
+            assert_eq!(
+                select_gc(GcStrategy::Auto, java, arch, heap, cpus),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn test_auto_memory_need_and_default_target() {
         let vanilla_new = compute_auto_memory("1.20.1", false, 0, 32768, false);
@@ -419,9 +557,9 @@ mod tests {
 
     #[test]
     fn test_auto_memory_floor_and_ceiling() {
-        // 可用内存很低也要满足 2GB 下限
+        // 低可用内存时不再强行分配 2GB
         let plan = compute_auto_memory("1.20.1", false, 0, 1000, false);
-        assert_eq!(plan.cap_mb, AUTO_MEMORY_MIN_MB);
+        assert_eq!(plan.cap_mb, 750);
         assert_eq!(plan.memory_mb, AUTO_MEMORY_MIN_MB);
         assert!(plan.clamped);
 
@@ -429,6 +567,29 @@ mod tests {
         let plan = compute_auto_memory("1.20.1-Forge", true, 300, 65536, false);
         assert_eq!(plan.cap_mb, AUTO_MEMORY_MAX_MB);
         assert_eq!(plan.memory_mb, 6656);
+    }
+
+    #[test]
+    fn auto_heap_scales_without_reserving_the_whole_target() {
+        let plan = compute_auto_memory("1.20.1", true, 500, 32768, false);
+        assert_eq!(plan.memory_mb, 8704);
+        assert_eq!(
+            compute_auto_memory("1.20.1", true, 500, 1024, true).memory_mb,
+            768
+        );
+        assert_eq!(
+            compute_auto_memory("1.20.1", true, 500, 0, false).memory_mb,
+            2048
+        );
+        let args = runtime_args(
+            plan.memory_mb,
+            true,
+            Some(21),
+            JavaArch::Bits64,
+            &JvmAdvancedOptions::default(),
+        );
+        assert!(args.iter().any(|arg| arg == "-Xms2048M"));
+        assert!(args.iter().any(|arg| arg == "-Xmx8704M"));
     }
 
     #[test]
@@ -459,20 +620,9 @@ mod tests {
     fn test_jvm_args_default_has_only_g1gc() {
         let args = optimize_jvm_memory_args(2048, Some(17), &JvmAdvancedOptions::default());
         assert!(args.iter().any(|arg| arg == "-XX:+UseG1GC"));
-        assert!(args.iter().any(|arg| arg == "-XX:G1HeapRegionSize=32M"));
-        assert!(args.iter().any(|arg| arg == "-XX:G1NewSizePercent=20"));
-        assert!(args.iter().any(|arg| arg == "-XX:G1ReservePercent=20"));
-        assert!(args.iter().any(|arg| arg == "-XX:MaxGCPauseMillis=50"));
-        // 实验性选项必须先解锁，否则 JVM 拒绝启动
-        let unlock_pos = args
-            .iter()
-            .position(|arg| arg == "-XX:+UnlockExperimentalVMOptions")
-            .expect("必须包含 UnlockExperimentalVMOptions");
-        let g1_new_pos = args
-            .iter()
-            .position(|arg| arg == "-XX:G1NewSizePercent=20")
-            .unwrap();
-        assert!(unlock_pos < g1_new_pos, "解锁开关必须排在实验性选项之前");
+        assert!(!args.iter().any(|a| a.contains("G1HeapRegionSize")
+            || a.contains("CICompilerCount")
+            || a.contains("UnlockExperimental")));
         for unexpected in [
             "-XX:+AlwaysPreTouch",
             "-XX:+DisableExplicitGC",
@@ -647,12 +797,12 @@ mod tests {
     fn test_jvm_args_custom_experimental_arg_gets_unlock_prepended() {
         let opts = JvmAdvancedOptions {
             gc_strategy: GcStrategy::Default,
-            extra_args: "-XX:+UseZGC\n-XX:+ZGenerational".to_string(),
+            extra_args: "-XX:+UseG1GC\n-XX:G1NewSizePercent=20".to_string(),
             ..JvmAdvancedOptions::default()
         };
         let args = optimize_jvm_memory_args(4096, Some(21), &opts);
         assert_eq!(args.first().unwrap(), "-XX:+UnlockExperimentalVMOptions");
-        assert!(args.contains(&"-XX:+UseZGC".to_string()));
+        assert!(args.contains(&"-XX:+UseG1GC".to_string()));
     }
 
     #[test]
@@ -683,12 +833,11 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "-Dfoo=bar"));
         assert!(args.iter().any(|arg| arg == "-Dbar=baz"));
         assert!(!args.iter().any(|arg| arg.starts_with('#')));
-        // 自定义参数排在最后，便于覆盖前面的设置
-        let last_index = args
-            .iter()
-            .rposition(|arg| arg == "-XX:+UseG1GC")
-            .expect("G1GC 仍在启用");
-        assert!(args[last_index..].contains(&"-XX:+UseZGC".to_string()));
+        assert_eq!(args.iter().filter(|a| is_collector(a)).count(), 1);
+        assert_eq!(
+            args.iter().filter(|a| a.ends_with("ZGenerational")).count(),
+            1
+        );
     }
 
     #[test]

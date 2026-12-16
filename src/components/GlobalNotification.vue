@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useNotificationStore } from '../stores/notificationStore';
 import { copyText } from '../utils/clipboard';
@@ -7,36 +7,33 @@ import { copyText } from '../utils/clipboard';
 const store = useNotificationStore();
 const { t } = useI18n();
 
-const currentNotification = computed(() => store.notifications[0]);
-const hasNotification = computed(() => store.notifications.length > 0);
+const icons = {
+  success: 'mdi-check-circle',
+  error: 'mdi-alert-circle',
+  warning: 'mdi-alert',
+  info: 'mdi-information',
+};
 
-const snackbarColor = computed(() => {
-  if (!currentNotification.value) return 'info';
-  return currentNotification.value.type;
+// 队列只监听长度变化，挂载前积压的消息也要在挂载后送入。
+const ready = ref(false);
+onMounted(() => {
+  ready.value = true;
 });
-
-const snackbarIcon = computed(() => {
-  if (!currentNotification.value) return 'mdi-information';
-  const icons = {
-    success: 'mdi-check-circle',
-    error: 'mdi-alert-circle',
-    warning: 'mdi-alert',
-    info: 'mdi-information',
-  };
-  return icons[currentNotification.value.type];
+const messages = computed({
+  get: () =>
+    ready.value
+      ? store.notifications.map((n) => ({
+          title: n.title,
+          text: n.message,
+          prependIcon: icons[n.type],
+          class: 'app-notice notice-' + n.type,
+          timeout: n.timeout > 0 ? n.timeout : -1,
+        }))
+      : [],
+  set: (remaining) => {
+    store.notifications.splice(0, store.notifications.length - remaining.length);
+  },
 });
-
-const snackbarTimeout = computed(() => {
-  if (!currentNotification.value) return 4000;
-  if (currentNotification.value.type === 'error') return 6000;
-  return 4000;
-});
-
-function closeSnackbar() {
-  if (currentNotification.value) {
-    store.removeNotification(currentNotification.value.id);
-  }
-}
 
 async function copyDialogContent() {
   if (await copyText(store.dialogContent)) {
@@ -45,77 +42,27 @@ async function copyDialogContent() {
     store.error(t('notifications.copyFailed'));
   }
 }
-
-function onSnackbarUpdate(value: boolean) {
-  if (!value && currentNotification.value) {
-    store.removeNotification(currentNotification.value.id);
-  }
-}
-
-const dialogIcon = computed(() => {
-  const icons = {
-    success: 'mdi-check-circle',
-    error: 'mdi-alert-circle',
-    warning: 'mdi-alert',
-    info: 'mdi-information',
-  };
-  return icons[store.dialogType];
-});
-
-const dialogColor = computed(() => store.dialogType);
-
-const confirmIcon = computed(() => {
-  const icons = {
-    success: 'mdi-check-circle',
-    error: 'mdi-alert-circle',
-    warning: 'mdi-alert',
-    info: 'mdi-information',
-  };
-  return icons[store.confirmType];
-});
-
-const confirmColor = computed(() => store.confirmType);
-
-const choiceIcon = computed(() => {
-  const icons = {
-    success: 'mdi-check-circle',
-    error: 'mdi-alert-circle',
-    warning: 'mdi-alert',
-    info: 'mdi-information',
-  };
-  return icons[store.choiceType];
-});
-
-const choiceColor = computed(() => store.choiceType);
 </script>
-
 <template>
-  <v-snackbar
-    :model-value="hasNotification"
-    :color="snackbarColor"
-    :timeout="snackbarTimeout"
-    location="top right"
-    elevation="2"
-    @update:model-value="onSnackbarUpdate"
-  >
-    <div class="d-flex align-center">
-      <v-icon class="mr-2">{{ snackbarIcon }}</v-icon>
-      <div>
-        <div class="font-weight-medium">{{ currentNotification?.title }}</div>
-        <div v-if="currentNotification?.message" class="text-body-small">
-          {{ currentNotification.message }}
-        </div>
-      </div>
-    </div>
-    <template #actions>
-      <v-btn variant="text" @click="closeSnackbar">{{ t('common.close') }}</v-btn>
+  <v-snackbar-queue v-model="messages" location="bottom center" :total-visible="1" variant="flat">
+    <template #text="{ item }">
+      <span v-if="item.text" class="notice-detail">{{ item.text }}</span>
     </template>
-  </v-snackbar>
-
+    <template #actions="{ props }">
+      <v-btn
+        v-bind="props"
+        icon="mdi-close"
+        variant="text"
+        size="small"
+        :aria-label="t('common.close')"
+        :title="t('common.close')"
+      />
+    </template>
+  </v-snackbar-queue>
   <v-dialog v-model="store.dialogVisible" max-width="520">
     <v-card>
-      <v-card-title :class="`text-${dialogColor}`">
-        <v-icon start :color="dialogColor">{{ dialogIcon }}</v-icon>
+      <v-card-title :class="`text-${store.dialogType}`">
+        <v-icon start :color="store.dialogType">{{ icons[store.dialogType] }}</v-icon>
         {{ store.dialogTitle }}
       </v-card-title>
       <v-card-text>
@@ -131,8 +78,8 @@ const choiceColor = computed(() => store.choiceType);
 
   <v-dialog v-model="store.confirmVisible" max-width="420" persistent>
     <v-card>
-      <v-card-title :class="`text-${confirmColor}`">
-        <v-icon start :color="confirmColor">{{ confirmIcon }}</v-icon>
+      <v-card-title :class="`text-${store.confirmType}`">
+        <v-icon start :color="store.confirmType">{{ icons[store.confirmType] }}</v-icon>
         {{ store.confirmTitle }}
       </v-card-title>
       <v-card-text>
@@ -149,8 +96,8 @@ const choiceColor = computed(() => store.choiceType);
   <v-dialog v-model="store.choiceVisible" max-width="560" persistent>
     <v-card>
       <v-card-title class="d-flex align-center justify-space-between py-3 px-4">
-        <span :class="`text-${choiceColor} d-flex align-center`">
-          <v-icon start :color="choiceColor" class="mr-2">{{ choiceIcon }}</v-icon>
+        <span :class="`text-${store.choiceType} d-flex align-center`">
+          <v-icon start :color="store.choiceType" class="mr-2">{{ icons[store.choiceType] }}</v-icon>
           {{ store.choiceTitle }}
         </span>
         <v-btn icon="mdi-close" variant="text" density="comfortable" size="small" @click="store.handleChoice(null)" />

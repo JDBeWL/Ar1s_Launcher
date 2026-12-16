@@ -33,13 +33,8 @@ export function useGameLaunch() {
     }
   });
 
-  async function checkAndResolveJava(instanceName: string): Promise<JavaResolveResult> {
-    let result: JavaCompatibilityResult;
-    try {
-      result = await javaApi.checkJavaCompatibility(instanceName);
-    } catch {
-      return { shouldLaunch: true };
-    }
+  async function resolveJava(instanceName: string, result: JavaCompatibilityResult | null): Promise<JavaResolveResult> {
+    if (!result) return { shouldLaunch: true };
 
     // 能自动换到兼容 Java 的话交给后端换，不用打扰用户；换不到就必须让人确认
     if (result.compatible || (result.autoMatchEnabled && result.recommendedJavaPath)) {
@@ -170,10 +165,11 @@ export function useGameLaunch() {
       const mirror = settingsStore.downloadMirror || undefined;
 
       await versionApi.downloadVersion(instanceName, mirror);
-      notificationStore.success(translate('launch.repairDone'), translate('launch.repairDoneHint'));
+      return true;
     } catch (err) {
       logError('Repair failed', err, 'useGameLaunch');
       notificationStore.error(translate('launch.repairFailed'), getErrorMessage(err), true);
+      return false;
     } finally {
       repairEventSub.unsubscribe();
       isRepairing.value = false;
@@ -182,6 +178,7 @@ export function useGameLaunch() {
   }
 
   async function launchInstance(instanceName: string): Promise<boolean> {
+    if (loading.value) return false;
     if (!instanceName) {
       notificationStore.warning(translate('launch.selectInstanceFirst'));
       return false;
@@ -195,16 +192,18 @@ export function useGameLaunch() {
     try {
       loading.value = true;
 
-      if (authStore.authType === 'microsoft' && authStore.msLoggedIn && authStore.isTokenExpired) {
-        await authStore.tryRefreshMicrosoftToken();
-      }
-
-      const javaResolve = await checkAndResolveJava(instanceName);
-      if (!javaResolve.shouldLaunch) {
-        return false;
-      }
-
-      const missingFiles = await versionApi.validateVersionFiles(instanceName);
+      // 并行执行只读预检，等文件状态确定后再显示 Java 选择弹窗。
+      const preflight = () =>
+        Promise.all([
+          versionApi.validateVersionFiles(instanceName),
+          javaApi.checkJavaCompatibility(instanceName).catch(() => null),
+        ]);
+      const refresh =
+        authStore.authType === 'microsoft' && authStore.msLoggedIn && authStore.isTokenExpired
+          ? authStore.tryRefreshMicrosoftToken()
+          : undefined;
+      const [initial] = await Promise.all([preflight(), refresh]);
+      let [missingFiles, compatibility] = initial;
       if (missingFiles.length > 0) {
         const shouldRepair = await notificationStore.confirm(
           translate('launch.missingFilesTitle'),
@@ -212,11 +211,21 @@ export function useGameLaunch() {
           'warning',
         );
 
-        if (shouldRepair) {
-          await repairInstance(instanceName);
+        if (!shouldRepair || !(await repairInstance(instanceName))) return false;
+        [missingFiles, compatibility] = await preflight();
+        if (missingFiles.length > 0) {
+          notificationStore.error(
+            translate('launch.repairFailed'),
+            translate('launch.stillMissing', { count: missingFiles.length }),
+            true,
+          );
+          return false;
         }
-        return false;
+        notificationStore.success(translate('launch.repairDone'), translate('launch.repairDoneHint'));
       }
+
+      const javaResolve = await resolveJava(instanceName, compatibility);
+      if (!javaResolve.shouldLaunch) return false;
 
       await instanceApi.launchInstance(instanceName, javaResolve.overrideJavaPath, javaResolve.forceJavaMismatch);
       // 命令返回只代表 Java 进程已派生；真正启动成功要等游戏窗口/日志，失败会走崩溃诊断

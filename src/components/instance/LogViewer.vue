@@ -98,8 +98,7 @@ function levelClass(level: LogLevel | null): string {
   gap: 8px;
   width: max-content;
   min-width: 100%;
-  font-family: 'Cascadia Mono', Consolas, monospace;
-  font-size: 12px;
+  font-size: var(--app-size-caption);
   line-height: 22px;
   white-space: pre;
 }

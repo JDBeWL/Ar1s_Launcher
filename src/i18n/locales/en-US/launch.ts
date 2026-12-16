@@ -7,7 +7,8 @@ export default {
     missingFilesContent:
       '{count} game file is missing. Repair it now? | {count} game files are missing. Repair them now?',
     repairDone: 'Repair complete',
-    repairDoneHint: 'Please launch the game again',
+    repairDoneHint: 'Files verified. Resuming launch.',
+    stillMissing: 'Launch stopped because {count} files are still missing after repair.',
     repairFailed: 'Repair failed',
     starting: 'Minecraft is starting',
     launchFailed: 'Launch failed',

@@ -316,7 +316,7 @@ watch(
                   {{ settings.javaPath === path ? 'mdi-radiobox-marked' : 'mdi-radiobox-blank' }}
                 </v-icon>
               </template>
-              <v-list-item-title class="text-body-medium font-mono">{{ path }}</v-list-item-title>
+              <v-list-item-title class="text-body-medium path-text">{{ path }}</v-list-item-title>
               <v-list-item-subtitle v-if="javaVersions[path]" class="text-body-small">
                 {{ javaVersions[path] }}
               </v-list-item-subtitle>
@@ -446,7 +446,7 @@ watch(
           density="compact"
           variant="outlined"
           hide-details
-          class="font-mono-input"
+          class="path-text-input"
           @update:model-value="onJvmInput"
         />
       </v-card-text>
@@ -544,14 +544,12 @@ watch(
   overflow-y: auto;
 }
 
-.font-mono {
-  font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 0.875rem;
+.path-text {
+  font-size: var(--app-size-body);
 }
 
-.font-mono-input :deep(input),
-.font-mono-input :deep(textarea) {
-  font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 0.875rem;
+.path-text-input :deep(input),
+.path-text-input :deep(textarea) {
+  font-size: var(--app-size-body);
 }
 </style>

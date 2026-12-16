@@ -338,7 +338,7 @@ h2 {
 }
 
 h2 {
-  font-size: 0.9375rem;
+  font-size: var(--app-size-title);
   font-weight: 700;
 }
 
@@ -350,14 +350,14 @@ h2 span {
   border-radius: 50%;
   background: var(--app-accent-soft);
   color: rgb(var(--v-theme-primary));
-  font-size: 0.8125rem;
+  font-size: var(--app-size-body);
 }
 
 h2 small,
 .field-hint {
   font-weight: 400;
   color: var(--app-muted);
-  font-size: 0.75rem;
+  font-size: var(--app-size-caption);
 }
 
 .field-hint {
@@ -416,7 +416,7 @@ dl {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 10px 8px;
-  font-size: 0.8125rem;
+  font-size: var(--app-size-body);
   padding-block: 16px 4px;
   border-block-start: 1px solid var(--app-line);
 }

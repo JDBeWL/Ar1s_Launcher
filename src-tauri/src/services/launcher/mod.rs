@@ -18,7 +18,7 @@ use crate::models::LaunchOptions;
 use crate::services::config::{
     acquire_auth_lock, load_config, reload_config_from_disk, update_config_async,
 };
-use crate::services::memory::{is_memory_setting_safe, optimize_jvm_memory_args, plan_auto_memory};
+use crate::services::memory::{is_memory_setting_safe, plan_auto_memory, runtime_args};
 use crate::utils::file_utils;
 use log::{info, warn};
 use std::path::PathBuf;
@@ -42,6 +42,7 @@ pub async fn launch_minecraft(
         let _ = window.emit(event, msg);
     };
 
+    let started = std::time::Instant::now();
     let mut options = options;
     file_utils::validate_version_id_or_error(&options.version)?;
 
@@ -148,22 +149,7 @@ pub async fn launch_minecraft(
         java::generate_offline_uuid(&options.username)
     };
 
-    // 用户名、UUID、上次启动时间与「上次选择的版本」都在同一个配置文件里，
-    // 合成一次读改写：分三次 update_config 就是三次整文件读盘 + 三次全量写 + 三次 icacls 派生
-    let launch_stamp = now_millis();
-    let launch_version = options.version.clone();
-    let launch_username = options.username.clone();
-    let launch_uuid = uuid.clone();
-    update_config_async(move |config| {
-        config.username = Some(launch_username);
-        config.uuid = Some(launch_uuid);
-        config
-            .instance_last_played
-            .insert(launch_version.clone(), launch_stamp);
-        config.last_selected_version = Some(launch_version);
-        Ok(())
-    })
-    .await?;
+    info!("[Launch] 认证完成 +{}ms", started.elapsed().as_millis());
     let config = (*load_config()?).clone();
     let effective = overrides::resolve_overrides(&config, &options);
     // 实例设置或本次临时指定的 Java 是用户的明确选择，后续闸门不能再替他换掉
@@ -271,18 +257,18 @@ pub async fn launch_minecraft(
         }
     }
 
-    let natives_dir = natives::extract_natives(
+    info!("[Launch] 版本配置完成 +{}ms", started.elapsed().as_millis());
+    let prepare_natives = natives::extract_natives(
         &version_json,
         &game_dir,
         &version_dir,
         &libraries_base_dir,
         current_os,
         &window,
-    )
-    .await?;
+    );
 
     // classpath 要为每个库 stat 一次，LaunchWrapper 预检还会整树递归找 jar，同样是同步活
-    let (classpath, main_class) = {
+    let prepare_classpath = async {
         let version_json = version_json.clone();
         let libraries_base_dir = libraries_base_dir.clone();
         let version_dir = version_dir.clone();
@@ -322,9 +308,28 @@ pub async fn launch_minecraft(
             Ok((classpath, main_class))
         })
         .await
-        .map_err(|e| LauncherError::Custom(format!("构建 classpath 任务异常终止: {}", e)))??
+        .map_err(|e| LauncherError::Custom(format!("构建 classpath 任务异常终止: {}", e)))?
     };
 
+    // 判据要打开 mods 下每个 jar 抽样读 class 版本，大型实例是秒级纯同步读盘
+    let prepare_profile = async {
+        let version = options.version.clone();
+        let game_dir = game_dir.clone();
+        tokio::task::spawn_blocking(move || java::profile_for(&version, &game_dir))
+            .await
+            .map_err(|e| LauncherError::Custom(format!("模组扫描任务异常终止: {}", e)))
+    };
+
+    // 等待所有阻塞任务结束，失败时也不提前释放运行锁。
+    let (natives, paths, profile) =
+        tokio::join!(prepare_natives, prepare_classpath, prepare_profile);
+    let natives_dir = natives?;
+    let (classpath, main_class) = paths?;
+    let profile = profile?;
+    info!(
+        "[Launch] 本地库、类路径和模组分析完成 +{}ms",
+        started.elapsed().as_millis()
+    );
     let main_class = main_class.as_str();
 
     let assets_index = version_json["assetIndex"]["id"]
@@ -379,15 +384,6 @@ pub async fn launch_minecraft(
         })
         .await
         .map_err(|e| LauncherError::Custom(format!("构建启动参数任务异常终止: {}", e)))?
-    };
-
-    // 判据要打开 mods 下每个 jar 抽样读 class 版本，大型实例是秒级纯同步读盘
-    let profile = {
-        let version = options.version.clone();
-        let game_dir = game_dir.clone();
-        tokio::task::spawn_blocking(move || java::profile_for(&version, &game_dir))
-            .await
-            .map_err(|e| LauncherError::Custom(format!("模组扫描任务异常终止: {}", e)))?
     };
 
     let mut java_path = if let Some(ref override_path) = effective.java_path {
@@ -514,9 +510,9 @@ pub async fn launch_minecraft(
     }
 
     let java_path_for_probe = java_path.clone();
-    let java_is_32bit = tokio::task::spawn_blocking(move || {
+    let java_arch = tokio::task::spawn_blocking(move || {
         crate::services::java::probe_java(&java_path_for_probe)
-            .is_some_and(|probe| probe.arch == crate::services::java::JavaArch::Bits32)
+            .map_or(java::JavaArch::Unknown, |probe| probe.arch)
     })
     .await
     .map_err(|e| LauncherError::Custom(format!("Java 探测任务异常终止: {}", e)))?;
@@ -527,14 +523,14 @@ pub async fn launch_minecraft(
         memory
     } else if config.auto_memory_enabled {
         let plan = plan_auto_memory(
-            &options.version,
+            &profile.base_version_id,
             profile.loader != java_requirement::LoaderKind::Vanilla,
-            profile.mods.len(),
-            java_is_32bit,
+            profile.mod_files.len(),
+            java_arch == java::JavaArch::Bits32,
         );
         emit(
             "log-info",
-            plan.describe(&options.version, profile.loader.label()),
+            plan.describe(&profile.base_version_id, profile.loader.label()),
         );
         // 只有实例需求都没满足才值得警告；低于 4GB 默认目标但够用时不打扰
         if plan.need_mb > plan.memory_mb {
@@ -555,7 +551,25 @@ pub async fn launch_minecraft(
         emit("log-warning", format!("内存设置警告: {}", e));
     }
 
-    let mut final_args = optimize_jvm_memory_args(memory_mb, java_version, &effective.jvm_advanced);
+    let mut final_args = runtime_args(
+        memory_mb,
+        config.auto_memory_enabled && effective.memory_mb.is_none(),
+        java_version,
+        java_arch,
+        &effective.jvm_advanced,
+    );
+    let collector = final_args
+        .iter()
+        .find(|arg| crate::services::memory::is_collector(arg));
+    let explicit_gc = collector.is_some();
+    emit(
+        "log-info",
+        format!(
+            "GC 策略 {:?}，生效参数 {}",
+            effective.jvm_advanced.gc_strategy,
+            collector.map_or("JVM 默认", String::as_str)
+        ),
+    );
 
     final_args.extend([
         format!("-Djava.library.path={}", lwjgl_lib_path),
@@ -563,7 +577,11 @@ pub async fn launch_minecraft(
         "-Dfile.encoding=UTF-8".to_string(),
         "-Dorg.lwjgl.openal.mapping.use=false".to_string(),
     ]);
-    final_args.extend(jvm_args);
+    final_args.extend(
+        jvm_args
+            .into_iter()
+            .filter(|arg| !explicit_gc || !crate::services::memory::is_collector(arg)),
+    );
 
     let classpath_str = classpath
         .iter()
@@ -611,10 +629,9 @@ pub async fn launch_minecraft(
         emit("log-warning", format!("无法设置游戏语言: {}", e));
     }
 
-    let mods_root = java_requirement::mods_dir(
-        &profile.game_dir,
-        &options.version,
-        config.version_isolation,
+    info!(
+        "[Launch] Java 和启动参数就绪 +{}ms",
+        started.elapsed().as_millis()
     );
     let launch_ctx = crash_diagnosis::LaunchContext {
         version_id: options.version.clone(),
@@ -623,7 +640,7 @@ pub async fn launch_minecraft(
         used_java_path: java_path.clone(),
         used_java_version: java_version,
         memory_mb,
-        mod_files: java_requirement::list_mod_files(&mods_root),
+        mod_files: profile.mod_files,
         runtime_secs: None,
     };
 
@@ -635,5 +652,26 @@ pub async fn launch_minecraft(
         launch_ctx,
         window,
         run_lock,
-    )
+    )?;
+    info!("[Launch] 进程创建成功 +{}ms", started.elapsed().as_millis());
+    // 用户名、UUID、上次启动时间与「上次选择的版本」都在同一个配置文件里，
+    // 合成一次读改写：分三次 update_config 就是三次整文件读盘 + 三次全量写 + 三次 icacls 派生
+    let launch_stamp = now_millis();
+    let launch_version = options.version.clone();
+    let launch_username = options.username.clone();
+    let launch_uuid = uuid.clone();
+    if let Err(error) = update_config_async(move |config| {
+        config.username = Some(launch_username);
+        config.uuid = Some(launch_uuid);
+        config
+            .instance_last_played
+            .insert(launch_version.clone(), launch_stamp);
+        config.last_selected_version = Some(launch_version);
+        Ok(())
+    })
+    .await
+    {
+        warn!("游戏已启动，记录启动信息失败: {error}");
+    }
+    Ok(())
 }

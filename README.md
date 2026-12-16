@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instances in one desktop app, and installs modpacks without making the player assemble a game directory by hand.
 
-![Version](https://img.shields.io/badge/version-1.0.2-blue)
+![Version](https://img.shields.io/badge/version-1.1.0-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
@@ -211,10 +211,10 @@ General (game directory, download source, threads, proxy, interface language, in
 
 ## Supported modpack platforms
 
-| Platform   | Status         | Notes                          |
-| ---------- | -------------- | ------------------------------ |
-| Modrinth   | Supported      | Open modpack platform          |
-| CurseForge | Experimental   | Closed Source modpack platform       |
+| Platform   | Status       | Notes                          |
+| ---------- | ------------ | ------------------------------ |
+| Modrinth   | Supported    | Open modpack platform          |
+| CurseForge | Experimental | Closed Source modpack platform |
 
 ## Third-party services and content
 

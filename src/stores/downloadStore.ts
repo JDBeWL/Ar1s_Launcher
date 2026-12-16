@@ -18,160 +18,125 @@ export interface DownloadState extends Omit<DownloadProgress, 'status'> {
   status: StoreDownloadStatus;
 }
 
-let downloadProgressUnlisten: (() => void) | null = null;
-
+interface Job {
+  version: string;
+  source: string;
+}
+function emptyProgress(status: StoreDownloadStatus): DownloadState {
+  return { status, bytes_downloaded: 0, total_bytes: 0, speed: 0, percent: 0 };
+}
 export const useDownloadStore = defineStore('download', () => {
-  const selectedVersion = ref('');
-  const downloadError = ref<string | null>(null);
-  const downloadProgress = ref<DownloadState>({
-    bytes_downloaded: 0,
-    total_bytes: 0,
-    speed: 0,
-    status: 'idle',
-    percent: 0,
-    error: undefined,
-  });
+  const queue = ref<Job[]>([]);
+  const current = ref<Job | null>(null);
+  const selectedVersion = computed(() => current.value?.version ?? '');
+  const downloadProgress = ref(emptyProgress('idle'));
   const isDownloading = computed(() => downloadProgress.value.status === 'downloading');
-  const completionNotified = ref(false);
-  const showNotification = ref(false);
-  const userHidNotification = ref(false);
-  const isInitialized = ref(false);
-  // 只有下载页主动发起的下载才归这个 store 管；整合包/实例创建/修复的内部下载不弹全局窗
-  const ownsDownload = ref(false);
-  // 后端按游戏目录加下载锁：任何流程的下载期间再点下载只会白报一个占用错误。
-  // download-progress 不区分发起方，全局记一笔在忙，startDownload 据此挡在前面
-  const backendBusy = ref(false);
-
-  function handleDownloadProgress(event: DownloadProgress) {
-    backendBusy.value = event.status === 'downloading';
-    if (!ownsDownload.value) return;
-
-    const data = event as DownloadState;
-    downloadProgress.value = data;
-
-    if (data.status === 'downloading' && !userHidNotification.value) {
-      showNotification.value = true;
-    }
-
-    if (data.status === 'completed' && !completionNotified.value) {
-      completionNotified.value = true;
-      if (!userHidNotification.value) {
-        showNotification.value = true;
-      }
-    } else if (data.status === 'cancelled' || data.status === 'error') {
-      completionNotified.value = false;
-      selectedVersion.value = '';
-      userHidNotification.value = false;
-      if (data.status === 'error') {
-        downloadError.value = data.error || translate('downloadStatus.unknownError');
-        const notificationStore = useNotificationStore();
-        notificationStore.error(
-          translate('downloadStatus.title'),
-          data.error || translate('downloadStatus.unknownError'),
-          true,
-        );
-      }
-    }
-
-    if (data.status !== 'downloading') {
-      ownsDownload.value = false;
-    }
-  }
-
+  const cancelling = ref(false);
+  const downloadError = ref<string | null>(null);
+  const externalBusy = ref(false);
+  const percentage = computed(() => {
+    const { total_bytes, bytes_downloaded } = downloadProgress.value;
+    return total_bytes > 0 ? Math.min(100, (100 * bytes_downloaded) / total_bytes) : null;
+  });
+  let unlisten: (() => void) | undefined;
   async function init() {
-    if (isInitialized.value) return;
-
+    if (unlisten) return;
     try {
       const { listen } = await import('@tauri-apps/api/event');
-      const unlisten = await listen<DownloadProgress>('download-progress', (event) => {
-        handleDownloadProgress(event.payload);
+      unlisten = await listen<DownloadProgress>('download-progress', ({ payload }) => {
+        if (!isDownloading.value) {
+          externalBusy.value = payload.status === 'downloading';
+          if (!externalBusy.value) void runNext();
+          return;
+        }
+        // 批量文件完成后后端还要写版本 JSON，整个命令返回才可以切换任务。
+        if (payload.status === 'downloading') downloadProgress.value = payload;
       });
-      downloadProgressUnlisten = unlisten;
-      isInitialized.value = true;
       logInfo('Download store initialized', 'DownloadStore');
     } catch (err) {
       logError('Failed to initialize download store', err, 'DownloadStore');
     }
   }
-
   function cleanup() {
-    if (downloadProgressUnlisten) {
-      downloadProgressUnlisten();
-      downloadProgressUnlisten = null;
-      isInitialized.value = false;
-    }
+    unlisten?.();
+    unlisten = undefined;
   }
 
-  async function startDownload(versionId: string, source: string = 'auto') {
-    if (isDownloading.value || backendBusy.value) {
-      const notificationStore = useNotificationStore();
-      notificationStore.warning(translate('downloadStatus.alreadyRunning'));
-      return;
-    }
-
-    selectedVersion.value = versionId;
-    downloadProgress.value.status = 'downloading';
-    downloadError.value = null;
-    completionNotified.value = false;
-    userHidNotification.value = false;
-    showNotification.value = true;
-    ownsDownload.value = true;
-
+  async function runNext() {
+    if (current.value || externalBusy.value) return;
+    const job = queue.value.shift();
+    if (!job) return;
+    current.value = job;
+    downloadProgress.value = emptyProgress('downloading');
+    const notices = useNotificationStore();
     try {
-      await api.version.downloadVersion(selectedVersion.value, source);
+      await api.version.downloadVersion(job.version, job.source);
+      downloadProgress.value = { ...downloadProgress.value, status: 'completed', percent: 100, speed: 0 };
+      notices.success(translate('downloadStatus.completed'), job.version);
     } catch (err) {
-      logError('Failed to start download invocation', err, 'DownloadStore');
-      ownsDownload.value = false;
       if (getErrorCode(err) === 'cancelled') {
         downloadProgress.value.status = 'cancelled';
-        downloadError.value = null;
+        notices.info(translate('downloadStatus.cancelled'), job.version);
+      } else {
+        logError('Download failed', err, 'DownloadStore');
+        downloadError.value = getErrorMessage(err) || translate('downloadStatus.unknownError');
+        downloadProgress.value.status = 'error';
+        // 暂停队列，保留出错的版本和镜像，等待用户重试或跳过。
         return;
       }
-      downloadProgress.value.status = 'error';
-      const errorMessage = getErrorMessage(err);
-      downloadError.value = errorMessage;
-      const notificationStore = useNotificationStore();
-      notificationStore.error(translate('downloadStatus.title'), errorMessage, true);
+    } finally {
+      cancelling.value = false;
     }
+    current.value = null;
+    await runNext();
   }
-
+  async function startDownload(version: string, source = 'auto') {
+    if (version === selectedVersion.value || queue.value.some((j) => j.version === version)) return;
+    queue.value.push({ version, source });
+    await runNext();
+  }
+  function removeQueued(version: string) {
+    queue.value = queue.value.filter((j) => j.version !== version);
+  }
+  function resolveFailure(retry: boolean) {
+    if (!current.value || !downloadError.value) return;
+    if (retry) queue.value.unshift(current.value);
+    current.value = null;
+    downloadError.value = null;
+    downloadProgress.value = emptyProgress('idle');
+    void runNext();
+  }
   async function cancelDownload() {
+    if (!isDownloading.value || cancelling.value) return;
+    const job = current.value;
+    cancelling.value = true;
     try {
       await api.version.cancelDownload();
     } catch (err) {
+      if (current.value !== job) return;
       logError('Failed to cancel download', err, 'DownloadStore');
-      await emit('cancel-download');
+      try {
+        await emit('cancel-download');
+      } catch (fallbackError) {
+        if (current.value !== job) return;
+        cancelling.value = false;
+        useNotificationStore().error(translate('downloadStatus.cancelFailed'), getErrorMessage(fallbackError));
+      }
     }
   }
-
-  function toggleNotification() {
-    showNotification.value = !showNotification.value;
-  }
-
-  function showDownloadNotification() {
-    showNotification.value = true;
-  }
-
-  function hideDownloadNotification() {
-    showNotification.value = false;
-    userHidNotification.value = true;
-  }
-
   return {
+    queue,
     selectedVersion,
     downloadProgress,
     isDownloading,
-    completionNotified,
     downloadError,
-    showNotification,
-    userHidNotification,
-
+    cancelling,
+    percentage,
     init,
     cleanup,
     startDownload,
     cancelDownload,
-    toggleNotification,
-    showDownloadNotification,
-    hideDownloadNotification,
+    removeQueued,
+    resolveFailure,
   };
 });

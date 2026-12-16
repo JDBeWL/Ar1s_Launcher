@@ -17,6 +17,8 @@ vi.mock('../services/api', () => ({
 vi.mock('./notificationStore', () => ({
   useNotificationStore: () => ({
     error: vi.fn(),
+    success: vi.fn(),
+    info: vi.fn(),
   }),
 }));
 
@@ -50,123 +52,68 @@ describe('DownloadStore', () => {
     vi.clearAllMocks();
   });
 
-  it('初始状态正确', () => {
-    const store = useDownloadStore();
-
-    expect(store.selectedVersion).toBe('');
-    expect(store.downloadProgress.status).toBe('idle');
+  const download = vi.mocked(api.api.version.downloadVersion);
+  it('串行、去重、移除等待项，批次完成仍等命令返回', async () => {
+    const store = useDownloadStore(),
+      handler = await getDownloadHandler();
+    const first = Promise.withResolvers<void>(),
+      next = Promise.withResolvers<void>();
+    download.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    const run = store.startDownload('A');
+    await store.startDownload('A');
+    await store.startDownload('B', 'mirror');
+    await store.startDownload('B');
+    await store.startDownload('C');
+    store.removeQueued('C');
+    handler({ payload: progress({ bytes_downloaded: 20, total_bytes: 100 }) });
+    expect(store.percentage).toBe(20);
+    handler({ payload: progress({ status: 'completed' }) });
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(store.queue).toHaveLength(1);
+    first.resolve();
+    await vi.waitFor(() => expect(download).toHaveBeenLastCalledWith('B', 'mirror'));
+    expect(store.percentage).toBeNull();
+    next.resolve();
+    await run;
     expect(store.isDownloading).toBe(false);
-    expect(store.showNotification).toBe(false);
+    expect(store.queue).toHaveLength(0);
   });
-
-  it('startDownload 设置状态并调用 API', async () => {
+  it.each([true, false])('失败暂停，可重试或跳过 retry=%s', async (retry) => {
     const store = useDownloadStore();
-    const mockDownload = vi.mocked(api.api.version.downloadVersion).mockResolvedValue(undefined);
-
-    await store.startDownload('1.20.1', 'mirror');
-
-    expect(store.selectedVersion).toBe('1.20.1');
-    expect(store.downloadProgress.status).toBe('downloading');
-    expect(store.downloadError).toBeNull();
-    expect(mockDownload).toHaveBeenCalledWith('1.20.1', 'mirror');
+    download.mockRejectedValueOnce(new Error('fail')).mockResolvedValue(undefined);
+    const run = store.startDownload('A', 'mirror');
+    void store.startDownload('B');
+    await run;
+    expect(store.downloadError).toBe('fail');
+    expect(store.selectedVersion).toBe('A');
+    store.resolveFailure(retry);
+    await vi.waitFor(() => expect(store.selectedVersion).toBe(''));
+    expect(download.mock.calls.map(([id]) => id)).toEqual(retry ? ['A', 'A', 'B'] : ['A', 'B']);
+    expect(download.mock.calls[1][1]).toBe(retry ? 'mirror' : 'auto');
   });
-
-  it('startDownload 失败时设置错误状态', async () => {
+  it('取消只作用于当前任务，随后继续', async () => {
     const store = useDownloadStore();
-    const error = new Error('Download failed');
-    vi.mocked(api.api.version.downloadVersion).mockRejectedValue(error);
-
-    await store.startDownload('1.20.1');
-
-    expect(store.downloadProgress.status).toBe('error');
-    expect(store.downloadError).toBeTruthy();
-  });
-
-  it('取消错误标记为 cancelled，不当作失败', async () => {
-    const store = useDownloadStore();
-    vi.mocked(api.api.version.downloadVersion).mockRejectedValue({
-      code: 'cancelled',
-      message: '操作已取消',
-    });
-
-    await store.startDownload('1.20.1');
-
-    expect(store.downloadProgress.status).toBe('cancelled');
-    expect(store.downloadError).toBeNull();
-  });
-
-  it('cancelDownload 调用 API', async () => {
-    const store = useDownloadStore();
-    const mockCancel = vi.mocked(api.api.version.cancelDownload).mockResolvedValue(undefined);
-
+    const first = Promise.withResolvers<void>();
+    download.mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+    const run = store.startDownload('A');
+    await store.startDownload('B');
     await store.cancelDownload();
-
-    expect(mockCancel).toHaveBeenCalled();
+    await store.cancelDownload();
+    expect(api.api.version.cancelDownload).toHaveBeenCalledOnce();
+    first.reject({ code: 'cancelled' });
+    await run;
+    expect(download).toHaveBeenLastCalledWith('B', 'auto');
+    expect(store.downloadError).toBeNull();
   });
-
-  it('toggleNotification 切换通知显示', () => {
-    const store = useDownloadStore();
-
-    expect(store.showNotification).toBe(false);
-
-    store.toggleNotification();
-    expect(store.showNotification).toBe(true);
-
-    store.toggleNotification();
-    expect(store.showNotification).toBe(false);
-  });
-
-  it('hideDownloadNotification 隐藏并标记用户已隐藏', () => {
-    const store = useDownloadStore();
-
-    store.hideDownloadNotification();
-
-    expect(store.showNotification).toBe(false);
-    expect(store.userHidNotification).toBe(true);
-  });
-
-  it('未由 store 发起的下载不占用全局通知', async () => {
-    const store = useDownloadStore();
-    const handler = await getDownloadHandler();
-
-    handler({ payload: progress({ bytes_downloaded: 10, total_bytes: 100, percent: 10 }) });
-
-    expect(store.downloadProgress.status).toBe('idle');
+  it('外部下载期间只排队，不接管进度', async () => {
+    const store = useDownloadStore(),
+      handler = await getDownloadHandler();
+    download.mockResolvedValue(undefined);
+    handler({ payload: progress() });
+    await store.startDownload('A');
     expect(store.isDownloading).toBe(false);
-    expect(store.showNotification).toBe(false);
-  });
-
-  it('store 发起的下载仍会更新并弹出通知', async () => {
-    const store = useDownloadStore();
-    vi.mocked(api.api.version.downloadVersion).mockResolvedValue(undefined);
-    await store.startDownload('1.20.1');
-    const handler = await getDownloadHandler();
-
-    handler({ payload: progress({ bytes_downloaded: 10, total_bytes: 100, percent: 10 }) });
-
-    expect(store.isDownloading).toBe(true);
-    expect(store.showNotification).toBe(true);
-    expect(store.downloadProgress.bytes_downloaded).toBe(10);
-  });
-
-  it('完成后不再接管后续下载事件', async () => {
-    const store = useDownloadStore();
-    vi.mocked(api.api.version.downloadVersion).mockResolvedValue(undefined);
-    await store.startDownload('1.20.1');
-    const handler = await getDownloadHandler();
-
-    handler({ payload: progress({ bytes_downloaded: 10, total_bytes: 100, percent: 10 }) });
-    handler({
-      payload: progress({
-        bytes_downloaded: 100,
-        total_bytes: 100,
-        percent: 100,
-        status: 'completed',
-      }),
-    });
-    handler({ payload: progress({ bytes_downloaded: 20, total_bytes: 100, percent: 20 }) });
-
-    expect(store.downloadProgress.status).toBe('completed');
-    expect(store.downloadProgress.bytes_downloaded).toBe(100);
+    expect(download).not.toHaveBeenCalled();
+    handler({ payload: progress({ status: 'completed' }) });
+    expect(download).toHaveBeenCalledOnce();
   });
 });

@@ -51,6 +51,8 @@ const getVersionTypeName = (type: string) => {
 };
 
 const isDownloading = computed(() => downloadStore.isDownloading);
+const positions = computed(() => new Map(downloadStore.queue.map((job, index) => [job.version, index + 1])));
+const busy = computed(() => isDownloading.value || !!downloadStore.downloadError || positions.value.size > 0);
 const installedSet = computed(() => new Set(installedVersions.value));
 
 function isInstalled(versionId: string) {
@@ -151,9 +153,8 @@ onUnmounted(() => {
         prepend-inner-icon="mdi-magnify"
         hide-details
         clearable
-        :disabled="isDownloading"
       />
-      <VersionFilter v-model="versionType" :disabled="isDownloading" />
+      <VersionFilter v-model="versionType" />
       <v-select
         v-model="sortOrder"
         :aria-label="t('download.sortLabel')"
@@ -163,7 +164,6 @@ onUnmounted(() => {
         ]"
         prepend-inner-icon="mdi-sort"
         hide-details
-        :disabled="isDownloading"
       />
       <v-btn
         icon="mdi-refresh"
@@ -172,7 +172,6 @@ onUnmounted(() => {
         :aria-label="t('download.reloadList')"
         :title="t('download.reloadList')"
         :loading="loading"
-        :disabled="isDownloading"
         @click="fetchVersions"
       />
     </div>
@@ -216,7 +215,45 @@ onUnmounted(() => {
             </div>
             <time class="text-body-small" :datetime="item.releaseTime">{{ formatDateTime(item.releaseTime) }}</time>
           </div>
-          <span v-if="isInstalled(item.id)" class="installed">
+          <template v-if="downloadStore.selectedVersion === item.id">
+            <span v-if="downloadStore.downloadError" class="text-error text-body-medium">{{
+              t('downloadStatus.failed')
+            }}</span>
+            <template v-else>
+              <span class="text-primary text-body-medium num-mono">{{
+                downloadStore.percentage === null
+                  ? t('downloadStatus.preparing')
+                  : downloadStore.percentage.toFixed(1) + '%'
+              }}</span>
+              <v-btn
+                icon="mdi-close"
+                variant="text"
+                size="small"
+                :disabled="downloadStore.cancelling"
+                :aria-label="t('downloadStatus.cancelDownload') + ' ' + item.id"
+                @click="downloadStore.cancelDownload"
+              />
+              <v-progress-linear
+                absolute
+                location="bottom"
+                color="primary"
+                height="3"
+                :model-value="downloadStore.percentage ?? 0"
+                :indeterminate="downloadStore.percentage === null"
+                aria-hidden="true"
+              />
+            </template>
+          </template>
+          <v-btn
+            v-else-if="positions.has(item.id)"
+            size="small"
+            variant="text"
+            append-icon="mdi-close"
+            :aria-label="t('downloadStatus.removeQueued') + ' ' + item.id"
+            @click="downloadStore.removeQueued(item.id)"
+            >{{ t('downloadStatus.queued', { n: positions.get(item.id) }) }}</v-btn
+          >
+          <span v-else-if="isInstalled(item.id)" class="installed">
             <v-icon size="16">mdi-check-circle-outline</v-icon>
             {{ t('download.installed') }}
           </span>
@@ -225,12 +262,11 @@ onUnmounted(() => {
             variant="tonal"
             color="primary"
             size="small"
-            prepend-icon="mdi-download-outline"
-            :aria-label="`${t('download.download')} ${item.id}`"
-            :disabled="isDownloading"
+            :prepend-icon="busy ? 'mdi-playlist-plus' : 'mdi-download-outline'"
+            :aria-label="`${t(busy ? 'downloadStatus.enqueue' : 'download.download')} ${item.id}`"
             @click="startDownload(item.id)"
           >
-            {{ t('download.download') }}
+            {{ t(busy ? 'downloadStatus.enqueue' : 'download.download') }}
           </v-btn>
         </v-card>
       </div>
@@ -287,17 +323,22 @@ onUnmounted(() => {
   align-items: center;
   gap: 2px 8px;
   overflow-wrap: anywhere;
-  font-size: 0.9375rem;
+  font-size: var(--app-size-title);
+  line-height: 1.5rem;
+}
+
+.version-title strong {
+  font-weight: 600;
 }
 
 .version-card .v-btn {
   min-height: 32px;
-  font-size: 0.8125rem;
 }
 
 .version-type {
   flex: none;
-  font-size: 0.6875rem;
+  font-size: var(--app-size-caption);
+  line-height: 1rem;
   font-weight: 500;
   padding: 2px 6px;
   color: rgb(var(--v-theme-on-surface-variant));
@@ -306,6 +347,7 @@ onUnmounted(() => {
 }
 
 time {
+  display: block;
   color: var(--app-muted);
 }
 
@@ -313,7 +355,7 @@ time {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 0.8125rem;
+  font-size: var(--app-size-body);
   font-weight: 500;
   color: rgb(var(--v-theme-success));
 }

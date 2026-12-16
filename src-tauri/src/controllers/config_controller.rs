@@ -108,14 +108,15 @@ pub async fn get_effective_jvm_args(memory_mb: Option<u32>) -> Result<Vec<String
         let cfg = config::load_config()?;
         let memory = memory_mb.unwrap_or(cfg.max_memory);
 
-        // Java 路径可能还没配置，拿不到版本就用默认值
-        let java_version = crate::services::launcher::java::resolve_java_path(&cfg)
+        let probe = crate::services::launcher::java::resolve_java_path(&cfg)
             .ok()
-            .and_then(|path| crate::services::launcher::java::detect_java_version(&path));
+            .and_then(|path| crate::services::java::probe_java(&path));
 
-        Ok(crate::services::memory::optimize_jvm_memory_args(
+        Ok(crate::services::memory::runtime_args(
             memory,
-            java_version,
+            cfg.auto_memory_enabled,
+            probe.as_ref().and_then(|p| p.version),
+            probe.map_or(crate::services::java::JavaArch::Unknown, |p| p.arch),
             &cfg.jvm_advanced,
         ))
     })

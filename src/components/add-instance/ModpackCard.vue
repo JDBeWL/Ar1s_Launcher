@@ -127,7 +127,7 @@ const iconUrl = computed(() => sanitizeModrinthImageUrl(props.modpack.icon_url))
 }
 
 .pack-title {
-  font-size: 0.9375rem;
+  font-size: var(--app-size-title);
   line-height: 1.35;
   margin-block-end: 3px;
 }

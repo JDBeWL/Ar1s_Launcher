@@ -384,7 +384,7 @@ export interface WindowSettings {
 }
 
 // 对应后端 GcStrategy，lowercase
-export type GcStrategy = 'g1' | 'default' | 'parallel' | 'serial' | 'z';
+export type GcStrategy = 'auto' | 'g1' | 'default' | 'parallel' | 'serial' | 'z';
 
 // 对应后端 JvmAdvancedOptions，camelCase
 export interface JvmAdvancedOptions {

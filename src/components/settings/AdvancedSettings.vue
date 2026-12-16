@@ -38,6 +38,11 @@ const metaspaceTooSmall = computed(
 
 const gcOptions = computed<{ value: GcStrategy; title: string; subtitle: string }[]>(() => [
   {
+    value: 'auto',
+    title: t('settings.advanced.gcOptions.autoTitle'),
+    subtitle: t('settings.advanced.gcOptions.autoSubtitle'),
+  },
+  {
     value: 'g1',
     title: t('settings.advanced.gcOptions.g1Title'),
     subtitle: t('settings.advanced.gcOptions.g1Subtitle'),
@@ -62,8 +67,10 @@ const gcOptions = computed<{ value: GcStrategy; title: string; subtitle: string 
 
 const gcArgsPreview = computed(() => {
   switch (options.value.gcStrategy) {
+    case 'auto':
+      return t('settings.advanced.gcOptions.autoSubtitle');
     case 'g1':
-      return '-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1HeapRegionSize=32M -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50';
+      return '-XX:+UseG1GC';
     case 'parallel':
       return '-XX:+UseParallelGC';
     case 'serial':
@@ -473,8 +480,7 @@ onMounted(async () => {
   padding: 12px;
   border-radius: 8px;
   background: rgb(var(--v-theme-surface-container-high));
-  font-family: monospace;
-  font-size: 12px;
+  font-size: var(--app-size-caption);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;

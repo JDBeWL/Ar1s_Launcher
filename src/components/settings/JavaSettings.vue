@@ -400,7 +400,7 @@ onMounted(async () => {
           :label="t('settings.java.pathLabel')"
           :placeholder="t('settings.java.pathPlaceholder')"
           hide-details
-          class="mb-4 font-mono-input"
+          class="mb-4 path-text-input"
           @keydown="onInputKeydown"
           @blur="commitInputPath"
         >
@@ -442,7 +442,7 @@ onMounted(async () => {
                   {{ javaPath === path ? 'mdi-radiobox-marked' : 'mdi-radiobox-blank' }}
                 </v-icon>
               </template>
-              <v-list-item-title class="text-body-medium font-mono">
+              <v-list-item-title class="text-body-medium path-text">
                 {{ path.replace(/\\/g, '/') }}
               </v-list-item-title>
               <v-list-item-subtitle v-if="detectedJavaVersions[path]" class="text-body-small">
@@ -597,7 +597,7 @@ onMounted(async () => {
                   {{ javaPath === path ? 'mdi-radiobox-marked' : 'mdi-radiobox-blank' }}
                 </v-icon>
               </template>
-              <v-list-item-title class="text-body-medium font-mono">
+              <v-list-item-title class="text-body-medium path-text">
                 {{ path.replace(/\\/g, '/') }}
               </v-list-item-title>
               <v-list-item-subtitle v-if="customJavaVersions[path]" class="text-body-small">
@@ -664,7 +664,7 @@ onMounted(async () => {
         <li>{{ t('settings.java.tip2') }}</li>
         <li>{{ t('settings.java.tip3') }}</li>
         <li>{{ t('settings.java.tip4') }}</li>
-        <li>{{ t('settings.java.tip5') }} <code class="font-mono">./runtime/java/bin/java.exe</code></li>
+        <li>{{ t('settings.java.tip5') }} <code class="path-text">./runtime/java/bin/java.exe</code></li>
       </ul>
     </v-alert>
 
@@ -677,7 +677,7 @@ onMounted(async () => {
             <strong class="text-on-surface">Java {{ managedToDelete?.feature }}</strong>
             {{ t('settings.java.deleteConfirmSuffix') }}
           </div>
-          <div v-if="managedToDelete?.installedPath" class="text-body-small text-on-surface-variant mt-2 font-mono">
+          <div v-if="managedToDelete?.installedPath" class="text-body-small text-on-surface-variant mt-2 path-text">
             {{ managedToDelete.installedPath }}
           </div>
           <div v-if="deleteAffectsSelection()" class="text-body-small text-warning mt-3">
@@ -711,13 +711,11 @@ onMounted(async () => {
   background: rgb(var(--v-theme-surface-container-high));
 }
 
-.font-mono {
-  font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 0.875rem;
+.path-text {
+  font-size: var(--app-size-body);
 }
 
-.font-mono-input :deep(input) {
-  font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 0.875rem;
+.path-text-input :deep(input) {
+  font-size: var(--app-size-body);
 }
 </style>

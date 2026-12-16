@@ -395,7 +395,7 @@ onUnmounted(() => {
 }
 
 .page-title {
-  font-size: 1rem;
+  font-size: var(--app-size-title);
   font-weight: 500;
   margin-inline-start: 10px;
 }
@@ -407,7 +407,7 @@ onUnmounted(() => {
   align-items: center;
   overflow: hidden;
   white-space: nowrap;
-  font-size: 1rem;
+  font-size: var(--app-size-title);
   font-weight: 700;
   letter-spacing: -0.25px;
   user-select: none;
@@ -460,7 +460,7 @@ onUnmounted(() => {
 }
 
 .nav-item .v-list-item-title {
-  font-size: 0.875rem;
+  font-size: var(--app-size-body);
   font-weight: 500;
 }
 
@@ -522,7 +522,7 @@ onUnmounted(() => {
   display: inline-block;
   padding: 1px 5px;
   margin-left: 6px;
-  font-size: 11px;
+  font-size: var(--app-size-caption);
   font-family: inherit;
   line-height: 1.4;
   background: rgba(var(--v-theme-surface), 0.14);
@@ -545,7 +545,7 @@ onUnmounted(() => {
 .shortcut-key-lg {
   display: inline-block;
   padding: 2px 8px;
-  font-size: 12px;
+  font-size: var(--app-size-caption);
   font-family: inherit;
   line-height: 1.5;
   background: rgba(var(--v-theme-on-surface), 0.08);

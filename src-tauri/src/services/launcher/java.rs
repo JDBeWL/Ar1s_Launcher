@@ -152,19 +152,23 @@ pub fn collect_candidates(config: &GameConfig) -> Vec<JavaCandidate> {
         }
     }
 
-    let resolved: Vec<Option<(PathBuf, JavaProbe)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = inputs
-            .iter()
-            .map(|(path, _)| {
-                let path = path.clone();
-                scope.spawn(move || crate::services::java::probe_java_resolved(&path))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().ok().flatten())
-            .collect()
-    });
+    // 限制同时派生的探测进程数量，按输入顺序收集，保留用户配置的优先级。
+    let mut resolved: Vec<Option<(PathBuf, JavaProbe)>> = Vec::with_capacity(inputs.len());
+    for batch in inputs.chunks(4) {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|(path, _)| {
+                    scope.spawn(move || crate::services::java::probe_java_resolved(path))
+                })
+                .collect();
+            resolved.extend(
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().ok().flatten()),
+            );
+        });
+    }
 
     let mut seen_resolved: HashSet<String> = HashSet::new();
 
@@ -191,45 +195,35 @@ pub fn collect_candidates(config: &GameConfig) -> Vec<JavaCandidate> {
         .collect()
 }
 
-/// 选取策略：在允许区间里取离下限最近的一个，同版本再按位数/正式版/来源排
-///
-/// 下限本身已经是 max(声明版本, 模组实测)，所以“等于 target”不再是唯一正解：
-/// 模组把下限抬到 21 时，声明值 8 根本进不了允许区间
+/// 只在兼容范围内选择，优先避免 32 位堆限制和预览版本。
 pub fn choose_java(req: &JavaRequirement, candidates: &[JavaCandidate]) -> Option<JavaMatchResult> {
-    let allowed: Vec<&JavaCandidate> = candidates
+    let target = req.target;
+    let chosen = candidates
         .iter()
         .filter(|c| java_requirement::java_allowed(req, c.version))
-        .collect();
-
-    if allowed.is_empty() {
-        return None;
-    }
-
-    // 声明值是首选目标；目标缺失时按与它的距离退让（同距取低版本），
-    // 避免 21 没装时从 17/25 里挑到更激进的 25
-    let target = req.target;
-    let chosen = allowed.iter().copied().min_by(|a, b| {
-        a.version
-            .abs_diff(target)
-            .cmp(&b.version.abs_diff(target))
-            .then_with(|| a.version.cmp(&b.version))
-            // 同版本优先 64 位：32 位 JVM 连 1.5G 堆都开不出来
-            .then_with(|| a.arch.rank().cmp(&b.arch.rank()))
-            .then_with(|| a.is_ea.cmp(&b.is_ea))
-            // 用户显式指定的那份排前面，行为才稳定
-            .then_with(|| b.from_config.cmp(&a.from_config))
-            .then_with(|| a.path.cmp(&b.path))
-    })?;
+        .min_by_key(|c| {
+            (
+                c.arch == JavaArch::Bits32,
+                c.is_ea,
+                c.version.abs_diff(target),
+                c.version,
+                c.arch.rank(),
+                !c.from_config,
+                &c.path,
+            )
+        })?;
 
     let chosen_floor_met = chosen.version == req.min;
     let raised_by_mods = req.min > req.target;
-    let is_optimal = chosen.version == req.target || (raised_by_mods && chosen_floor_met);
+    let is_optimal = !chosen.is_ea
+        && chosen.arch != JavaArch::Bits32
+        && (chosen.version == req.target || (raised_by_mods && chosen_floor_met));
     let band = match req.hard_max {
         Some(max) => format!("{}~{}", req.min, max),
         None => format!("{}+", req.min),
     };
 
-    let warning = if chosen.version == req.target {
+    let mut warning = if chosen.version == req.target {
         None
     } else if raised_by_mods {
         if chosen_floor_met {
@@ -247,6 +241,14 @@ pub fn choose_java(req: &JavaRequirement, candidates: &[JavaCandidate]) -> Optio
             log::warn!("{}", text);
             Some(text)
         }
+    } else if candidates
+        .iter()
+        .any(|c| c.version == target && java_requirement::java_allowed(req, target))
+    {
+        Some(format!(
+            "声明的 Java {target} 为 32 位或预览版，优先使用兼容的 Java {}",
+            chosen.version
+        ))
     } else if chosen.version < req.target {
         let text = format!(
             "本机没有声明的 Java {}；客户端 jar/模组实测下限为 Java {}，已用 Java {}",
@@ -263,6 +265,16 @@ pub fn choose_java(req: &JavaRequirement, candidates: &[JavaCandidate]) -> Optio
         Some(text)
     };
 
+    if chosen.arch == JavaArch::Bits32 || chosen.is_ea {
+        let mut reason = warning.unwrap_or_default();
+        if chosen.arch == JavaArch::Bits32 {
+            reason.push_str(" 选中了 32 位 Java，自动堆上限为 1536 MB。");
+        }
+        if chosen.is_ea {
+            reason.push_str(" 当前使用 Java 预览版。");
+        }
+        warning = Some(reason.trim().to_owned());
+    }
     Some(JavaMatchResult {
         path: chosen.path.clone(),
         version: chosen.version,
@@ -346,7 +358,8 @@ mod tests {
             declared_java: Some(declared),
             resolved: true,
             version_id: "1.13.2-Forge".to_string(),
-            game_dir: std::path::PathBuf::from("C:/game"),
+            base_version_id: "1.20.1".into(),
+            mod_files: vec![],
         }
     }
 
@@ -389,6 +402,30 @@ mod tests {
             }
             other => panic!("{:?}", other),
         }
+    }
+
+    #[test]
+    fn prefers_compatible_stable_64bit_without_crossing_loader_limit() {
+        let mut preview = candidate("preview", 17, JavaArch::Bits64, false);
+        preview.is_ea = true;
+        let candidates = [
+            candidate("32", 17, JavaArch::Bits32, true),
+            preview,
+            candidate("64", 21, JavaArch::Bits64, false),
+        ];
+        assert_eq!(
+            choose_java(&req(17, 17, None), &candidates).unwrap().path,
+            "64"
+        );
+        assert_eq!(
+            choose_java(&req(17, 17, Some(17)), &candidates)
+                .unwrap()
+                .path,
+            "preview"
+        );
+        let only = choose_java(&req(17, 17, None), &candidates[..1]).unwrap();
+        assert!(!only.is_optimal);
+        assert!(only.warning.unwrap().contains("1536"));
     }
 
     #[test]

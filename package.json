@@ -1,7 +1,7 @@
 {
   "name": "ar1s_launcher",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.1.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -20,7 +20,6 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@fontsource/roboto": "^5.3.0",
     "@material/material-color-utilities": "0.3.0",
     "@mdi/font": "^7.4.47",
     "@tauri-apps/api": "^2.12.4",

@@ -1,94 +1,99 @@
 <script setup lang="ts">
-import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useDownloadStore } from '../stores/downloadStore';
+import { useNotificationStore } from '../stores/notificationStore';
 import NotificationDownload from './NotificationDownload.vue';
-
-const downloadStore = useDownloadStore();
+const store = useDownloadStore();
+const notices = useNotificationStore();
 const { t } = useI18n();
-const isDownloading = computed(() => downloadStore.isDownloading);
-const selectedVersion = computed(() => downloadStore.selectedVersion);
-const downloadProgress = computed(() => downloadStore.downloadProgress);
-const showNotification = computed({
-  get: () => downloadStore.showNotification,
-  set: (value) => {
-    if (value) {
-      downloadStore.showDownloadNotification();
-    } else {
-      downloadStore.hideDownloadNotification();
-    }
-  },
-});
-
-const progressPercentage = computed(() => {
-  if (downloadProgress.value.total_bytes === 0) return 0;
-  return Math.min((downloadProgress.value.bytes_downloaded / downloadProgress.value.total_bytes) * 100, 100);
-});
-
-function cancelDownload() {
-  downloadStore.cancelDownload();
-}
 </script>
 
 <template>
-  <div>
-    <NotificationDownload
-      v-if="isDownloading || downloadProgress.status === 'completed'"
-      v-model="showNotification"
-      :version="selectedVersion"
-      :progress="downloadProgress.bytes_downloaded"
-      :total="downloadProgress.total_bytes"
-      :speed="downloadProgress.speed"
-      :status="downloadProgress.status"
-      @cancel="cancelDownload"
-    />
-
-    <v-btn
-      v-if="(isDownloading || downloadProgress.status === 'completed') && !showNotification"
-      icon
-      color="primary-container"
-      size="large"
-      class="download-fab"
-      @click="showNotification = true"
-    >
-      <v-icon size="large">mdi-download</v-icon>
-      <v-progress-circular
-        v-if="isDownloading"
-        :model-value="progressPercentage"
-        size="52"
-        width="3"
-        color="on-primary-container"
-        class="download-fab-progress"
-      />
-      <v-tooltip activator="parent" location="left">
-        <span class="num-mono">{{
-          isDownloading
-            ? t('downloadStatus.downloadingPercent', { percent: progressPercentage.toFixed(0) })
-            : t('downloadStatus.completed')
-        }}</span>
-      </v-tooltip>
-    </v-btn>
-  </div>
+  <v-footer
+    v-if="store.isDownloading || store.downloadError || store.queue.length"
+    app
+    height="48"
+    color="surface-container"
+    class="downloads"
+  >
+    <div class="bar">
+      <template v-if="store.downloadError">
+        <v-icon color="error" size="20">mdi-alert-circle</v-icon>
+        <span role="alert" class="summary"
+          >{{ store.selectedVersion }} · {{ t('downloadStatus.failed') }} · {{ store.downloadError }}</span
+        >
+        <v-btn
+          variant="text"
+          size="small"
+          @click="notices.showErrorDialog(t('downloadStatus.title'), store.downloadError)"
+          >{{ t('downloadStatus.details') }}</v-btn
+        >
+        <v-btn variant="tonal" color="primary" size="small" @click="store.resolveFailure(true)">{{
+          t('common.retry')
+        }}</v-btn>
+        <v-btn variant="text" size="small" @click="store.resolveFailure(false)">{{
+          store.queue.length ? t('downloadStatus.skip') : t('common.close')
+        }}</v-btn>
+      </template>
+      <NotificationDownload v-else-if="store.isDownloading" />
+      <span v-else class="summary">{{ t('downloadStatus.alreadyRunning') }}</span>
+      <v-menu v-if="store.queue.length" location="top end" :close-on-content-click="false" max-height="300">
+        <template #activator="{ props }">
+          <v-btn
+            v-bind="props"
+            variant="tonal"
+            color="primary"
+            size="small"
+            prepend-icon="mdi-playlist-play"
+            :aria-label="t('downloadStatus.queue', { n: store.queue.length })"
+            >{{ store.queue.length }}</v-btn
+          >
+        </template>
+        <v-list min-width="230" density="compact">
+          <v-list-subheader>{{ t('downloadStatus.queue', { n: store.queue.length }) }}</v-list-subheader>
+          <v-list-item v-for="job in store.queue" :key="job.version" :title="job.version">
+            <template #append
+              ><v-btn
+                icon="mdi-close"
+                size="small"
+                variant="text"
+                :aria-label="t('downloadStatus.removeQueued') + ' ' + job.version"
+                @click="store.removeQueued(job.version)"
+            /></template>
+          </v-list-item>
+        </v-list>
+      </v-menu>
+    </div>
+  </v-footer>
 </template>
-
 <style scoped>
-.download-fab.v-btn {
-  position: fixed;
-  bottom: 24px;
-  right: 24px;
-  z-index: 999;
-  width: 56px;
-  height: 56px;
-  min-width: 56px;
-  border-radius: 16px;
-  box-shadow: var(--app-elevation);
+.downloads {
+  container: downloads / inline-size;
+  padding: 0 var(--app-gutter);
+  border-top: 1px solid var(--app-line);
 }
-
-.download-fab-progress {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  font-size: var(--app-size-body);
+}
+.summary {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container downloads (width < 560px) {
+  .bar {
+    gap: 4px;
+  }
+  .bar :deep(.v-btn) {
+    padding-inline: 8px;
+    min-width: 0;
+  }
 }
 </style>

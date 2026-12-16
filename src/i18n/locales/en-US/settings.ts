@@ -122,11 +122,11 @@ export default {
       autoMatchTitle: 'Auto-match Java version',
       autoMatchHint: 'Pick a suitable Java automatically based on the Minecraft version',
       autoMatchDetail:
-        'When enabled, Java is chosen from the javaVersion declared by the instance (inferred from the MC version when missing), and mod bytecode versions raise the minimum. 64-bit and stable builds are preferred within the same version, and the launcher explains which build it used when the declared version is unavailable',
+        'When enabled, Java is chosen from the javaVersion declared by the instance (inferred from the MC version when missing), and mod bytecode versions raise the minimum. Among compatible builds, the launcher avoids 32-bit and preview builds before matching the closest version',
       tipsTitle: 'Java version tips',
       tip1: 'Minecraft 1.17+ requires Java 17 or newer',
       tip2: 'Minecraft 1.16.5 and older work best with Java 8',
-      tip3: '32-bit Java can only allocate about 1.5 GB; 64-bit builds are preferred for the same version',
+      tip3: '32-bit Java can only allocate about 1.5 GB; compatible 64-bit builds take priority',
       tip4: 'Adoptium (Eclipse Temurin) and Azul Zulu are recommended',
       tip5: 'Relative paths (from the launcher directory) are supported, e.g.',
     },
@@ -141,9 +141,9 @@ export default {
       usageRatio: 'Usage ratio',
       autoTitle: 'Automatic memory management',
       autoHint:
-        'Targets 4 GB by default and scales with the instance; uses at most 75% of available memory, within 2–16 GB',
+        'Targets 4 GB by default and scales with the instance. The limit uses 75% of available memory, within 512 MB to 16 GB',
       autoDetail:
-        'Computes -Xmx/-Xms at launch: 4 GB by default, at least 2 GB and at most 16 GB, capped at 75% of currently available memory; 32-bit Java is capped at 1.5 GB. Each instance card shows the expected allocation. The manual value is used again once you turn this off.',
+        'The maximum heap targets 4 GB by default. Its limit is 75% of available memory, bounded between 512 MB and 16 GB. 32-bit Java is limited to 1.5 GB. The initial heap is a quarter of the maximum, between 512 MB and 2 GB. Each instance card shows the expected allocation. The manual value is used again once you turn this off.',
       manualTitle: 'Manual allocation',
       systemUsage: 'Current system usage',
       availableMemory: 'Available memory',
@@ -159,7 +159,7 @@ export default {
       tip1: 'Vanilla: 2-4 GB',
       tip2: 'Light modpacks: 4-6 GB',
       tip3: 'Large modpacks: 6-8 GB',
-      tip4: 'Automatic mode targets 4 GB by default and scales up for large modpacks; it uses at most 75% of available memory (16 GB cap)',
+      tip4: 'Automatic mode targets 4 GB by default and scales up for large modpacks. It scales down to 512 MB when memory is low.',
     },
 
     window: {
@@ -201,12 +201,15 @@ export default {
 
     advanced: {
       gcTitle: 'Garbage collector',
-      gcHint: 'The default G1GC uses tuned parameters',
+      gcHint: 'G1GC is the default. Choose automatic selection or a specific collector.',
       gcStrategyLabel: 'GC strategy',
       gcArgsPreview: 'Arguments to be written',
       gcOptions: {
+        autoTitle: 'Automatic',
+        autoSubtitle:
+          'Uses ZGC with 64-bit Java 21+, a heap of at least 8 GB and 4+ logical processors. Otherwise uses G1GC.',
         g1Title: 'G1GC (recommended)',
-        g1Subtitle: 'Tuned G1GC, best compatibility',
+        g1Subtitle: 'JVM-managed region sizing and young generation sizing',
         defaultTitle: 'Default',
         defaultSubtitle: 'No collector specified; the JVM decides, matching the official launcher',
         parallelTitle: 'Parallel GC',
@@ -214,11 +217,11 @@ export default {
         serialTitle: 'Serial GC',
         serialSubtitle: 'Single-threaded collection, usually only for diagnosing GC issues',
         zTitle: 'ZGC',
-        zSubtitle: 'Ultra-low pauses for very large heaps; falls back to G1 below Java 15',
+        zSubtitle: 'Ultra-low pauses for very large heaps; falls back to G1 on 32-bit Java or below Java 15',
       },
       gcArgs: {
         default: 'No GC arguments are added; the JVM decides',
-        z: '-XX:+UseZGC (adds -XX:+ZGenerational on Java 21~23; falls back to G1 below Java 15)',
+        z: '-XX:+UseZGC (adds -XX:+ZGenerational on Java 21–22; falls back to G1 on 32-bit Java or below Java 15)',
       },
       optionsTitle: 'Optional optimisations',
       optionsHint: 'All of these are off by default to stay as stable as the official launcher',
@@ -254,7 +257,7 @@ export default {
       extraArgsTitle: 'Custom JVM arguments',
       extraArgsHint: 'One per line or space separated; lines starting with',
       extraArgsHintComment: 'are comments. These are appended last and override the settings above',
-      extraArgsPlaceholder: '# e.g. use ZGC instead of G1GC\n-XX:+UseZGC\n-XX:+ZGenerational',
+      extraArgsPlaceholder: '# e.g. use ZGC instead of G1GC\n-XX:+UseZGC',
       effectiveTitle: 'Effective JVM arguments',
       effectivePreview: 'Preview',
       effectiveRefresh: 'Refresh',

@@ -63,7 +63,7 @@ const selectedPlatform = ref<'modrinth' | 'curseforge'>('modrinth');
 .install-tabs :deep(.v-tab) {
   padding-inline: 20px;
   font-weight: 500;
-  font-size: 0.875rem;
+  font-size: var(--app-size-body);
   border-radius: 8px 8px 0 0;
 }
 
