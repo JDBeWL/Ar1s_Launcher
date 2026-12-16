@@ -143,7 +143,9 @@ function handleCancel() {
   right: 16px;
   top: 80px;
   z-index: 1000;
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+  background: rgb(var(--v-theme-surface-container-high));
+  color: rgb(var(--v-theme-on-surface));
+  box-shadow: var(--app-elevation);
   width: 360px;
   max-width: calc(100vw - 32px);
 }

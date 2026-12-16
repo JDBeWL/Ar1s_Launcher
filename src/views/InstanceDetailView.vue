@@ -131,12 +131,12 @@ onMounted(() => {
     </v-card>
 
     <template v-else-if="instance">
-      <v-card variant="flat" color="surface-container" class="mb-3">
+      <v-card variant="flat" color="secondary-container" class="mb-3">
         <v-card-text class="pa-4 d-flex align-center flex-wrap ga-3">
           <InstanceAvatar :instance="instance" :size="56" />
 
           <div class="flex-grow-1 min-width-0">
-            <div class="text-title-large font-weight-bold text-truncate">{{ instance.name }}</div>
+            <div class="text-title-large font-weight-medium text-truncate">{{ instance.name }}</div>
             <div class="text-body-small text-on-surface-variant">
               {{ versionLabel }}
               <template v-if="instance.modCount">
@@ -158,7 +158,7 @@ onMounted(() => {
         </v-card-text>
       </v-card>
 
-      <v-tabs v-model="tab" color="primary" class="mb-3">
+      <v-tabs show-arrows v-model="tab" color="primary" class="mb-3">
         <v-tab value="settings">
           <v-icon start size="18">mdi-cog-outline</v-icon>
           {{ t('instanceDetail.tabSettings') }}

@@ -5,18 +5,17 @@
 
 use super::local::{read_archive_index, read_archive_manifest, trimmed_or};
 use super::progress::progress_emitter;
-use super::{ModpackInstallProgress, ModpackInstaller, check_cancelled, get_cancel_flag};
+use super::{ModpackInstaller, check_cancelled, get_cancel_flag};
 use crate::errors::LauncherError;
 use crate::models::modpack::*;
 use crate::services::cf_modpack_format::CfManifest;
-use crate::services::curseforge::{CfManualFile, CfResolvedFile, CfResource};
+use crate::services::curseforge::{self, CfFile, CfManualFile, CfResource};
 use crate::services::launcher::isolation;
 use crate::services::modpack_format::{self, ModrinthIndex, ModrinthIndexFile};
 use crate::utils::file_utils::{self};
 use log::info;
 use std::fs;
 use std::path::PathBuf;
-use tauri::Emitter;
 
 /// 一次安装涉及的所有落盘位置
 pub(super) struct InstallTargets {
@@ -222,7 +221,7 @@ impl ModpackInstaller {
         let sha1 = (!selected.sha1.trim().is_empty()).then_some(selected.sha1.as_str());
         let cancel_flag = get_cancel_flag();
 
-        let manifest_result = async {
+        let manifest_result: Result<_, LauncherError> = async {
             // 直链下载逻辑与 Modrinth 完全一致，复用同一个入口
             self.modrinth_service
                 .download_modpack_file(
@@ -244,17 +243,17 @@ impl ModpackInstaller {
             send_progress(30, "读取整合包清单...", false);
             check_cancelled()?;
 
-            read_archive_manifest(&archive_path).await
+            let manifest = read_archive_manifest(&archive_path).await?;
+            send_progress(32, "解析模组文件信息...", false);
+            let (index, manual) = self.build_cf_index(&manifest, window, 32, 45).await?;
+            Ok((manifest, index, manual))
         }
         .await;
 
         if manifest_result.is_err() {
             let _ = fs::remove_file(&archive_path);
         }
-        let manifest = manifest_result?;
-
-        send_progress(32, "解析模组文件信息...", false);
-        let (index, manual) = self.build_cf_index(&manifest, window, 32, 45).await?;
+        let (manifest, index, manual) = manifest_result?;
 
         let deps = index.dependencies.clone();
         let plan = ModpackPlan {
@@ -282,30 +281,59 @@ impl ModpackInstaller {
         start: u8,
         end: u8,
     ) -> Result<(ModrinthIndex, Vec<CfManualFile>), LauncherError> {
+        // 取消时丢弃查询 future，连同 JoinSet 中尚在排队或等待网络的项目一起中止。
+        tokio::select! {
+            result = self.resolve_cf_index(manifest, window, start, end) => result,
+            _ = async {
+                while !super::is_cancelled() {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            } => Err(LauncherError::Cancelled),
+        }
+    }
+
+    async fn resolve_cf_index(
+        &self,
+        manifest: &CfManifest,
+        window: &tauri::Window,
+        start: u8,
+        end: u8,
+    ) -> Result<(ModrinthIndex, Vec<CfManualFile>), LauncherError> {
         let refs = manifest.client_file_refs();
         let total_refs = refs.len();
-        let window = window.clone();
-        let (resolved, manual) = self
+        let send_progress = progress_emitter(window);
+        let resolved = self
             .cf_service
-            .resolve_manifest_files(&refs, move |done, total| {
-                let span = (end - start) as f32;
+            .resolve_manifest_files(&refs, &manifest.minecraft.version, |done, total| {
+                let span = (end - start - 2) as f32;
                 let progress = start + ((done as f32 / total.max(1) as f32) * span) as u8;
-                let _ = window.emit(
-                    "modpack-install-progress",
-                    ModpackInstallProgress {
-                        progress,
-                        message: format!("解析模组文件 ({}/{})", done, total),
-                        indeterminate: false,
-                    },
+                send_progress(
+                    progress,
+                    &format!("解析模组文件 ({}/{})", done, total),
+                    false,
                 );
             })
             .await?;
         check_cancelled()?;
 
+        send_progress(end - 1, "按 SHA-1 匹配 Modrinth 文件...", false);
+        let matches = curseforge::match_modrinth_files(&resolved, &self.modrinth_service).await;
+        check_cancelled()?;
         let mut index_files = Vec::with_capacity(resolved.len());
-        for entry in &resolved {
-            index_files.push(cf_resolved_to_index_file(entry)?);
+        let mut pending = Vec::new();
+        for file in resolved {
+            let downloads = file.download_urls(&matches);
+            if downloads.is_empty() {
+                pending.push(file);
+            } else {
+                index_files.push(cf_resolved_to_index_file(file, downloads)?);
+            }
         }
+        if !pending.is_empty() {
+            send_progress(end, "查询 CurseForge 手动下载页...", false);
+        }
+        let manual = curseforge::manual_files(pending).await?;
+        check_cancelled()?;
 
         info!(
             "CF 清单解析完成：{} 个文件可自动下载，{} 个需手动处理（共 {} 条引用）",
@@ -330,17 +358,18 @@ impl ModpackInstaller {
 
 /// 解析出的 CF 文件 → 下载清单条目；CF 的 manifest 不带路径，惯例全部进 mods/
 pub(super) fn cf_resolved_to_index_file(
-    entry: &CfResolvedFile,
+    file: CfFile,
+    downloads: Vec<String>,
 ) -> Result<ModrinthIndexFile, LauncherError> {
-    file_utils::validate_file_name_or_error(&entry.file.file_name)?;
+    file_utils::validate_file_name_or_error(&file.file_name)?;
     Ok(ModrinthIndexFile {
-        path: format!("mods/{}", entry.file.file_name),
+        path: format!("mods/{}", file.file_name),
         hashes: modpack_format::ModrinthIndexHashes {
-            sha1: entry.file.sha1.clone(),
+            sha1: file.sha1,
             sha512: None,
         },
-        downloads: vec![entry.file.download_url.clone()],
-        file_size: (entry.file.file_length > 0).then_some(entry.file.file_length),
+        downloads,
+        file_size: (file.file_length > 0).then_some(file.file_length),
         env: None,
     })
 }

@@ -38,6 +38,9 @@ async function syncMaximized() {
   isMaximized.value = await appWindow.isMaximized();
 }
 
+const titlebarHeight = 42;
+const railWidth = 64;
+
 // 小窗口用临时抽屉，保留用户在桌面布局下选择的侧栏宽度。
 const { width } = useDisplay();
 const small = computed(() => width.value < 660);
@@ -138,7 +141,7 @@ function toggleTheme() {
 
 function handlePaletteChange(event: Event) {
   const nextPalette = (event as CustomEvent<string>).detail;
-  if (nextPalette) {
+  if (nextPalette && isValidThemePalette(nextPalette)) {
     themePalette.value = nextPalette;
     applyTheme();
     void persistTheme();
@@ -215,16 +218,17 @@ onUnmounted(() => {
       :mobile-breakpoint="0"
       disable-resize-watcher
       :rail="rail"
-      rail-width="64"
-      width="176"
+      :rail-width="railWidth"
+      width="190"
       class="launcher-nav"
+      :style="{ '--rail-width': railWidth + 'px' }"
       color="surface"
       @update:model-value="drawerOpen = $event"
     >
       <template #prepend>
-        <div class="launcher-brand" data-tauri-drag-region>
+        <div class="launcher-brand" :style="{ height: titlebarHeight + 'px' }" data-tauri-drag-region>
           <img src="/icons/ArisPixel.svg" width="32" height="32" alt="" draggable="false" />
-          <span v-if="!rail">Ar1s Launcher</span>
+          <span>Ar1s Launcher</span>
         </div>
       </template>
       <v-list nav class="nav-list" bg-color="transparent">
@@ -263,11 +267,11 @@ onUnmounted(() => {
       </template>
     </v-navigation-drawer>
 
-    <v-app-bar class="titlebar" data-tauri-drag-region height="44" elevation="0" color="surface">
+    <v-app-bar class="titlebar" data-tauri-drag-region :height="titlebarHeight" elevation="0" color="surface">
       <v-btn
         icon="mdi-menu"
         size="small"
-        class="ml-3"
+        :class="rail ? 'ml-0' : 'ml-3'"
         variant="text"
         :aria-label="t('nav.toggleSidebar')"
         aria-controls="launcher-nav"
@@ -336,7 +340,7 @@ onUnmounted(() => {
       </v-btn>
     </v-app-bar>
 
-    <v-main scrollable>
+    <v-main scrollable :class="{ 'workspace-rail': rail }">
       <router-view />
     </v-main>
 
@@ -369,15 +373,17 @@ onUnmounted(() => {
   container: workspace / inline-size;
 }
 
-.launcher-nav,
-.titlebar {
-  border-color: var(--app-line);
+.workspace-rail :is(.page-container, .settings-container:not(.compact)),
+.workspace-rail .settings-container.compact .settings-content {
+  padding-inline-start: 8px;
 }
 
-.titlebar {
-  border-block-end: 1px solid var(--app-line);
+.launcher-nav.v-navigation-drawer {
+  border: 0;
 }
-
+.launcher-nav.v-navigation-drawer--temporary {
+  border-radius: 0 24px 24px 0;
+}
 .titlebar .v-toolbar__content,
 .launcher-brand > * {
   pointer-events: none;
@@ -389,17 +395,18 @@ onUnmounted(() => {
 }
 
 .page-title {
-  font-size: 1.0625rem;
-  font-weight: 700;
+  font-size: 1rem;
+  font-weight: 500;
   margin-inline-start: 10px;
 }
 
 .launcher-brand {
-  display: flex;
+  container: brand / inline-size;
+  display: grid;
+  grid-template-columns: calc(var(--rail-width) / 2 - 16px) 32px max-content;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  block-size: 44px;
+  overflow: hidden;
+  white-space: nowrap;
   font-size: 1rem;
   font-weight: 700;
   letter-spacing: -0.25px;
@@ -407,22 +414,44 @@ onUnmounted(() => {
 }
 
 .launcher-brand img {
+  grid-column: 2;
+  width: 32px;
+  height: 32px;
   image-rendering: pixelated;
 }
 
+.launcher-brand span {
+  margin-inline-start: 10px;
+  opacity: 0;
+}
+
+/* 等抽屉实际展开到足够宽时再显示文字，图标始终与收起状态对齐。 */
+@container brand (width >= 178px) {
+  .launcher-brand span {
+    opacity: 1;
+    transition: opacity 120ms ease-out;
+  }
+}
+
 .nav-list {
-  padding: 16px 10px;
+  --nav-size: 44px;
+  --nav-icon: 20px;
+  container: navigation / inline-size;
+  padding-block: 12px;
+  padding-inline: calc((var(--rail-width) - var(--nav-size)) / 2);
 }
 
 .nav-bottom {
   padding-block: 10px;
-  border-block-start: 1px solid var(--app-line);
   border-radius: 0;
 }
 
 .nav-list .nav-item {
-  min-height: 42px;
-  padding-inline: 11px;
+  /* 收放时只让文字列伸缩，保持图标位置和每行高度不变。 */
+  grid-template-columns: calc(var(--nav-icon) + 12px) minmax(0, 1fr) auto;
+  min-height: var(--nav-size);
+  padding-inline: calc((var(--nav-size) - var(--nav-icon)) / 2) 0;
+  border-radius: 999px;
   color: rgb(var(--v-theme-on-surface-variant));
 }
 
@@ -436,13 +465,13 @@ onUnmounted(() => {
 }
 
 .nav-item .v-icon {
-  font-size: 21px;
+  font-size: var(--nav-icon);
   opacity: 1;
 }
 
 .nav-item.v-list-item--active {
-  background: var(--app-accent-soft);
-  color: rgb(var(--v-theme-primary));
+  background: rgb(var(--v-theme-secondary-container));
+  color: rgb(var(--v-theme-on-secondary-container));
 }
 
 .nav-item.v-list-item--active .v-list-item-title {
@@ -453,20 +482,16 @@ onUnmounted(() => {
   opacity: 0;
 }
 
-.nav-item.v-list-item--active::after {
-  content: '';
-  position: absolute;
-  inset: auto auto auto 0;
-  opacity: 1;
-  border: none;
-  block-size: 18px;
-  inline-size: 3px;
-  border-radius: 3px;
-  background: currentColor;
+.nav-item .v-list-item__content {
+  min-width: 0;
+  opacity: 0;
 }
 
-.v-navigation-drawer--rail .nav-item > .v-list-item__content {
-  display: none;
+@container navigation (width >= 148px) {
+  .nav-item .v-list-item__content {
+    opacity: 1;
+    transition: opacity 120ms ease-out;
+  }
 }
 
 .control-divider {
@@ -486,12 +511,10 @@ onUnmounted(() => {
   color: rgb(var(--v-theme-on-error));
 }
 
-@media (height < 355px) {
+@media (height < 440px) {
   .nav-list {
+    --nav-size: 32px;
     padding-block: 4px;
-  }
-  .nav-list .nav-item {
-    min-height: 32px;
   }
 }
 
@@ -502,9 +525,9 @@ onUnmounted(() => {
   font-size: 11px;
   font-family: inherit;
   line-height: 1.4;
-  background: rgba(var(--v-theme-on-surface), 0.12);
+  background: rgba(var(--v-theme-surface), 0.14);
   border-radius: 4px;
-  color: rgba(var(--v-theme-on-surface), 0.7);
+  color: inherit;
 }
 
 .shortcut-list {

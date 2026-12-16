@@ -161,7 +161,7 @@ onMounted(async () => {
                     {{ t('home.switchInstance') }}
                   </v-btn>
                 </template>
-                <v-list density="compact">
+                <v-list density="compact" prepend-gap="8">
                   <v-list-item
                     v-for="instance in instances"
                     :key="instance.id"
@@ -169,7 +169,7 @@ onMounted(async () => {
                     color="primary"
                     @click="selectedInstance = instance.name"
                   >
-                    <template #prepend><InstanceAvatar :instance="instance" :size="28" class="mr-3" /></template>
+                    <template #prepend><InstanceAvatar :instance="instance" :size="28" /></template>
                     <v-list-item-title :title="instance.name">{{ instance.name }}</v-list-item-title>
                     <template #append>
                       <v-icon v-if="selectedInstance === instance.name" size="18">mdi-check</v-icon>
@@ -337,7 +337,7 @@ onMounted(async () => {
 }
 
 .home .launch-panel {
-  border-radius: 16px;
+  border-radius: 28px;
 }
 
 .landscape {
@@ -345,43 +345,50 @@ onMounted(async () => {
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
-  min-block-size: clamp(210px, min(34cqi, 40dvh), 340px);
-  padding: 26px clamp(20px, 4cqi, 48px);
-  background:
-    linear-gradient(90deg, rgba(12, 12, 43, 0.8), rgba(17, 15, 56, 0.54) 34%, transparent 65%),
-    #202046 url('/twilight.webp') center 48% / cover;
-  color: white;
+  min-block-size: clamp(210px, min(34cqi, 37dvh), 340px);
+  position: relative;
+  isolation: isolate;
+  padding: 24px clamp(20px, 4cqi, 48px);
+  background: rgb(var(--v-theme-primary-container));
+  color: rgb(var(--v-theme-on-primary-container));
 }
-
+.landscape::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 53%;
+  z-index: -1;
+  background: url('/twilight.webp') 70% center / cover;
+  border-radius: 160px 0 0 160px;
+}
 .edition {
   display: flex;
   align-items: center;
   gap: 7px;
-  color: #e4e1ff;
+  color: inherit;
   font-size: 0.6875rem;
-  font-weight: 700;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.14em;
 }
 
 .game-title {
   margin-block-start: 10px;
-  max-inline-size: 56%;
-  text-shadow: 0 1px 5px rgb(12 12 43 / 35%);
+  max-inline-size: 51%;
   font-size: clamp(1.75rem, 1rem + 2cqi, 2.5rem);
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.25;
 }
 
 .game-summary {
-  max-inline-size: 55%;
+  max-inline-size: 51%;
   margin-block: 8px 0;
-  color: #f1efff;
+  color: inherit;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
 
 .launch-actions {
+  max-inline-size: 55%;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -390,21 +397,18 @@ onMounted(async () => {
 
 .launch-actions .v-btn {
   min-width: 126px;
-  height: 40px;
-  font-weight: 700;
+  height: 44px;
+  font-weight: 500;
 }
 
 .hero-primary {
-  background: white;
-  color: #2c2057;
+  background: rgb(var(--v-theme-primary));
+  color: rgb(var(--v-theme-on-primary));
 }
-
 .hero-secondary {
-  color: white;
-  background-color: rgba(28, 25, 68, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-primary));
 }
-
 .account-row {
   display: flex;
   gap: 10px;
@@ -422,7 +426,7 @@ onMounted(async () => {
   flex: none;
   padding-inline: 8px;
   line-height: 22px;
-  border-radius: 6px;
+  border-radius: 999px;
   font-size: 0.75rem;
   background: rgb(var(--v-theme-surface-container-high));
   color: rgb(var(--v-theme-on-surface-variant));
@@ -449,8 +453,8 @@ onMounted(async () => {
 }
 
 .home-heading h2 {
-  font-size: 0.9375rem;
-  font-weight: 700;
+  font-size: 1.125rem;
+  font-weight: 500;
 }
 
 .home-heading > .v-icon {
@@ -510,7 +514,7 @@ onMounted(async () => {
   align-items: center;
   gap: 12px;
   min-height: 65px;
-  border-radius: 9px;
+  border-radius: 16px;
   padding-inline: 9px;
   color: inherit;
   text-decoration: none;
@@ -519,7 +523,7 @@ onMounted(async () => {
 }
 
 .quick-link:hover {
-  background: rgb(var(--v-theme-surface-container-low));
+  background: rgb(var(--v-theme-surface-container-highest));
 }
 
 .quick-link small {
@@ -533,12 +537,12 @@ onMounted(async () => {
   font-size: 21px;
   background: var(--app-accent-soft);
   color: rgb(var(--v-theme-primary));
-  border-radius: 10px;
+  border-radius: 50%;
 }
 
 .pack-icon {
-  background: rgba(var(--v-theme-success), 0.11);
-  color: rgb(var(--v-theme-success));
+  background: rgb(var(--v-theme-tertiary-container));
+  color: rgb(var(--v-theme-on-tertiary-container));
 }
 
 .quick-link > :last-child {
@@ -546,23 +550,32 @@ onMounted(async () => {
   color: var(--app-muted);
 }
 
+@media (height <= 620px) {
+  .home {
+    padding-block: 12px;
+  }
+}
+
 @container workspace (width < 670px) {
   .home-columns {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .landscape {
-    background-position:
-      center,
-      75% center;
-    background-image:
-      linear-gradient(90deg, rgba(12, 12, 43, 0.88), rgba(17, 15, 56, 0.56) 48%, transparent 84%), url('/twilight.webp');
+  .landscape::before {
+    inset-inline-start: 64%;
   }
-
+  .launch-actions,
   .game-title,
   .game-summary {
-    max-inline-size: 80%;
-    text-shadow: 0 1px 6px #14132b;
+    max-inline-size: 64%;
+  }
+}
+@container workspace (width < 565px) {
+  .landscape::before {
+    inset-inline-start: 70%;
+  }
+  .launch-actions {
+    max-inline-size: 72%;
   }
 }
 </style>

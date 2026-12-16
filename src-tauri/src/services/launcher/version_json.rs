@@ -250,6 +250,38 @@ mod tests {
     }
 
     #[test]
+    fn inherited_main_class_is_used_unless_the_loader_overrides_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let versions = dir.path().join("versions");
+        for (id, config) in [
+            (
+                "26.4",
+                json!({"id":"26.4", "mainClass":"net.minecraft.client.main.Main"}),
+            ),
+            (
+                "Vanilla Pack",
+                json!({"id":"Vanilla Pack", "inheritsFrom":"26.4"}),
+            ),
+            (
+                "Fabric Pack",
+                json!({"id":"Fabric Pack", "inheritsFrom":"26.4",
+                "mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient"}),
+            ),
+        ] {
+            let path = versions.join(id);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join(format!("{id}.json")), config.to_string()).unwrap();
+        }
+        let vanilla = load_and_merge_version_json(dir.path(), "Vanilla Pack").unwrap();
+        assert_eq!(vanilla["mainClass"], "net.minecraft.client.main.Main");
+        let fabric = load_and_merge_version_json(dir.path(), "Fabric Pack").unwrap();
+        assert_eq!(
+            fabric["mainClass"],
+            "net.fabricmc.loader.impl.launch.knot.KnotClient"
+        );
+    }
+
+    #[test]
     fn test_inherits_cycle_is_rejected() {
         let dir = tempfile::TempDir::new().unwrap();
         let versions = dir.path().join("versions");

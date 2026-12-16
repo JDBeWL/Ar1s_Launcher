@@ -100,12 +100,12 @@ const sections = computed(() => [
   max-height: calc(100% - 2 * var(--app-gutter));
   overflow-y: auto;
   background: rgb(var(--v-theme-surface-container));
-  border: 1px solid var(--app-line);
   border-radius: var(--app-radius);
 }
 
 .settings-nav-item {
-  min-height: 40px;
+  min-height: 48px;
+  border-radius: 999px;
   color: rgb(var(--v-theme-on-surface-variant));
 }
 
@@ -114,17 +114,17 @@ const sections = computed(() => [
 }
 
 .settings-nav-item :deep(.v-icon) {
-  font-size: 19px;
+  font-size: 22px;
   opacity: 1;
 }
 
 .settings-nav-item :deep(.v-list-item-title) {
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 
 .settings-nav-item.v-list-item--active {
-  color: rgb(var(--v-theme-primary));
-  background: var(--app-accent-soft);
+  color: rgb(var(--v-theme-on-secondary-container));
+  background: rgb(var(--v-theme-secondary-container));
 }
 
 .settings-nav-item.v-list-item--active :deep(.v-list-item-title) {
@@ -176,8 +176,8 @@ const sections = computed(() => [
 }
 
 .settings-group .text-title-medium {
-  font-weight: 700;
-  font-size: 0.9375rem;
+  font-weight: 500;
+  font-size: 1.0625rem;
 }
 
 .settings-group .v-card-text > .d-flex > .v-icon:first-child,

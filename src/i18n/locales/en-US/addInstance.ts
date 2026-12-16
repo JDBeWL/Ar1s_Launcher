@@ -88,6 +88,8 @@ export default {
     loading: 'Loading...',
     empty: 'No modpacks found',
     emptyHint: 'Try different filters or a keyword',
+    cfPartialResults:
+      'The version index returned no results. Only a subset of projects was checked. Search by name or paste a CurseForge link to install directly.',
     totalHits: '{count} modpack | {count} modpacks',
     categories: {
       adventure: 'Adventure',
@@ -171,8 +173,7 @@ export default {
     installDoneValidated: '{name} is installed and all files passed validation',
     installDoneUnvalidated: '{name} is installed; file validation did not finish and will run before the first launch',
     installDoneCompleted: '{name} is installed and the game files are complete',
-    installDoneManualFiles:
-      '{name} is installed; {count} restricted file(s) still need a manual download (see the install panel)',
+    installDoneManualFiles: '{name} is installed. {count} file(s) need a manual download (see the install panel).',
     completionStopped: 'Completion stopped. You can retry, or continue on the next launch',
     filesNotCompleted: 'Game files are incomplete',
     completingFiles: 'Completing game files...',
@@ -197,7 +198,7 @@ export default {
     remainingS: '{seconds}s left',
     manualDownloadsTitle: '{count} file(s) need a manual download',
     manualDownloadsHint:
-      'The authors disallowed third-party downloads for these files. Copy the links, download them in a browser, then drop the files into the instance mods folder.',
+      'These files could not be downloaded automatically. Copy the links, download the listed versions in a browser, then place them in the instance mods folder.',
     copyManualUrls: 'Copy all links',
     continueInstall: 'Continue',
     urlsCopied: 'Links copied to the clipboard',

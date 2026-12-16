@@ -46,7 +46,7 @@ function cancelDownload() {
     <v-btn
       v-if="(isDownloading || downloadProgress.status === 'completed') && !showNotification"
       icon
-      color="primary"
+      color="primary-container"
       size="large"
       class="download-fab"
       @click="showNotification = true"
@@ -57,7 +57,7 @@ function cancelDownload() {
         :model-value="progressPercentage"
         size="52"
         width="3"
-        color="primary-container"
+        color="on-primary-container"
         class="download-fab-progress"
       />
       <v-tooltip activator="parent" location="left">
@@ -80,7 +80,8 @@ function cancelDownload() {
   width: 56px;
   height: 56px;
   min-width: 56px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  border-radius: 16px;
+  box-shadow: var(--app-elevation);
 }
 
 .download-fab-progress {

@@ -5,6 +5,7 @@
  */
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useInstanceScope } from '../../composables/useInstanceScope';
 import { modApi, curseforgeApi } from '../../services';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { getErrorMessage } from '../../utils/format';
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 
 const notificationStore = useNotificationStore();
 const { t } = useI18n();
+const scope = useInstanceScope(() => props.instanceName);
 
 const query = ref('');
 const source = ref<'modrinth' | 'curseforge'>('modrinth');
@@ -34,7 +36,7 @@ const error = ref('');
 const page = ref(1);
 const totalHits = ref(0);
 const installing = ref<string | null>(null);
-const installedSlugs = ref<Set<string>>(new Set());
+const installed = ref(new Set<string>());
 const PAGE_SIZE = 10;
 
 const totalPages = computed(() => Math.ceil(totalHits.value / PAGE_SIZE));
@@ -96,34 +98,42 @@ function onPageChange(value: number) {
   void search();
 }
 
-// 切数据源：清掉已装标记重新搜，两个源的 slug 体系互不相通
+function modKey(slug: string) {
+  return `${source.value}:${slug}`;
+}
+
 watch(source, () => {
-  installedSlugs.value = new Set();
   page.value = 1;
   void search();
 });
 
 watch(
-  () => props.modelValue,
-  (open) => {
+  [() => props.modelValue, () => props.instanceName],
+  ([open, instance], [, previousInstance]) => {
+    searchSeq++;
+    if (instance !== previousInstance) installing.value = null;
     if (open) {
       results.value = [];
-      installedSlugs.value = new Set();
+      installed.value.clear();
       page.value = 1;
       void search();
     }
   },
+  { immediate: true },
 );
 
 async function install(mod: ModrinthModpack) {
-  if (installing.value) return;
+  const key = modKey(mod.slug);
+  if (installing.value || installed.value.has(key)) return;
 
-  installing.value = mod.slug;
+  const task = scope.begin();
+  installing.value = key;
   try {
     const result =
       source.value === 'curseforge'
-        ? await curseforgeApi.installMod(props.instanceName, mod.slug)
-        : await modApi.installModrinthMod(props.instanceName, mod.slug, undefined, true);
+        ? await curseforgeApi.installMod(task.instanceName, mod.slug)
+        : await modApi.installModrinthMod(task.instanceName, mod.slug, undefined, true);
+    if (!scope.isCurrent(task)) return;
     const names = result.installed.map((item) => item.name);
     const name = names[0] ?? mod.title;
     notificationStore.success(
@@ -132,13 +142,14 @@ async function install(mod: ModrinthModpack) {
         ? t('modBrowser.installSuccessWithDeps', { name, count: names.length - 1 }, names.length - 1)
         : name,
     );
-    installedSlugs.value = new Set([...installedSlugs.value, mod.slug]);
+    installed.value.add(key);
     emit('installed');
   } catch (e) {
+    if (!scope.isCurrent(task)) return;
     logError('Failed to install mod', e, 'ModBrowserDialog');
     notificationStore.error(t('modBrowser.installFailed'), getErrorMessage(e), true);
   } finally {
-    installing.value = null;
+    if (scope.isCurrent(task)) installing.value = null;
   }
 }
 
@@ -271,11 +282,11 @@ function iconUrl(url: string | undefined): string {
                   size="small"
                   variant="tonal"
                   color="primary"
-                  :loading="installing === mod.slug"
-                  :disabled="installing !== null || installedSlugs.has(mod.slug)"
+                  :loading="installing === modKey(mod.slug)"
+                  :disabled="installing !== null || installed.has(modKey(mod.slug))"
                   @click="install(mod)"
                 >
-                  {{ installedSlugs.has(mod.slug) ? t('modBrowser.installed') : t('modBrowser.install') }}
+                  {{ installed.has(modKey(mod.slug)) ? t('modBrowser.installed') : t('modBrowser.install') }}
                 </v-btn>
               </div>
             </template>

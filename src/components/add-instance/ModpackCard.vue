@@ -98,7 +98,7 @@ const iconUrl = computed(() => sanitizeModrinthImageUrl(props.modpack.icon_url))
 }
 
 .modpack-card:is(:hover, :focus-visible, .modpack-card--selected) {
-  border-color: rgba(var(--v-theme-primary), 0.55);
+  box-shadow: inset 0 0 0 2px rgb(var(--v-theme-primary));
 }
 
 .pack-body {

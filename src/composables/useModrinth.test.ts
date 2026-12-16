@@ -4,7 +4,11 @@ import { nextTick } from 'vue';
 vi.mock('../services', () => ({
   api: {
     modpack: { searchModrinthModpacks: vi.fn() },
-    curseforge: { searchModpacks: vi.fn(), getModpackCategories: vi.fn() },
+    curseforge: {
+      searchModpacks: vi.fn(),
+      getModpackCategories: vi.fn().mockResolvedValue([]),
+      getModpackVersions: vi.fn(),
+    },
     version: { getVersions: vi.fn() },
   },
 }));
@@ -19,6 +23,27 @@ describe('useModrinth 搜索提交', () => {
   beforeEach(() => {
     search.mockReset();
     search.mockResolvedValue({ hits: [], total_hits: 0 } as never);
+  });
+
+  it.each(['26.3', '26.4'])('麦块索引缺少 %s 时核实同一文件的加载器和游戏版本', async (version) => {
+    const browser = useModrinth('curseforge');
+    browser.gameVersions.value = ['26.4', '26.3', '26.2'];
+    browser.selectedGameVersion.value = version;
+    browser.selectedLoader.value = 'fabric';
+    vi.mocked(api.curseforge.searchModpacks).mockImplementation(async (params) => {
+      const hits = params.gameVersions?.[0] === '26.2' ? [{ slug: 'fo' }, { slug: 'other' }, { slug: 'offline' }] : [];
+      return { hits, total_hits: hits.length } as never;
+    });
+    vi.mocked(api.curseforge.getModpackVersions).mockImplementation(async (slug) => {
+      if (slug === 'offline') throw new Error('offline');
+      return [
+        { game_versions: [version], loaders: [slug === 'fo' ? 'fabric' : 'forge'] },
+        { game_versions: ['26.2'], loaders: ['fabric'] },
+      ] as never;
+    });
+    await browser.searchModpacks();
+    expect(browser.cfPartialResults.value).toBe(true);
+    expect(browser.modpacks.value).toEqual([{ slug: 'fo', game_versions: [version], loaders: ['fabric'] }]);
   });
 
   it('输入搜索词不会自动发请求', async () => {

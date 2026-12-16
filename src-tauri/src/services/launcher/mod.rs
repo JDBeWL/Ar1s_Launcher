@@ -302,7 +302,13 @@ pub async fn launch_minecraft(
 
             let main_class = version_json["mainClass"]
                 .as_str()
-                .ok_or_else(|| LauncherError::Custom("无法在json中找到mainClass".to_string()))?
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| {
+                    LauncherError::Custom(format!(
+                        "实例 '{}' 及其父版本的配置中找不到有效的 'mainClass' 字段",
+                        version
+                    ))
+                })?
                 .to_string();
 
             if main_class == "net.minecraft.launchwrapper.Launch" {

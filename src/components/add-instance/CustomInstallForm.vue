@@ -347,7 +347,7 @@ h2 span {
   place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: 50%;
   background: var(--app-accent-soft);
   color: rgb(var(--v-theme-primary));
   font-size: 0.8125rem;
@@ -373,13 +373,17 @@ h2 small,
 
 .version-filter.segmented-control {
   height: 34px;
-  padding: 3px;
+  padding: 0;
 }
 
 .loader-options.segmented-control > .v-btn {
   padding-inline: 6px;
 }
 
+.preview.bg-surface-container {
+  background: rgb(var(--v-theme-secondary-container));
+  color: rgb(var(--v-theme-on-secondary-container));
+}
 .preview {
   padding: 18px;
   display: flex;

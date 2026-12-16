@@ -24,6 +24,7 @@ const {
   loadingModpacks,
   modpackCurrentPage,
   modpackTotalHits,
+  cfPartialResults,
   modpackTotalPages,
   modpackInitialLoad,
   gameVersions,
@@ -102,6 +103,7 @@ function selectModpack(modpack: ModrinthModpack) {
       projectId: modpack.slug,
       title: modpack.title,
       source: source.value,
+      ...(cfPartialResults.value && { gameVersion: selectedGameVersion.value, loader: selectedLoader.value }),
     },
   });
 }
@@ -185,6 +187,9 @@ onMounted(async () => {
       </v-card-text>
     </v-card>
 
+    <div v-if="cfPartialResults && !directRefInput" class="text-body-small text-on-surface-variant mb-3">
+      {{ t('modpackBrowser.cfPartialResults') }}
+    </div>
     <div v-if="loadingModpacks" class="text-center py-12">
       <v-progress-circular indeterminate size="48" color="primary" />
       <div class="text-body-medium text-on-surface-variant mt-4">{{ t('modpackBrowser.searching') }}</div>
@@ -240,10 +245,6 @@ onMounted(async () => {
 .pack-search {
   grid-template-columns: max-content minmax(0, 1fr);
   margin-block-end: 14px;
-}
-
-.pack-search .segmented-control {
-  background: rgb(var(--v-theme-surface-container-highest));
 }
 
 .pack-filters {

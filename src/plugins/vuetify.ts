@@ -44,7 +44,6 @@ const fieldDefaults = {
 };
 
 const menuProps = {
-  contentClass: 'v-select-menu-content',
   offset: 4,
 };
 
@@ -76,15 +75,18 @@ const vuetify = createVuetify({
     adapter: createVueI18nAdapter({ i18n, useI18n }),
   },
   defaults: {
-    VBtn: { rounded: 'lg', fontWeight: 500 },
+    VBtn: { rounded: 'pill', fontWeight: 500 },
     VCard: { rounded: 'lg' },
+    VSwitch: { inset: true, color: 'primary' },
+    VCheckbox: { color: 'primary' },
+    VTextarea: fieldDefaults,
     VTextField: fieldDefaults,
     VSelect: { ...fieldDefaults, menuProps },
     VAutocomplete: { ...fieldDefaults, menuProps },
     VCombobox: { ...fieldDefaults, menuProps },
-    VMenu: { rounded: 'lg', offset: 4, transition: false, location: 'bottom end' },
+    VMenu: { rounded: 'lg', offset: 4, transition: 'scale-transition', location: 'bottom end' },
     VAlert: { rounded: 'lg' },
-    VDialog: { rounded: 'lg', transition: false },
+    VDialog: { rounded: 'xl', transition: 'dialog-transition' },
     VList: { rounded: 'lg' },
     VListItem: { rounded: 'lg' },
   },

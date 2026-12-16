@@ -793,8 +793,15 @@ async function loadVersions() {
     modpackVersions.value = versions || [];
 
     if (loaderOptions.value.length > 0) {
-      selectedLoader.value = loaderOptions.value[0];
-      onLoaderChange();
+      const requested = String(route.query.gameVersion || '');
+      const loader = loaderOptions.value.find(
+        (l) =>
+          (!route.query.loader || route.query.loader === l) &&
+          modpackVersions.value.some((v) => v.loaders.includes(l) && v.game_versions.includes(requested)),
+      );
+      selectedLoader.value = loader ?? loaderOptions.value[0];
+      selectedGameVersion.value = loader ? requested : filteredGameVersions.value[0] || null;
+      onGameVersionChange();
     }
   } catch (e) {
     logError('Failed to load modpack versions', e, 'InstallModpackView');

@@ -27,6 +27,45 @@ fn make_file_state(path: &str, size: u64) -> Arc<ModpackFileState> {
 }
 
 #[test]
+fn cf_resource_packs_move_only_when_identified_and_not_already_provided() {
+    use std::fs;
+    use zip::write::SimpleFileOptions;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("mods")).unwrap();
+    fs::create_dir(root.join("resourcepacks")).unwrap();
+    fs::write(root.join("resourcepacks/override.zip"), b"original").unwrap();
+    let mut files = Vec::new();
+    for (name, entries) in [
+        ("translations.zip", &["pack.mcmeta", "assets/lang.json"][..]),
+        ("override.zip", &["pack.mcmeta", "assets/model.json"]),
+        (
+            "mod.zip",
+            &["pack.mcmeta", "assets/lang.json", "fabric.mod.json"],
+        ),
+        ("data.zip", &["pack.mcmeta", "data/tag.json"]),
+    ] {
+        let path = format!("mods/{name}");
+        let mut zip = zip::ZipWriter::new(fs::File::create(root.join(&path)).unwrap());
+        for &entry in entries {
+            zip.start_file(entry, SimpleFileOptions::default()).unwrap();
+        }
+        zip.finish().unwrap();
+        files.push(make_index_file(&path, None));
+    }
+    super::install::place_cf_resource_packs(root, &files).unwrap();
+    assert!(root.join("resourcepacks/translations.zip").is_file());
+    assert!(!root.join("mods/translations.zip").exists());
+    assert!(root.join("mods/mod.zip").is_file());
+    assert!(root.join("mods/data.zip").is_file());
+    assert_eq!(
+        fs::read(root.join("resourcepacks/override.zip")).unwrap(),
+        b"original"
+    );
+}
+
+#[test]
 fn test_dispatch_order_starts_with_largest_files() {
     let files = vec![
         make_index_file("small.jar", Some(10)),

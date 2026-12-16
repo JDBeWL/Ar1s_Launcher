@@ -187,12 +187,6 @@ h4 + p {
   min-width: 48px;
 }
 
-/* MD3：选中段两侧的分隔线不画 */
-.v-btn-toggle > .v-btn--active:not(:last-child),
-.v-btn-toggle > .v-btn:has(+ .v-btn--active) {
-  border-inline-end-color: transparent;
-}
-
 /* scrollable 对话框给每个 .v-card-text 都加了 overflow-y:auto 与 flex:1 1 auto，而 overflow 非 visible 会让
    flex 项的 min-height:auto 退化成 0 —— 头部区块会和列表一起被按比例压缩，被压过头就自己出滚动条、内容被裁掉 */
 .v-dialog--scrollable .v-card-text.dialog-static {
@@ -282,52 +276,27 @@ h4 + p {
   --v-font-body: 'Roboto', 'Noto Sans SC Subset', sans-serif;
 }
 
-/* 装饰性动效全关：hover 状态层、ripple、Vue transition 的 CSS 部分都走 transition。
-   进度条与骨架屏流光是 @keyframes animation，别在这里一起杀掉 */
-*,
-*::before,
-*::after {
-  transition: none !important;
-  transition-property: none !important;
-  transition-duration: 0s !important;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
 }
-
-/* v-select 下拉菜单：MD3 浮层菜单风格 */
 
 .v-select--active-menu .v-field__outline,
-.v-select.v-field--focused .v-field__outline {
-  border-radius: inherit !important;
-}
-
 .v-field--focused .v-field__outline {
-  --v-field-border-width: 1px !important;
-}
-
-.v-overlay .v-select-menu-content {
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.15) !important;
-  border-radius: 12px !important;
-  overflow: hidden;
-  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.2) !important;
-}
-
-.v-overlay .v-select-menu-content .v-list {
-  padding: 4px;
-  border-radius: 0;
-  background: rgb(var(--v-theme-surface-container));
-}
-
-.v-overlay .v-select-menu-content .v-list-item {
-  border-radius: 8px;
-  margin: 0;
+  --v-field-border-width: 2px !important;
 }
 
 /* 桌面布局以可用内容宽度为准，侧栏收放时与窗口缩放共用同一套断点。 */
 .v-application,
 .v-overlay {
-  --app-line: rgba(var(--v-theme-on-surface), 0.1);
-  --app-muted: color-mix(in srgb, rgb(var(--v-theme-on-surface-variant)) 80%, rgb(var(--v-theme-surface)));
-  --app-accent-soft: rgba(var(--v-theme-primary), 0.1);
-  --app-radius: 14px;
+  --app-line: rgb(var(--v-theme-outline-variant));
+  --app-muted: rgb(var(--v-theme-on-surface-variant));
+  --app-accent-soft: rgb(var(--v-theme-primary-container));
+  --app-radius: 20px;
+  --app-elevation: 0 1px 3px rgb(0 0 0 / 20%), 0 4px 8px rgb(0 0 0 / 12%);
   --app-gutter: clamp(14px, 2.2vw, 28px);
 }
 
@@ -342,13 +311,13 @@ h4 + p {
 }
 
 .v-card.bg-surface-container {
-  border: 1px solid var(--app-line);
-  box-shadow: 0 2px 4px rgba(var(--v-theme-on-surface), 0.025);
+  color: rgb(var(--v-theme-on-surface));
 }
 
 .v-field--variant-outlined {
   font-size: 0.875rem;
-  background: rgb(var(--v-theme-surface));
+  background: transparent;
+  border-radius: 8px;
   --v-field-padding-start: 12px;
   --v-field-padding-end: 12px;
 }
@@ -367,11 +336,12 @@ h4 + p {
 }
 
 .v-field--variant-outlined:not(.v-field--focused, .v-field--error) .v-field__outline {
-  --v-field-border-opacity: 0.2;
+  --v-field-border-opacity: 1;
+  color: rgb(var(--v-theme-outline));
 }
 
 .v-field--variant-outlined:not(.v-field--focused, .v-field--error):hover .v-field__outline {
-  --v-field-border-opacity: 0.48;
+  color: rgb(var(--v-theme-on-surface));
 }
 
 .v-field--variant-outlined .v-field__prepend-inner > .v-icon,
@@ -387,9 +357,8 @@ h4 + p {
 .toolbar-refresh {
   height: 40px;
   width: 40px;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.2);
-  background: rgb(var(--v-theme-surface));
-  color: rgb(var(--v-theme-on-surface-variant));
+  background: rgb(var(--v-theme-secondary-container));
+  color: rgb(var(--v-theme-on-secondary-container));
 }
 
 .v-btn.v-btn--disabled:not(.v-btn--variant-text, .v-btn--variant-plain) {
@@ -404,12 +373,12 @@ h4 + p {
 
 .v-btn-toggle.segmented-control {
   display: flex;
-  gap: 3px;
   height: 40px;
   max-inline-size: 100%;
-  padding: 4px;
-  background-color: rgb(var(--v-theme-surface-container-high));
-  border-radius: 10px;
+  padding: 0;
+  border: 1px solid rgb(var(--v-theme-outline));
+  border-radius: 999px;
+  background: transparent;
   color: rgb(var(--v-theme-on-surface-variant));
 }
 
@@ -418,14 +387,18 @@ h4 + p {
   min-width: 0;
   height: 100%;
   padding-inline: 12px;
-  border-radius: 7px;
+  border-inline-end: 1px solid rgb(var(--v-theme-outline));
   font-size: 0.8125rem;
 }
 
+.segmented-control.v-btn-toggle > .v-btn:last-child {
+  border-inline-end: 0;
+}
+
 .segmented-control > .v-btn--active {
-  background-color: rgb(var(--v-theme-surface));
-  box-shadow: 0 1px 4px rgba(20, 18, 39, 0.13);
-  font-weight: 700;
+  background-color: rgb(var(--v-theme-secondary-container));
+  color: rgb(var(--v-theme-on-secondary-container));
+  font-weight: 500;
 }
 
 .segmented-control > .v-btn--active:not(:hover, :focus-visible) .v-btn__overlay {
@@ -447,5 +420,137 @@ h4 + p {
   .segmented-control > .v-btn--active {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+}
+
+.v-btn:not(.v-tab) {
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+
+.v-btn-toggle {
+  border-radius: 999px;
+}
+
+.v-btn--variant-tonal.text-primary:not(.v-btn--disabled) {
+  background-color: rgb(var(--v-theme-secondary-container));
+  color: rgb(var(--v-theme-on-secondary-container));
+}
+
+.v-btn--variant-tonal.text-primary .v-btn__underlay {
+  opacity: 0;
+}
+
+.v-field--variant-outlined:has(.v-field__prepend-inner .mdi-magnify):not(:has(.v-field-label--floating)) {
+  border-radius: 999px;
+  background: rgb(var(--v-theme-surface-container-high));
+  --v-field-padding-start: 16px;
+}
+
+.v-field--variant-outlined:has(.v-field__prepend-inner .mdi-magnify):not(
+    .v-field--focused,
+    .v-field--error,
+    :has(.v-field-label--floating)
+  )
+  .v-field__outline {
+  --v-field-border-opacity: 0;
+}
+
+.v-tabs:has(.v-slide-group__next) .v-slide-group__container {
+  scrollbar-width: none;
+}
+
+.v-tabs .v-tab {
+  border-radius: 12px 12px 0 0;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.v-tab__slider {
+  height: 3px;
+  inset-inline: 20%;
+  width: 60%;
+  border-radius: 3px 3px 0 0;
+}
+
+.v-switch--inset .v-switch__track {
+  opacity: 1;
+  border: 2px solid transparent;
+}
+
+.v-switch--inset .v-selection-control:not(.v-selection-control--dirty) .v-switch__track {
+  background: rgb(var(--v-theme-surface-container-highest));
+  border-color: rgb(var(--v-theme-outline));
+}
+
+.v-switch--inset .v-switch__thumb {
+  background: rgb(var(--v-theme-outline));
+}
+
+.v-switch--inset .v-selection-control--dirty .v-switch__thumb {
+  background: rgb(var(--v-theme-on-primary));
+  color: rgb(var(--v-theme-primary));
+}
+
+.v-menu > .v-overlay__content > .v-list {
+  background: rgb(var(--v-theme-surface-container-high));
+  color: rgb(var(--v-theme-on-surface));
+  padding: 6px;
+  border-radius: 16px;
+  box-shadow: var(--app-elevation);
+}
+
+.v-menu .v-list-item--active {
+  background: rgb(var(--v-theme-secondary-container));
+  color: rgb(var(--v-theme-on-secondary-container));
+}
+
+.v-menu .v-list-item--active:not(:hover, :focus-visible) .v-list-item__overlay {
+  opacity: 0;
+}
+
+.v-dialog > .v-overlay__content > .v-card {
+  border-radius: 28px;
+  background: rgb(var(--v-theme-surface-container-high));
+  color: rgb(var(--v-theme-on-surface));
+  box-shadow: var(--app-elevation);
+}
+
+.v-dialog .v-card-actions .v-btn--variant-text:not([class*='text-']) {
+  color: rgb(var(--v-theme-primary));
+}
+
+.v-snackbar__wrapper {
+  border-radius: 12px;
+}
+
+.v-tooltip > .v-overlay__content {
+  background: rgb(var(--v-theme-on-surface));
+  color: rgb(var(--v-theme-surface));
+  border-radius: 6px;
+  font-size: 0.75rem;
+}
+
+.v-chip:not(.v-chip--pill) {
+  border-radius: 8px;
+}
+
+.v-alert {
+  border-radius: 16px;
+}
+
+.v-progress-linear--rounded {
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .quick-link,
+  .nav-item,
+  .settings-nav-item,
+  .modpack-card {
+    transition:
+      background-color 180ms ease-out,
+      color 180ms ease-out,
+      box-shadow 180ms ease-out;
   }
 }

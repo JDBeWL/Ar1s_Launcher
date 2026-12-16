@@ -261,10 +261,6 @@ onUnmounted(() => {
   margin-block-start: -12px;
 }
 
-.version-toolbar .segmented-control {
-  background: rgb(var(--v-theme-surface-container-highest));
-}
-
 .versions {
   --item-width: 300px;
 }
@@ -306,7 +302,7 @@ onUnmounted(() => {
   padding: 2px 6px;
   color: rgb(var(--v-theme-on-surface-variant));
   background: rgb(var(--v-theme-surface-container-high));
-  border-radius: 5px;
+  border-radius: 8px;
 }
 
 time {

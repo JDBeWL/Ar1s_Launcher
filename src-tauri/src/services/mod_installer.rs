@@ -4,24 +4,27 @@
 //! 安装时按 `required` 依赖做广度优先补齐；更新时用文件 sha1 反查归属项目，
 //! 这样即使玩家改过文件名也能认出是哪个模组。
 
+mod files;
+mod plan;
+
 use crate::errors::LauncherError;
 use crate::models::DownloadJob;
 use crate::models::modpack::*;
-use crate::services::{config, curseforge, download, instance, launcher, modrinth};
+use crate::services::{config, curseforge, instance, launcher, modrinth};
 use crate::utils::file_utils;
-use log::{info, warn};
+use log::info;
 use serde::Serialize;
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use tokio::task::JoinSet;
 
 /// 一次安装最多补多少个依赖，防止作者写坏依赖链把磁盘塞满
 const MAX_INSTALLED_MODS: usize = 64;
 
 /// 一次安装/更新所在的实例环境
+#[derive(Clone)]
 struct ModContext {
+    concurrency: usize,
     game_dir: PathBuf,
     mods_dir: PathBuf,
     game_version: String,
@@ -137,8 +140,8 @@ impl ModInstaller {
                 Some(&context.game_version),
             )
             .await?;
-        Ok(files
-            .iter()
+        Ok(compatible_cf_files(&files, &context.loader)
+            .into_iter()
             .map(curseforge::CurseForgeService::file_to_modrinth_version)
             .collect())
     }
@@ -154,8 +157,6 @@ impl ModInstaller {
         file_id: Option<String>,
     ) -> Result<ModInstallResult, LauncherError> {
         let context = resolve_context(&instance_name).await?;
-        fs::create_dir_all(&context.mods_dir)?;
-
         let files = self
             .cf
             .get_files(
@@ -165,13 +166,14 @@ impl ModInstaller {
             )
             .await?;
 
+        let compatible = compatible_cf_files(&files, &context.loader);
         let selected = match file_id
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
         {
-            Some(id) => files
-                .iter()
+            Some(id) => compatible
+                .into_iter()
                 .find(|file| file.id.to_string() == id)
                 .ok_or_else(|| {
                     LauncherError::localized(
@@ -180,31 +182,38 @@ impl ModInstaller {
                         Vec::new(),
                     )
                 })?,
-            None => pick_loader_match(&files, &context.loader)?.ok_or_else(|| {
-                LauncherError::localized(
-                    "mod_no_compatible_file",
-                    "该模组没有适配此实例版本与加载器的文件",
-                    Vec::new(),
-                )
-            })?,
+            None => compatible
+                .into_iter()
+                .next()
+                .ok_or_else(no_compatible_file)?,
         };
 
-        if selected.download_url.trim().is_empty() {
-            return Err(LauncherError::Custom(
-                "作者已禁止该模组的第三方下载，请在 CurseForge 页面手动下载".to_string(),
-            ));
-        }
-
-        let version = curseforge::CurseForgeService::file_to_modrinth_version(selected);
-        let file_name = download_version(&version, &context.mods_dir).await?;
+        let matches =
+            curseforge::match_modrinth_files(std::slice::from_ref(selected), &self.modrinth).await;
+        let mut urls = selected.download_urls(&matches).into_iter();
+        let url = urls.next().ok_or_else(|| {
+            LauncherError::Custom(
+                "未找到可自动下载的同一文件，请在 CurseForge 页面手动下载".to_string(),
+            )
+        })?;
+        files::validate_jar_name(&selected.file_name)?;
+        let file_name = selected.file_name.clone();
+        let job = DownloadJob {
+            url,
+            fallback_urls: urls.collect(),
+            path: context.mods_dir.join(&file_name),
+            size: selected.file_length,
+            hash: (!selected.sha1.trim().is_empty()).then(|| selected.sha1.trim().to_owned()),
+        };
+        files::install(&context, &instance_name, vec![job]).await?;
 
         info!("实例 {} 安装 CurseForge 模组 {}", instance_name, file_name);
         Ok(ModInstallResult {
             installed: vec![InstalledMod {
-                version_id: version.id,
-                project_id: version.project_id,
-                name: version.name,
-                version_number: version.version_number,
+                version_id: selected.id.to_string(),
+                project_id: selected.project_id.to_string(),
+                name: selected.display_name.clone(),
+                version_number: selected.display_name.clone(),
                 file_name,
             }],
         })
@@ -233,60 +242,25 @@ impl ModInstaller {
         install_dependencies: bool,
     ) -> Result<ModInstallResult, LauncherError> {
         let context = resolve_context(&instance_name).await?;
-        fs::create_dir_all(&context.mods_dir)?;
-
-        let root_version_id = match version_id.filter(|id| !id.trim().is_empty()) {
-            Some(id) => id,
-            None => self
-                .modrinth
-                .get_project_versions(
-                    &project_id,
-                    Some(vec![context.game_version.clone()]),
-                    Some(vec![context.loader.clone()]),
-                )
-                .await?
-                .first()
-                .map(|version| version.id.clone())
-                .ok_or_else(|| {
-                    LauncherError::localized(
-                        "mod_no_compatible_file",
-                        "该模组没有适配此实例版本与加载器的文件",
-                        Vec::new(),
-                    )
-                })?,
-        };
-
-        // 依赖解析分轮：同一轮里的取版本与下载互不依赖，可以并发；下一轮要等这一轮的结果才知道新依赖。
-        // 串行时每个依赖一次 get_version + 一次下载，10 个依赖就是 20 个往返
-        let mut frontier = vec![root_version_id];
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut installed: Vec<InstalledMod> = Vec::new();
-
-        while !frontier.is_empty() {
-            let mut round: Vec<String> = Vec::new();
-            for version_id in std::mem::take(&mut frontier) {
-                if !visited.insert(version_id.clone()) {
-                    continue;
-                }
-                if visited.len() > MAX_INSTALLED_MODS {
-                    warn!("依赖数量超过 {}，停止继续解析", MAX_INSTALLED_MODS);
-                    break;
-                }
-                round.push(version_id);
-            }
-
-            if round.is_empty() {
-                break;
-            }
-
-            let results = resolve_and_download(&context, round, install_dependencies).await?;
-
-            // 结果已按本轮序号排好，直接追加能保持「根 → 一级依赖 → 二级依赖」的顺序
-            for (_, installed_mod, next) in results {
-                installed.push(installed_mod);
-                frontier.extend(next);
-            }
+        let versions =
+            plan::resolve(&context, project_id, version_id, install_dependencies).await?;
+        let mut jobs = Vec::with_capacity(versions.len());
+        let mut installed = Vec::with_capacity(versions.len());
+        for version in versions {
+            let (file_name, job) = files::version_job(&version, &context.mods_dir)?;
+            jobs.push(job);
+            installed.push(InstalledMod {
+                version_id: version.id,
+                project_id: version.project_id,
+                name: version.name,
+                version_number: version.version_number,
+                file_name,
+            });
         }
+        let added = files::install(&context, &instance_name, jobs).await?;
+        // 保留主模组作为通知标题，依赖数量只统计本次新增的文件。
+        let mut first = true;
+        installed.retain(|item| std::mem::take(&mut first) || added.contains(&item.file_name));
 
         info!(
             "实例 {} 安装模组 {} 个（含依赖）",
@@ -357,9 +331,7 @@ impl ModInstaller {
         version_id: String,
     ) -> Result<InstalledMod, LauncherError> {
         let context = resolve_context(&instance_name).await?;
-        fs::create_dir_all(&context.mods_dir)?;
-
-        file_utils::validate_file_name_or_error(&file_name)?;
+        files::validate_jar_name(file_name.strip_suffix(".disabled").unwrap_or(&file_name))?;
         let old_path = context.mods_dir.join(&file_name);
         if !old_path.is_file() {
             return Err(LauncherError::Custom(format!(
@@ -371,16 +343,11 @@ impl ModInstaller {
 
         let version = self.modrinth.get_version(&version_id).await?;
 
-        // 先下到临时目录，成功后再替换；下载失败不会把旧版本删掉。
-        // staging 每次更新独立（并发更新互不踩），作用域结束整体清掉，失败路径也不留半截文件
-        let staging = context
-            .game_dir
-            .join("temp")
-            .join(format!("mod-staging-{}", file_utils::unique_suffix()));
-        fs::create_dir_all(&staging)?;
-        let _staging_guard = file_utils::TempPathGuard(staging.clone());
-        let staged_name = download_version(&version, &staging).await?;
-        let staged_path = staging.join(&staged_name);
+        plan::ensure_compatible(&context, &version)?;
+        let staging = files::staging_dir(&context.game_dir)?;
+        let (staged_name, job) = files::version_job(&version, staging.path())?;
+        let staged_path = job.path.clone();
+        files::download_mod_file(job).await?;
 
         let final_name = if was_disabled {
             format!("{}.disabled", staged_name)
@@ -394,6 +361,7 @@ impl ModInstaller {
 
         // 下载期间不占实例锁；替换时重新检查并串行化启停/删除，避免复活已删文件
         let _instance_lock = instance::acquire_instance_lock(&context.game_dir).await?;
+        context.check_target(&instance_name)?;
         replace_mod_update_target(&old_path, &staged_path, &final_path)?;
 
         info!("模组更新: {} -> {}", file_name, final_name);
@@ -419,9 +387,25 @@ fn replace_mod_update_target(
             old_path.display()
         )));
     }
-    file_utils::replace_file_atomically(staged_path, final_path)?;
-    if old_path != final_path {
-        let _ = fs::remove_file(old_path);
+    let alternate = if final_path.extension().is_some_and(|ext| ext == "disabled") {
+        final_path.with_extension("")
+    } else {
+        final_path.with_extension("jar.disabled")
+    };
+    if alternate.try_exists()? {
+        return Err(files::file_conflict(&alternate));
+    }
+    if old_path == final_path {
+        return file_utils::replace_file_atomically(staged_path, final_path);
+    }
+    if final_path.try_exists()? {
+        return Err(files::file_conflict(final_path));
+    }
+    // 旧文件被游戏占用时撤销新文件，避免同时加载两个版本。
+    files::publish(staged_path, final_path)?;
+    if let Err(error) = fs::remove_file(old_path) {
+        fs::remove_file(final_path)?;
+        return Err(error.into());
     }
     Ok(())
 }
@@ -429,143 +413,95 @@ fn replace_mod_update_target(
 /// 依赖解析的并发上限：再多也只会把 Modrinth 的速率限制撞得更狠
 const MAX_CONCURRENT_RESOLVES: usize = 8;
 
-/// 从文件列表里挑实例加载器对应的变体；只有所有文件都没带 loader 标签时才退回首个文件
+/// 从文件列表里挑实例加载器对应的变体；只有所有文件都没带 loader 标签时才保留原列表
 ///
 /// CF 的 versions 不接受 loader 过滤，fabric 与 forge 变体混在同一列表里，
 /// 直接取第一个会给 Forge 实例装上 Fabric 包
-fn pick_loader_match<'a>(
+fn compatible_cf_files<'a>(
     files: &'a [curseforge::CfFile],
     loader: &str,
-) -> Result<Option<&'a curseforge::CfFile>, LauncherError> {
-    let Some(first) = files.first() else {
-        return Ok(None);
-    };
-
-    let matches_loader = |file: &curseforge::CfFile| {
-        file.game_versions
-            .iter()
-            .any(|tag| tag.eq_ignore_ascii_case(loader))
-    };
-    let has_loader_tags = files.iter().any(|file| {
+) -> Vec<&'a curseforge::CfFile> {
+    let tagged = files.iter().any(|file| {
         file.game_versions.iter().any(|tag| {
             ["Fabric", "Forge", "Quilt", "NeoForge"]
                 .iter()
                 .any(|known| tag.eq_ignore_ascii_case(known))
         })
     });
-
-    if !has_loader_tags {
-        return Ok(Some(first));
-    }
-    Ok(files.iter().find(|file| matches_loader(file)))
+    files
+        .iter()
+        .filter(|file| {
+            !tagged
+                || file
+                    .game_versions
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(loader))
+        })
+        .collect()
 }
 
-/// 并发取版本并下载一轮依赖，返回 (序号, 安装结果, 新发现的依赖)
-///
-/// 同一轮内各模组互不依赖；并发上限跟下载线程数走，结果按入参顺序返回，保证安装列表顺序稳定
-async fn resolve_and_download(
-    context: &ModContext,
-    version_ids: Vec<String>,
-    install_dependencies: bool,
-) -> Result<Vec<(usize, InstalledMod, Vec<String>)>, LauncherError> {
-    let concurrency = config::load_config()
-        .map(|cfg| {
-            (cfg.download_threads as usize).clamp(
-                config::MIN_DOWNLOAD_THREADS as usize,
-                MAX_CONCURRENT_RESOLVES,
-            )
-        })
-        .unwrap_or(4)
-        .max(1);
+fn no_compatible_file() -> LauncherError {
+    LauncherError::localized(
+        "mod_no_compatible_file",
+        "该模组没有适配此实例版本与加载器的文件",
+        Vec::new(),
+    )
+}
 
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
-    let mut handles = Vec::with_capacity(version_ids.len());
-
-    for (index, version_id) in version_ids.into_iter().enumerate() {
-        let mods_dir = context.mods_dir.clone();
-        let game_version = context.game_version.clone();
-        let loader = context.loader.clone();
-        let permit = semaphore.clone();
-
-        handles.push((
-            index,
-            tokio::spawn(async move {
-                let _permit = permit
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| LauncherError::Custom("依赖解析被中止".to_string()))?;
-
-                let service = modrinth::ModrinthService::new();
-                let version = service.get_version(&version_id).await?;
-                let file_name = download_version(&version, &mods_dir).await?;
-
-                let mut next = Vec::new();
-                if install_dependencies {
-                    for dependency in &version.dependencies {
-                        if dependency.dependency_type != "required" {
-                            continue;
-                        }
-                        if let Some(dependency_version) = dependency.version_id.as_ref() {
-                            next.push(dependency_version.clone());
-                        } else if let Some(dependency_project) = dependency.project_id.as_ref() {
-                            // 依赖只给了项目：按实例版本与加载器挑最新的一个
-                            if let Ok(versions) = service
-                                .get_project_versions(
-                                    dependency_project,
-                                    Some(vec![game_version.clone()]),
-                                    Some(vec![loader.clone()]),
-                                )
-                                .await
-                                && let Some(first) = versions.first()
-                            {
-                                next.push(first.id.clone());
-                            }
-                        }
-                    }
-                }
-
-                Ok::<_, LauncherError>((
-                    InstalledMod {
-                        version_id: version.id.clone(),
-                        project_id: version.project_id.clone(),
-                        name: version.name.clone(),
-                        version_number: version.version_number.clone(),
-                        file_name,
-                    },
-                    next,
-                ))
-            }),
-        ));
-    }
-
-    let mut results = Vec::with_capacity(handles.len());
-    // 不在第一个失败处直接返回：得先把剩余任务 abort 掉，
-    // 否则用户已经收到失败提示，后台还在继续往 mods 目录写文件
-    let mut first_error: Option<LauncherError> = None;
-    for (index, handle) in handles {
-        if first_error.is_some() {
-            handle.abort();
-            continue;
+/// 按完成顺序处理错误，按输入顺序返回结果。出错时等其余任务退出再清理暂存目录。
+async fn run_bounded<T, U, F>(
+    items: Vec<T>,
+    limit: usize,
+    run: impl Fn(T) -> F,
+) -> Result<Vec<U>, LauncherError>
+where
+    F: Future<Output = Result<U, LauncherError>> + Send + 'static,
+    U: Send + 'static,
+{
+    let mut tasks = JoinSet::new();
+    let mut results = Vec::with_capacity(items.len());
+    let mut pending = items.into_iter().enumerate();
+    loop {
+        while tasks.len() < limit {
+            let Some((index, item)) = pending.next() else {
+                break;
+            };
+            let work = run(item);
+            tasks.spawn(async move { work.await.map(|value| (index, value)) });
         }
-        match handle.await {
-            Ok(Ok((installed_mod, next))) => results.push((index, installed_mod, next)),
-            Ok(Err(e)) => first_error = Some(e),
-            Err(e) => {
-                first_error = Some(LauncherError::Custom(format!(
-                    "模组下载任务异常终止: {}",
-                    e
-                )))
+        let Some(joined) = tasks.join_next().await else {
+            break;
+        };
+        match joined
+            .map_err(LauncherError::from)
+            .and_then(|result| result)
+        {
+            Ok(item) => results.push(item),
+            Err(error) => {
+                tasks.shutdown().await;
+                return Err(error);
             }
         }
     }
+    results.sort_unstable_by_key(|(index, _)| *index);
+    Ok(results.into_iter().map(|(_, value)| value).collect())
+}
 
-    if let Some(e) = first_error {
-        return Err(e);
+impl ModContext {
+    fn check_target(&self, instance_name: &str) -> Result<(), LauncherError> {
+        let config = config::load_config()?;
+        let root = Path::new(&config.game_dir);
+        if root != self.game_dir
+            || !root.join("versions").join(instance_name).is_dir()
+            || launcher::isolation::content_root(&config, root, instance_name).join("mods")
+                != self.mods_dir
+        {
+            return Err(LauncherError::Custom(
+                "实例目录已变更，请重新安装模组".into(),
+            ));
+        }
+        Ok(())
     }
-
-    // 并发完成顺序不可控，按序号还原成本轮入参顺序
-    results.sort_by_key(|(index, _, _)| *index);
-    Ok(results)
 }
 
 /// 从实例元数据里取 MC 版本与加载器，原版实例直接拒绝
@@ -592,9 +528,11 @@ async fn resolve_context(instance_name: &str) -> Result<ModContext, LauncherErro
 
     let config = config::load_config()?;
     let game_dir = PathBuf::from(&config.game_dir);
-    let mods_dir = launcher::isolation::content_root_for(&game_dir, instance_name).join("mods");
+    let mods_dir =
+        launcher::isolation::content_root(&config, &game_dir, instance_name).join("mods");
 
     Ok(ModContext {
+        concurrency: (config.download_threads as usize).clamp(1, MAX_CONCURRENT_RESOLVES),
         game_dir,
         mods_dir,
         game_version,
@@ -610,51 +548,6 @@ fn loader_slug(loader_type: Option<&str>) -> Option<&'static str> {
         "NeoForge" => Some("neoforge"),
         _ => None,
     }
-}
-
-/// 下载版本的主文件，返回落盘后的文件名
-async fn download_version(
-    version: &ModrinthModpackVersion,
-    target_dir: &Path,
-) -> Result<String, LauncherError> {
-    let file = version
-        .files
-        .iter()
-        .find(|file| file.primary)
-        .or_else(|| version.files.first())
-        .ok_or_else(|| {
-            LauncherError::Custom(format!("版本 {} 没有可下载的文件", version.version_number))
-        })?;
-
-    file_utils::validate_file_name_or_error(&file.filename)?;
-
-    let job = DownloadJob {
-        url: file.url.clone(),
-        fallback_urls: Vec::new(),
-        path: target_dir.join(&file.filename),
-        size: file.size,
-        // 空 sha1 表示上游没给哈希，交给大小与后续校验兜底
-        hash: (!file.hashes.sha1.trim().is_empty()).then(|| file.hashes.sha1.clone()),
-    };
-
-    let http = download::get_http_client();
-    let state = Arc::new(AtomicBool::new(true));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let since_last = Arc::new(AtomicU64::new(0));
-
-    download::download_file(
-        &http,
-        &job,
-        &file.url,
-        &state,
-        &cancel,
-        &downloaded,
-        &since_last,
-    )
-    .await?;
-
-    Ok(file.filename.clone())
 }
 
 /// mods 目录下的 jar（含 .disabled），返回绝对路径与文件名
@@ -687,7 +580,7 @@ fn list_local_mods(mods_dir: &Path) -> Result<Vec<(PathBuf, String)>, LauncherEr
 
 #[cfg(test)]
 mod tests {
-    use super::{list_local_mods, loader_slug, pick_loader_match, replace_mod_update_target};
+    use super::{compatible_cf_files, list_local_mods, loader_slug, replace_mod_update_target};
     use crate::services::curseforge::CfFile;
     use std::fs;
 
@@ -708,19 +601,19 @@ mod tests {
         ];
 
         // 标签大小写在 CF 数据里不统一，按不区分大小写匹配
-        let picked = pick_loader_match(&files, "forge").unwrap().unwrap();
+        let picked = compatible_cf_files(&files, "forge")[0];
         assert_eq!(picked.file_name, "jei-forge.jar");
 
-        let picked = pick_loader_match(&files, "fabric").unwrap().unwrap();
+        let picked = compatible_cf_files(&files, "fabric")[0];
         assert_eq!(picked.file_name, "jei-fabric.jar");
     }
 
     #[test]
     fn test_pick_loader_match_rejects_tagged_but_incompatible_files() {
         let files = vec![cf_file(1, "jei-fabric.jar", &["Fabric", "1.20.1"])];
-        assert!(pick_loader_match(&files, "neoforge").unwrap().is_none());
+        assert!(compatible_cf_files(&files, "neoforge").is_empty());
 
-        assert!(pick_loader_match(&[], "forge").unwrap().is_none());
+        assert!(compatible_cf_files(&[], "forge").is_empty());
     }
 
     #[test]
@@ -729,7 +622,7 @@ mod tests {
             cf_file(1, "jei-1.20.1.jar", &["1.20.1"]),
             cf_file(2, "jei-1.20.jar", &["1.20"]),
         ];
-        let picked = pick_loader_match(&files, "forge").unwrap().unwrap();
+        let picked = compatible_cf_files(&files, "forge")[0];
         assert_eq!(picked.file_name, "jei-1.20.1.jar");
     }
 
@@ -739,7 +632,7 @@ mod tests {
             cf_file(1, "jei-unknown.jar", &["1.20.1"]),
             cf_file(2, "jei-fabric.jar", &["Fabric", "1.20.1"]),
         ];
-        assert!(pick_loader_match(&files, "forge").unwrap().is_none());
+        assert!(compatible_cf_files(&files, "forge").is_empty());
     }
 
     #[test]
@@ -764,6 +657,31 @@ mod tests {
         assert!(error.to_string().contains("模组文件不存在"));
         assert!(!final_path.exists());
         assert_eq!(fs::read(&staged_path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn update_preserves_disabled_state_and_rejects_existing_enabled_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.jar.disabled");
+        let staged = dir.path().join("staged.jar");
+        let target = dir.path().join("new.jar.disabled");
+        let enabled = dir.path().join("new.jar");
+        fs::write(&old, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        fs::write(&enabled, b"other").unwrap();
+        assert_eq!(
+            replace_mod_update_target(&old, &staged, &target)
+                .unwrap_err()
+                .code(),
+            "mod_file_conflict"
+        );
+        assert_eq!(fs::read(&old).unwrap(), b"old");
+        assert_eq!(fs::read(&enabled).unwrap(), b"other");
+        fs::remove_file(&enabled).unwrap();
+        replace_mod_update_target(&old, &staged, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!old.exists());
+        assert!(!enabled.exists());
     }
 
     #[test]

@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instances in one desktop app, and installs modpacks without making the player assemble a game directory by hand.
 
-![Version](https://img.shields.io/badge/version-1.0.1-blue)
+![Version](https://img.shields.io/badge/version-1.0.2-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
@@ -28,7 +28,7 @@ Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instance
 - Search and install modpacks from Modrinth
 - Filter by game version, loader and category
 - Concurrent mod downloads with per-file progress, cancellation and rollback on failure
-- CurseForge modpack support is in development (see [Roadmap](#roadmap))
+- Experimental CurseForge modpack search and installation, including local ZIP imports
 
 ### Mods
 
@@ -214,14 +214,14 @@ General (game directory, download source, threads, proxy, interface language, in
 | Platform   | Status         | Notes                          |
 | ---------- | -------------- | ------------------------------ |
 | Modrinth   | Supported      | Open modpack platform          |
-| CurseForge | In development | Requires CurseForge API access |
+| CurseForge | Experimental   | Closed Source modpack platform       |
 
 ## Third-party services and content
 
 - **Modrinth**: pack metadata and files come from the official Modrinth API and CDN.
-- **CurseForge** (planned): the launcher will use a user-supplied API key and call the official API. Files will always be downloaded from CurseForge's own CDN — nothing is re-hosted, mirrored or redistributed. Projects that have third-party distribution disabled will not be installed automatically; the launcher will explain why and link to the project page instead.
+- **CurseForge** The launcher sends available mod SHA-1 hashes to Modrinth in batches to find identical files. It can use the matching Modrinth download and the original CurseForge source when available. For missing modpack downloads, CFWidget helps locate the file pages for manual installation.
 - **Minecraft**: version manifests, libraries and assets are fetched with automatic selection, preferring the official source or a domestic mirror (BMCLAPI / MC Mirror).
-- Metadata is used only to render the interface, is kept in memory or a short-lived local cache, and is never exposed as a public API or resold.
+- Metadata is used to display projects, resolve files and verify downloads. It is never exposed as a public API or resold.
 - The launcher is free, contains no ads, and does not attempt to bypass any platform's client or author reward program.
 
 ## Troubleshooting

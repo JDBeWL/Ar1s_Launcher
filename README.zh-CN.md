@@ -4,7 +4,7 @@
 
 一个基于Tauri框架构建的现代化Minecraft启动器，使用Vuetify提供Material Design 3风格的用户界面。
 
-![Version](https://img.shields.io/badge/version-1.0.1-blue)
+![Version](https://img.shields.io/badge/version-1.0.2-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
@@ -16,7 +16,7 @@
 - **多版本支持**: 支持Minecraft正式版、快照版等多种版本
 - **实例系统**: 独立的游戏实例，支持创建、重命名、删除，并提供实例详情页
 - **Mod加载器支持**: 支持 Forge、Fabric、Quilt、NeoForge 四种主流加载器
-- **整合包安装**: 支持从 Modrinth 平台搜索和安装整合包（CurseForge 开发中）
+- **整合包安装**支持 Modrinth 和 CurseForge（实验性），也可导入本地 .mrpack 和 CurseForge ZIP 文件。
 - **模组管理**: 按实例版本与加载器搜索安装 Modrinth 模组，自动补齐依赖，按文件内容检测更新
 - **光影包管理**: 按实例版本搜索安装 Modrinth 光影包，一键启用并写回 Iris / Oculus / OptiFine 的配置，按文件内容检测更新
 - **多语言界面**: 简体中文与英文，可在设置中即时切换，无需重启；首次启动跟随系统语言
@@ -313,7 +313,7 @@ Ar1s_Launcher/
 | 平台       | 状态      | 说明             |
 | ---------- | --------- | ---------------- |
 | Modrinth   | ✅ 支持   | 开源整合包平台   |
-| CurseForge | 🚧 开发中 | 最大的整合包平台 |
+| CurseForge | 🧪 实验性 | 不开源的整合包平台 |
 
 ## 问题排查
 

@@ -87,6 +87,8 @@ export default {
     loading: '正在加载...',
     empty: '没有找到整合包',
     emptyHint: '尝试调整搜索条件或输入关键词',
+    cfPartialResults:
+      '麦块版本索引暂无结果，已核对部分项目的文件列表。可输入整合包名称缩小范围，或粘贴 CurseForge 链接直接安装。',
     totalHits: '共 {count} 个整合包',
     categories: {
       adventure: '冒险',
@@ -168,7 +170,7 @@ export default {
     installDoneValidated: '{name} 已安装完成，文件校验通过',
     installDoneUnvalidated: '{name} 已安装完成；文件校验未完成，首次启动前会再检查',
     installDoneCompleted: '{name} 已安装完成，游戏文件已补齐',
-    installDoneManualFiles: '{name} 已安装完成；另有 {count} 个受限文件需手动下载（见安装面板的提示）',
+    installDoneManualFiles: '{name} 已安装，另有 {count} 个文件需手动下载（见安装面板的提示）',
     completionStopped: '已停止补齐，可以重试，或稍后启动时继续补齐',
     filesNotCompleted: '游戏文件未补齐',
     completingFiles: '正在补齐游戏文件...',
@@ -192,7 +194,7 @@ export default {
     remainingS: '剩余 {seconds}s',
     manualDownloadsTitle: '{count} 个文件需要手动下载',
     manualDownloadsHint:
-      '这些文件作者禁止第三方下载，无法自动获取。点击复制链接到浏览器下载，再把文件放进实例的 mods 目录。',
+      '未找到可自动下载的对应文件。请复制链接，在浏览器中下载指定版本，再将文件放入实例的 mods 目录。',
     copyManualUrls: '复制全部链接',
     continueInstall: '继续完成安装',
     urlsCopied: '链接已复制到剪贴板',

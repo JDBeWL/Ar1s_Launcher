@@ -449,10 +449,6 @@ onUnmounted(() => {
   align-items: center;
 }
 
-.instance-toolbar .segmented-control {
-  background: rgb(var(--v-theme-surface-container-highest));
-}
-
 .instances {
   --item-width: 280px;
 }

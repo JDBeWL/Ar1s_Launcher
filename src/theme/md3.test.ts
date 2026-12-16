@@ -1,6 +1,7 @@
 /** MD3 取色测试 / 校验 tone 推导、令牌集合完整性和配色对比度 */
 import { describe, expect, it } from 'vitest';
-import { buildTheme, hexToLch, toneColor } from './md3';
+import { argbFromHex, Hct, hexFromArgb, SchemeTonalSpot } from '@material/material-color-utilities';
+import { buildTheme } from './md3';
 import { DEFAULT_THEME_PRESET, THEME_PRESET_IDS, THEME_PRESETS } from './presets';
 
 /** 全部令牌：新增配色必须一次给全，缺一个 Vuetify 就会静默回退成默认色 */
@@ -82,11 +83,15 @@ describe('MD3 配色推导', () => {
     }
   });
 
-  it('原有三套的种子色仍落在主色上', () => {
-    // 种子在 tone 40 本来就等于主色，差一两个色阶是色域取整
-    expect(buildTheme('#6750A4').light.primary).toBe('#6750A4');
-    expect(channelDistance(buildTheme('#006A60').light.primary, '#006A60')).toBeLessThanOrEqual(2);
-    expect(channelDistance(buildTheme('#9A4050').light.primary, '#9A4050')).toBeLessThanOrEqual(2);
+  it('彩色种子与 Tonal Spot 的主色、次色和第三色一致', () => {
+    for (const seed of ['#6951D1', '#0B57D0', '#9A4050']) {
+      const palette = buildTheme(seed);
+      for (const mode of ['light', 'dark'] as const) {
+        const scheme = new SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), mode === 'dark', 0);
+        for (const role of ['primary', 'secondary', 'tertiary', 'surface'] as const)
+          expect(palette[mode][role]).toBe(hexFromArgb(scheme[role]).toUpperCase());
+      }
+    }
   });
 
   it('主色容器与手工调校值同量级', () => {
@@ -111,6 +116,8 @@ describe('MD3 配色推导', () => {
           ['on-surface', c['on-surface'], c.surface, 7],
           ['on-surface-variant', c['on-surface-variant'], c['surface-container'], 4.5],
           ['on-surface-variant-high', c['on-surface-variant'], c['surface-container-high'], 4.5],
+          ['on-surface-highest', c['on-surface'], c['surface-container-highest'], 7],
+          ['primary-on-container', c.primary, c['surface-container'], 4.5],
           ['outline', c.outline, c.surface, 3],
           ['primary-on-surface', c.primary, c.surface, 4.5],
         ];
@@ -130,9 +137,29 @@ describe('MD3 配色推导', () => {
     }
   });
 
-  it('饱和度取自种子：灰种子不该冒出彩色主色', () => {
-    expect(hexToLch(buildTheme('#44464F').light.primary).c).toBeLessThan(12);
-    expect(hexToLch(buildTheme('#0B57D0').light.primary).c).toBeGreaterThan(45);
+  it('降低高彩度种子的彩度，同时保留石墨的灰调', () => {
+    const chroma = (seed: string) => Hct.fromInt(argbFromHex(buildTheme(seed).light.primary)).chroma;
+    expect(chroma('#44464F')).toBeLessThan(12);
+    expect(chroma('#0B57D0')).toBeGreaterThan(34);
+    expect(chroma('#0B57D0')).toBeLessThan(38);
+  });
+
+  it('容器层级在深浅模式下按相反的亮度顺序排列', () => {
+    for (const { seed } of THEME_PRESETS) {
+      const { light, dark } = buildTheme(seed);
+      const levels = [
+        'surface-container-lowest',
+        'surface',
+        'surface-container-low',
+        'surface-container',
+        'surface-container-high',
+        'surface-container-highest',
+      ];
+      for (let i = 1; i < levels.length; i++) {
+        expect(luminance(light[levels[i]])).toBeLessThan(luminance(light[levels[i - 1]]));
+        expect(luminance(dark[levels[i]])).toBeGreaterThan(luminance(dark[levels[i - 1]]));
+      }
+    }
   });
 
   it('同一种子结果稳定，不同种子主色不同', () => {
@@ -141,11 +168,8 @@ describe('MD3 配色推导', () => {
     expect(primaries.size).toBe(THEME_PRESETS.length);
   });
 
-  it('超出色域的彩度会被收敛而不是裁坏通道', () => {
-    for (const tone of [0, 10, 40, 55, 90, 100]) {
-      expect(toneColor(tone, 120, 30)).toMatch(/^#[0-9A-F]{6}$/);
-    }
-    expect(toneColor(0, 80, 120)).toBe('#000000');
-    expect(toneColor(100, 80, 120)).toBe('#FFFFFF');
+  it('拒绝格式错误的种子色', () => {
+    expect(() => buildTheme('#fff')).toThrow('Invalid theme seed');
+    expect(() => buildTheme('#ZZ1234')).toThrow('Invalid theme seed');
   });
 });

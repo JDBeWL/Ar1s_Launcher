@@ -218,12 +218,7 @@ pub async fn launch_instance(
             instance_name
         )));
     }
-    if !json.get("mainClass").and_then(|v| v.as_str()).is_some() {
-        return Err(LauncherError::Custom(format!(
-            "实例 '{}' 的配置文件缺少 'mainClass' 字段",
-            instance_name
-        )));
-    }
+    // 子版本可以只声明 inheritsFrom，mainClass 交给启动流程在合并父版本后校验。
 
     let config_last_played = config.instance_last_played.get(&instance_name).copied();
     if let Some(ts) = config_last_played

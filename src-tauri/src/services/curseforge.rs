@@ -3,12 +3,15 @@
 //! 经麦块开放 API（api.minekuai.cn）免 key 检索 CurseForge 的模组与整合包，
 //! 响应统一转换成 Modrinth 同构模型，安装流水线与前端无需感知平台差异。
 //! 该 API 限流为每 IP 600 次/分钟，这里用独立令牌桶收着自己的请求节奏，
-//! 不与 Modrinth 或文件下载共享额度；解析旧文件时按项目回落 cfwidget 全量列表。
+//! 不与 Modrinth 或文件下载共享额度。CFWidget 补文件页，Modrinth 按 SHA-1 补下载源。
+
+mod sources;
+pub(crate) use sources::match_modrinth_files;
 
 use crate::errors::LauncherError;
 use crate::models::modpack::*;
 use crate::services::http_client;
-use log::{info, warn};
+use log::warn;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -143,6 +146,7 @@ impl TokenBucket {
 }
 
 static MINEKUAI_LIMITER: LazyLock<TokenBucket> = LazyLock::new(|| TokenBucket::new(600, 30));
+static CFWIDGET_LIMITER: LazyLock<TokenBucket> = LazyLock::new(|| TokenBucket::new(120, 2));
 
 // ---------------------------------------------------------------------------
 // 数据模型
@@ -169,12 +173,6 @@ pub struct CfFile {
 pub struct CfManifestRef {
     pub project_id: u64,
     pub file_id: u64,
-}
-
-/// 解析后可直接进下载队列的文件；name 供进度展示
-#[derive(Debug, Clone)]
-pub struct CfResolvedFile {
-    pub file: CfFile,
 }
 
 /// CF 的分类标签：slug 用于筛选，name 用于展示。
@@ -501,25 +499,24 @@ impl CurseForgeService {
         }
     }
 
-    /// 按 manifest 的 projectID+fileID 批量解析下载条目
-    ///
-    /// 麦块 versions 只保留最新 50 个文件，老整合包引用的旧文件要回落 cfwidget 的
-    /// 全量列表，再按 CDN 地址规律拼直链（cfwidget 只给文件名不给直链）。
-    /// 受限项目（作者禁止第三方分发）拿不到直链，进手动下载清单并附 CF 文件页地址。
-    /// 同一项目多个文件只查一次接口；单个项目解析失败直接报错——网络故障时装一半
-    /// 比明确失败更糟。
+    /// 先按 MC 版本查麦块，漏掉的文件再查未筛选列表。两次都只接受清单指定的 ID。
     pub async fn resolve_manifest_files(
         &self,
         refs: &[CfManifestRef],
+        game_version: &str,
         mut on_progress: impl FnMut(usize, usize),
-    ) -> Result<(Vec<CfResolvedFile>, Vec<CfManualFile>), LauncherError> {
-        // 项目 → 该项目要找的 file_id 集合；保持插入顺序让进度稳定
+    ) -> Result<Vec<CfFile>, LauncherError> {
+        // 同一项目共用一次版本查询，清单中重复的文件只下载一次。
         let mut by_project: Vec<(u64, Vec<u64>)> = Vec::new();
         {
             let mut index: HashMap<u64, usize> = HashMap::new();
             for entry in refs {
                 match index.get(&entry.project_id) {
-                    Some(&slot) => by_project[slot].1.push(entry.file_id),
+                    Some(&slot) => {
+                        if !by_project[slot].1.contains(&entry.file_id) {
+                            by_project[slot].1.push(entry.file_id);
+                        }
+                    }
                     None => {
                         index.insert(entry.project_id, by_project.len());
                         by_project.push((entry.project_id, vec![entry.file_id]));
@@ -529,110 +526,84 @@ impl CurseForgeService {
         }
 
         let total = by_project.len();
-        let mut resolved: Vec<CfResolvedFile> = Vec::new();
-        let mut manual: Vec<CfManualFile> = Vec::new();
-        let mut done = 0usize;
-
-        // 并发压着限流器的补给速度走，再多也只是排队
-        let concurrency = 6usize;
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
-        let mut handles = Vec::with_capacity(total);
-
+        let mut resolved = Vec::with_capacity(refs.len());
+        let mut tasks = tokio::task::JoinSet::new();
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(6));
         for (project_id, file_ids) in by_project {
             let semaphore = semaphore.clone();
-            let service = Self::new();
-            handles.push(tokio::spawn(async move {
+            let game_version = game_version.to_string();
+            tasks.spawn(async move {
                 let _permit = semaphore
                     .acquire_owned()
                     .await
                     .map_err(|_| LauncherError::Custom("解析任务被中止".to_string()))?;
-                service.resolve_project_files(project_id, &file_ids).await
-            }));
+                Ok::<_, LauncherError>(
+                    Self::new()
+                        .resolve_project_files(project_id, &file_ids, &game_version)
+                        .await,
+                )
+            });
         }
-
-        for handle in handles {
-            // 解析结果按提交顺序汇合，进度回调因此单调递增
-            let (files, skipped) = handle
-                .await
-                .map_err(|e| LauncherError::Custom(format!("解析任务异常终止: {}", e)))??;
-            resolved.extend(files);
-            manual.extend(skipped);
+        let mut done = 0;
+        while let Some(result) = tasks.join_next().await {
+            resolved.extend(
+                result.map_err(|e| LauncherError::Custom(format!("解析任务异常终止: {}", e)))??,
+            );
             done += 1;
             on_progress(done, total);
         }
-
-        Ok((resolved, manual))
+        Ok(resolved)
     }
 
-    /// 单个项目的 file_id → 文件条目；最新 50 条里找不到就查 cfwidget 全量列表
     async fn resolve_project_files(
         &self,
         project_id: u64,
         file_ids: &[u64],
-    ) -> Result<(Vec<CfResolvedFile>, Vec<CfManualFile>), LauncherError> {
-        let recent = self
-            .get_files(CfResource::Mods, &project_id.to_string(), None)
-            .await?;
-        let mut found: Vec<CfResolvedFile> = Vec::new();
-        let mut stale: Vec<u64> = Vec::new();
-        let mut manual: Vec<CfManualFile> = Vec::new();
-
-        for file_id in file_ids {
-            match recent.iter().find(|file| file.id == *file_id) {
-                Some(file) if !file.download_url.trim().is_empty() => {
-                    found.push(CfResolvedFile { file: file.clone() });
-                }
-                Some(file) => stale.push(file.id),
-                None => stale.push(*file_id),
+        game_version: &str,
+    ) -> Vec<CfFile> {
+        let id = project_id.to_string();
+        let mut files = match self
+            .get_files(CfResource::Mods, &id, Some(game_version))
+            .await
+        {
+            Ok(files) => files,
+            Err(err) => {
+                warn!(
+                    "麦块项目 {} 按游戏版本查询失败，重试未筛选列表: {}",
+                    id, err
+                );
+                Vec::new()
+            }
+        };
+        if file_ids
+            .iter()
+            .any(|&file_id| !files.iter().any(|f| f.id == file_id))
+        {
+            match self.get_files(CfResource::Mods, &id, None).await {
+                Ok(unfiltered) => files.extend(unfiltered),
+                Err(err) => warn!(
+                    "麦块项目 {} 未筛选列表查询失败，缺失文件交给 CFWidget: {}",
+                    id, err
+                ),
             }
         }
-
-        if stale.is_empty() {
-            return Ok((found, manual));
-        }
-
-        info!(
-            "项目 {} 有 {} 个文件不在最新列表或受限，回落 cfwidget 查询",
-            project_id,
-            stale.len()
-        );
-        let (full_files, project_page) = fetch_cfwidget_files(project_id).await?;
-        for file_id in stale {
-            // 老文件大多只是掉出了最新 50 的窗口：拼 CDN 直链继续自动下载。
-            // 受限项目 cfwidget 也查不到对应直链产物，只能引导用户去文件页手动下载
-            if let Some((file_name, file_size)) = full_files.get(&file_id)
-                && !is_restricted(&recent, file_id)
-            {
-                let cdn = cdn_file_url(file_id, file_name);
-                found.push(CfResolvedFile {
-                    file: CfFile {
-                        id: file_id,
-                        project_id,
-                        display_name: file_name.clone(),
-                        file_name: file_name.clone(),
-                        download_url: cdn,
-                        // size 为 0 会让批量下载的总量统计偏小（实际字节照常计入），
-                        // cfwidget 的 filesize 正好补上
-                        file_length: *file_size,
-                        ..CfFile::default()
-                    },
-                });
-            } else {
-                let name = full_files
-                    .get(&file_id)
-                    .map(|(name, _)| name.clone())
-                    .unwrap_or_else(|| format!("fileID {}", file_id));
-                manual.push(CfManualFile {
-                    name,
-                    url: format!("{}/files/{}", project_page, file_id),
-                });
-            }
-        }
-
-        Ok((found, manual))
+        file_ids
+            .iter()
+            .map(|&file_id| {
+                // 缺失条目保留 ID，稍后由 CFWidget 补文件名与手动下载页。
+                let mut file = files
+                    .iter()
+                    .find(|f| f.id == file_id && (f.project_id == 0 || f.project_id == project_id))
+                    .cloned()
+                    .unwrap_or_default();
+                file.id = file_id;
+                file.project_id = project_id;
+                file
+            })
+            .collect()
     }
 
-    /// 把 CfFile 转成 Modrinth 同构版本模型，前端版本列表与单模组安装直接复用
+    /// 把 CfFile 转成前端版本列表使用的 Modrinth 同构模型。
     pub fn file_to_modrinth_version(file: &CfFile) -> ModrinthModpackVersion {
         let (loaders, game_versions) = split_game_versions(&file.game_versions);
         ModrinthModpackVersion {
@@ -661,34 +632,76 @@ impl CurseForgeService {
     }
 }
 
-/// cfwidget 返回项目的全量文件表（文件名 + 字节数）与文件页前缀；
-/// 未缓存项目可能 202，等几秒重试一次
-async fn fetch_cfwidget_files(
-    project_id: u64,
-) -> Result<(HashMap<u64, (String, u64)>, String), LauncherError> {
-    let body = cfwidget_get_json(&project_id.to_string()).await?;
-    let mut files = HashMap::new();
-    if let Some(entries) = body["files"].as_array() {
-        for entry in entries {
-            let Some(id) = entry["id"].as_u64() else {
-                continue;
-            };
-            let Some(name) = entry["name"].as_str() else {
-                continue;
-            };
-            let size = entry["filesize"].as_u64().unwrap_or(0);
-            files.insert(id, (name.to_string(), size));
-        }
+/// 无可用下载源时才查 CFWidget。只用它补充文件信息，不根据文件名猜测 CDN 地址。
+pub async fn manual_files(files: Vec<CfFile>) -> Result<Vec<CfManualFile>, LauncherError> {
+    let mut projects = HashMap::<u64, Vec<CfFile>>::new();
+    for file in files {
+        projects.entry(file.project_id).or_default().push(file);
     }
-    let project_page = body["urls"]["project"]
+    let mut tasks = tokio::task::JoinSet::new();
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
+    for (project_id, files) in projects {
+        let semaphore = semaphore.clone();
+        tasks.spawn(async move {
+            let _permit = semaphore
+                .acquire_owned()
+                .await
+                .map_err(|_| LauncherError::Custom("查询文件页任务被中止".to_string()))?;
+            let body = match cfwidget_get_json(&project_id.to_string()).await {
+                Ok(body) => body,
+                // 两个来源都没有提供文件信息时，避免把网络故障当成安装成功。
+                Err(err) if files.iter().any(|file| file.file_name.is_empty()) => {
+                    return Err(LauncherError::Custom(format!(
+                        "无法解析 CurseForge 项目 {} 的文件: {}",
+                        project_id, err
+                    )));
+                }
+                Err(err) => {
+                    warn!("CFWidget 项目 {} 查询失败: {}", project_id, err);
+                    Value::Null
+                }
+            };
+            Ok(files
+                .into_iter()
+                .map(|file| manual_file(&file, &body))
+                .collect::<Vec<_>>())
+        });
+    }
+    let mut manual = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        manual.extend(
+            result.map_err(|err| LauncherError::Custom(format!("查询文件页失败: {}", err)))??,
+        );
+    }
+    manual.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(manual)
+}
+
+fn manual_file(file: &CfFile, body: &Value) -> CfManualFile {
+    let entry = body["files"].as_array().and_then(|entries| {
+        entries
+            .iter()
+            .find(|entry| entry["id"].as_u64() == Some(file.id))
+    });
+    let name = if file.file_name.is_empty() {
+        entry
+            .and_then(|item| item["name"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("projectID {} / fileID {}", file.project_id, file.id))
+    } else {
+        file.file_name.clone()
+    };
+    let url = body["urls"]["project"]
         .as_str()
-        .unwrap_or(&format!(
-            "https://www.curseforge.com/projects/{}",
-            project_id
-        ))
-        .trim_end_matches('/')
-        .to_string();
-    Ok((files, project_page))
+        .filter(|url| url.starts_with("https://www.curseforge.com/minecraft/"))
+        .map(|url| format!("{}/files/{}", url.trim_end_matches('/'), file.id))
+        .unwrap_or_else(|| {
+            format!(
+                "https://www.curseforge.com/projects/{}/files/{}",
+                file.project_id, file.id
+            )
+        });
+    CfManualFile { name, url }
 }
 
 /// cfwidget GET；path 是数字 ID 或 `minecraft/{modpacks|mc-mods}/{slug}` 形式。
@@ -699,6 +712,7 @@ async fn cfwidget_get_json(path: &str) -> Result<Value, LauncherError> {
     let client = http_client::get_client();
 
     for attempt in 0..=1u32 {
+        CFWIDGET_LIMITER.acquire().await;
         let resp = client
             .get(&url)
             .timeout(Duration::from_secs(20))
@@ -795,37 +809,6 @@ fn parse_bare_slug(input: &str) -> ProjectInput {
     }
 }
 
-/// 最新列表里直链为空 = 作者禁止第三方分发，这类文件走手动下载
-fn is_restricted(recent: &[CfFile], file_id: u64) -> bool {
-    recent
-        .iter()
-        .any(|file| file.id == file_id && file.download_url.trim().is_empty())
-}
-
-/// forgecdn 直链规律：`/files/{id÷1000}/{id%1000}/{文件名}`，文件名按路径段转义
-fn cdn_file_url(file_id: u64, file_name: &str) -> String {
-    format!(
-        "https://mediafilez.forgecdn.net/files/{}/{}/{}",
-        file_id / 1000,
-        file_id % 1000,
-        percent_encode_path_segment(file_name)
-    )
-}
-
-/// RFC 3986 unreserved 之外的字符全部转义；文件名里常见空格、括号、加号
-fn percent_encode_path_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.as_bytes() {
-        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
-        if keep {
-            out.push(*byte as char);
-        } else {
-            out.push_str(&format!("%{:02X}", byte));
-        }
-    }
-    out
-}
-
 /// CF 的 game_versions 标签里混着加载器名与 Client/Server，拆成两个维度
 fn split_game_versions(tags: &[String]) -> (Vec<String>, Vec<String>) {
     let mut loaders = Vec::new();
@@ -892,8 +875,9 @@ fn parse_project_hit(hit: &Value) -> Option<ModrinthModpack> {
 /// 文件条目解析：缺 id 或文件名的条目直接丢弃（parse_version 的 filter_map 风格）
 fn parse_file_entry(entry: &Value) -> Option<CfFile> {
     let sha1 = entry["hashes"]
-        .as_array()?
-        .iter()
+        .as_array()
+        .into_iter()
+        .flatten()
         .find(|hash| hash["algo"].as_i64() == Some(1))
         .and_then(|hash| hash["value"].as_str())
         .unwrap_or("")
@@ -941,8 +925,8 @@ fn parse_category_entry(entry: &Value) -> Option<CfCategory> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CfFile, CfResource, CurseForgeService, TokenBucket, cdn_file_url, parse_file_entry,
-        parse_project_hit, percent_encode_path_segment, split_game_versions,
+        CfFile, CfResource, CurseForgeService, TokenBucket, parse_file_entry, parse_project_hit,
+        split_game_versions,
     };
     use serde_json::json;
     use std::time::{Duration, Instant};
@@ -988,18 +972,25 @@ mod tests {
     }
 
     #[test]
-    fn test_cdn_url_encodes_path_segments() {
-        assert_eq!(
-            cdn_file_url(4612979, "RLCraft 1.12.2 - Release v2.9.3.zip"),
-            "https://mediafilez.forgecdn.net/files/4612/979/RLCraft%201.12.2%20-%20Release%20v2.9.3.zip"
+    fn missing_hashes_keep_metadata_and_manual_page_uses_exact_id() {
+        let file =
+            parse_file_entry(&json!({"id": 42, "mod_id": 7, "file_name": "test.jar"})).unwrap();
+        assert!(file.sha1.is_empty());
+        let body = json!({
+            "urls": {"project": "https://www.curseforge.com/minecraft/mc-mods/example/"},
+            "files": [{"id": 43, "name": "new.jar"}, {"id": 42, "name": "old.jar"}]
+        });
+        let manual = super::manual_file(
+            &CfFile {
+                file_name: String::new(),
+                ..file
+            },
+            &body,
         );
+        assert_eq!(manual.name, "old.jar");
         assert_eq!(
-            percent_encode_path_segment("a+b(c).jar"),
-            "a%2Bb%28c%29.jar"
-        );
-        assert_eq!(
-            percent_encode_path_segment("jei-1.20.1.jar"),
-            "jei-1.20.1.jar"
+            manual.url,
+            "https://www.curseforge.com/minecraft/mc-mods/example/files/42"
         );
     }
 

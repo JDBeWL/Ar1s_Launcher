@@ -115,6 +115,13 @@ impl ModpackInstaller {
         core_result?;
         mods_result?;
 
+        if plan.source == "curseforge" {
+            let root = targets.content_root.clone();
+            tokio::task::spawn_blocking(move || place_cf_resource_packs(&root, &client_files))
+                .await
+                .map_err(|e| LauncherError::Custom(format!("识别整合包资源文件失败: {}", e)))??;
+        }
+
         send_progress(90, "创建实例配置...", false);
         check_cancelled()?;
 
@@ -312,6 +319,51 @@ pub(super) async fn finalize_install<T>(
     }
 
     result
+}
+
+/// CF 清单没有目标路径。只检查本次下载的 ZIP，避免改动 overrides 里的文件。
+pub(super) fn place_cf_resource_packs(
+    root: &Path,
+    files: &[ModrinthIndexFile],
+) -> Result<(), LauncherError> {
+    let packs = root.join("resourcepacks");
+    for file in files {
+        let Some(name) = file.path.strip_prefix("mods/") else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".zip") {
+            continue;
+        }
+        file_utils::validate_file_name_or_error(name)?;
+        let source = root.join(&file.path);
+        let Ok(archive) = zip::ZipArchive::new(fs::File::open(&source)?) else {
+            continue;
+        };
+        if archive.index_for_name("pack.mcmeta").is_none()
+            || !archive
+                .file_names()
+                .flatten()
+                .any(|path| path.starts_with("assets/"))
+            || [
+                "fabric.mod.json",
+                "quilt.mod.json",
+                "META-INF/mods.toml",
+                "META-INF/neoforge.mods.toml",
+                "mcmod.info",
+            ]
+            .iter()
+            .any(|marker| archive.index_for_name(marker).is_some())
+        {
+            continue;
+        }
+        drop(archive);
+        let target = packs.join(name);
+        if !target.try_exists()? {
+            fs::create_dir_all(&packs)?;
+            fs::rename(source, target)?;
+        }
+    }
+    Ok(())
 }
 
 /// overrides 与 client-overrides 都是要原样铺到实例内容目录的

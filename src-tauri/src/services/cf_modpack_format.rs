@@ -115,6 +115,15 @@ pub fn validate_manifest(manifest: &CfManifest) -> Result<(), LauncherError> {
             "整合包没有声明 Minecraft 版本".to_string(),
         ));
     }
+    // 未识别的加载器不能静默变成原版实例，否则游戏能开却不会加载任何模组。
+    if let Some(id) = manifest.primary_loader_id()
+        && split_loader_id(id).is_none()
+    {
+        return Err(LauncherError::Custom(format!(
+            "无法识别 CurseForge 整合包的加载器: {}",
+            id
+        )));
+    }
     if let Some(bad) = manifest
         .files
         .iter()
@@ -128,31 +137,29 @@ pub fn validate_manifest(manifest: &CfManifest) -> Result<(), LauncherError> {
     Ok(())
 }
 
-/// 加载器标识 → (前缀, 剩余版本号)；`forge-47.2.0` → ("forge", "47.2.0")
-///
-/// `fabric-loader-0.15.0` 的前缀本身带连字符，所以按已知前缀最长优先匹配，
-/// 而不是简单地在第一个 `-` 处切分
-fn split_loader_id(loader_id: &str) -> Option<(&'static str, &str)> {
-    const PREFIXES: [&str; 5] = [
-        "fabric-loader",
-        "quilt-loader",
-        "neoforge",
-        "quilt",
-        "forge",
-    ];
-    let loader_id = loader_id.trim();
-    for prefix in PREFIXES {
-        if let Some(rest) = loader_id.strip_prefix(prefix)
-            && let Some(version) = rest.strip_prefix('-')
-            && !version.trim().is_empty()
-        {
-            return Some((prefix, version));
-        }
+/// CurseForge 常用 fabric-0.20.1，部分清单使用 fabric-loader-0.20.1。
+/// 只去掉已知前缀，保留版本号中的连字符。
+fn split_loader_id(loader_id: &str) -> Option<(&str, &str)> {
+    let (name, version) = loader_id.trim().split_once('-')?;
+    let version = match name {
+        "fabric" | "quilt" => version.strip_prefix("loader-").unwrap_or(version),
+        "forge" | "neoforge" => version,
+        _ => return None,
     }
-    None
+    .trim();
+    (!version.is_empty() && version != "loader").then_some((name, version))
 }
 
 impl CfManifest {
+    fn primary_loader_id(&self) -> Option<&str> {
+        let loaders = &self.minecraft.mod_loaders;
+        loaders
+            .iter()
+            .find(|loader| loader.primary)
+            .or_else(|| loaders.first())
+            .map(|loader| loader.id.trim())
+    }
+
     /// CF 的 modLoaders[primary] → Modrinth dependencies，安装流水线只认后者
     pub fn to_dependencies(&self) -> ModrinthDependencies {
         let mut deps = ModrinthDependencies {
@@ -160,25 +167,13 @@ impl CfManifest {
             ..Default::default()
         };
 
-        let loader_id = self
-            .minecraft
-            .mod_loaders
-            .iter()
-            .find(|loader| loader.primary)
-            .or_else(|| self.minecraft.mod_loaders.first())
-            .map(|loader| loader.id.trim())
-            .filter(|id| !id.is_empty());
-
-        if let Some(loader_id) = loader_id
-            && let Some((prefix, version)) = split_loader_id(loader_id)
-        {
-            match prefix {
+        if let Some((name, version)) = self.primary_loader_id().and_then(split_loader_id) {
+            match name {
                 "forge" => deps.forge = Some(version.to_string()),
-                "fabric-loader" => deps.fabric_loader = Some(version.to_string()),
-                "quilt-loader" => deps.quilt_loader = Some(version.to_string()),
+                "fabric" => deps.fabric_loader = Some(version.to_string()),
+                "quilt" => deps.quilt_loader = Some(version.to_string()),
                 "neoforge" => deps.neoforge = Some(version.to_string()),
-                // PREFIXES 里没有单独的 fabric，保守起见归到 fabric
-                _ => deps.fabric_loader = Some(version.to_string()),
+                _ => unreachable!("split_loader_id only returns supported loaders"),
             }
         }
 
@@ -228,10 +223,10 @@ mod tests {
     }
 
     #[test]
-    fn test_split_loader_id_matches_longest_prefix_first() {
+    fn test_split_loader_id_normalizes_aliases() {
         assert_eq!(
             split_loader_id("fabric-loader-0.15.0"),
-            Some(("fabric-loader", "0.15.0"))
+            Some(("fabric", "0.15.0"))
         );
         assert_eq!(split_loader_id("forge-47.2.0"), Some(("forge", "47.2.0")));
         assert_eq!(
@@ -240,12 +235,48 @@ mod tests {
         );
         assert_eq!(
             split_loader_id("quilt-loader-0.21.0"),
-            Some(("quilt-loader", "0.21.0"))
+            Some(("quilt", "0.21.0"))
         );
         // 不认识的或没带版本号的都不算
         assert_eq!(split_loader_id("rift-1.0"), None);
+        assert_eq!(split_loader_id("fabric-loader-"), None);
+        assert_eq!(split_loader_id("fabric-loader"), None);
+        assert_eq!(
+            split_loader_id("fabric-0.20.1-beta.1"),
+            Some(("fabric", "0.20.1-beta.1"))
+        );
         assert_eq!(split_loader_id("forge-"), None);
         assert_eq!(split_loader_id("forge"), None);
+    }
+
+    #[test]
+    fn curseforge_fabric_short_id_installs_the_declared_loader() {
+        let mut pack = sample_manifest();
+        pack.minecraft.version = "26.4".into();
+        pack.minecraft.mod_loaders[0].id = "fabric-0.20.1".into();
+        validate_manifest(&pack).unwrap();
+        assert!(matches!(
+            pack.to_dependencies().loader(),
+            Some(LoaderType::Fabric { mc_version, loader_version })
+                if mc_version == "26.4" && loader_version == "0.20.1"
+        ));
+    }
+
+    #[test]
+    fn short_quilt_id_is_not_fabric_and_unknown_loaders_are_not_vanilla() {
+        let mut pack = sample_manifest();
+        pack.minecraft.mod_loaders[0].id = "quilt-0.21.0".into();
+        assert_eq!(pack.to_dependencies().loader_slug(), Some("quilt"));
+        pack.minecraft.mod_loaders[0].id = "unknown-1.0".into();
+        assert!(
+            validate_manifest(&pack)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown-1.0")
+        );
+        pack.minecraft.mod_loaders.clear();
+        validate_manifest(&pack).unwrap();
+        assert!(pack.to_dependencies().loader().is_none());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 /**
  * 主题色选择器
  *
- * 预设渲染成各自的主色圆点；色块固定取浅色 tone 40，
+ * 预设展示主色、次色容器和第三色容器；色块固定取浅色 tone 40，
  * 深色模式的浅色调主色偏粉白，十颗摆一起分不出色相。
  */
 import { computed, useId } from 'vue';
@@ -23,7 +23,8 @@ const swatches = computed(() =>
       id: preset.id,
       label: t(`theme.presets.${preset.id}`),
       primary: colors.primary,
-      onPrimary: colors['on-primary'],
+      secondary: colors['secondary-container'],
+      tertiary: colors['tertiary-container'],
     };
   }),
 );
@@ -36,7 +37,7 @@ const swatches = computed(() =>
       :key="swatch.id"
       class="palette-item"
       :class="{ active: swatch.id === props.modelValue }"
-      :style="{ '--swatch': swatch.primary }"
+      :style="{ '--swatch': swatch.primary, '--secondary': swatch.secondary, '--tertiary': swatch.tertiary }"
     >
       <input
         type="radio"
@@ -45,7 +46,7 @@ const swatches = computed(() =>
         :checked="swatch.id === props.modelValue"
         @change="emit('update:modelValue', swatch.id)"
       />
-      <span class="swatch" :style="{ background: swatch.primary, color: swatch.onPrimary }">
+      <span class="swatch">
         <v-icon v-if="swatch.id === props.modelValue" size="18">mdi-check</v-icon>
       </span>
       <span class="label">{{ swatch.label }}</span>
@@ -56,8 +57,14 @@ const swatches = computed(() =>
 <style scoped>
 .palette-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(62px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(max(62px, 18%), 1fr));
   gap: 14px 6px;
+}
+
+@container workspace (width >= 1000px) {
+  .palette-grid {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
 }
 
 .palette-item input {
@@ -85,8 +92,9 @@ const swatches = computed(() =>
 .swatch {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 48px;
+  height: 48px;
+  background: conic-gradient(var(--swatch) 25%, var(--secondary) 25% 50%, var(--tertiary) 50% 75%, var(--swatch) 75%);
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-surface), 0.14);
   transition:
@@ -100,11 +108,17 @@ const swatches = computed(() =>
   }
 }
 
-/* 选中环用该配色自己的主色，预览的就是即将生效的颜色 */
+.swatch .v-icon {
+  background: rgb(var(--v-theme-surface));
+  color: rgb(var(--v-theme-on-surface));
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
 .palette-item.active .swatch {
   box-shadow:
     0 0 0 2px rgb(var(--v-theme-surface-container)),
-    0 0 0 4px var(--swatch);
+    0 0 0 4px rgb(var(--v-theme-primary));
 }
 
 .palette-item input:focus-visible + .swatch {
