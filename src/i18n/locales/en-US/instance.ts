@@ -33,6 +33,10 @@ export default {
     deleteTitle: 'Delete instance',
     deleteConfirmPrefix: 'Delete',
     deleteConfirmSuffix: '? This cannot be undone.',
+    deleteWarning:
+      'All worlds and backups in this instance folder will be permanently deleted. To keep them, cancel and copy the files elsewhere first.',
+    deleteSummary: 'Worlds {worlds} · Backups {backups} · About {size} of instance files',
+    deleteSummaryFailed: 'Could not count files. Check the instance folder for anything you want to keep.',
     deleteNameLabel: 'Instance name',
     deleteNamePlaceholder: 'Type the instance name to confirm',
     deleteSuccess: 'Instance deleted',

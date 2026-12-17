@@ -5,16 +5,27 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-pub(crate) fn snapshot_version_dirs(versions_dir: &Path) -> HashSet<String> {
-    fs::read_dir(versions_dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| e.path().is_dir())
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn snapshot_version_dirs(versions_dir: &Path) -> std::io::Result<HashSet<String>> {
+    fs::read_dir(versions_dir)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// 官方安装器可能使用与标准名称不同的版本目录，写入前也要检查实际的 profile id。
+pub(crate) fn installer_profile_id(installer: &Path) -> Option<String> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(installer).ok()?).ok()?;
+    for name in ["version.json", "install_profile.json"] {
+        if let Ok(entry) = archive.by_name(name)
+            && let Ok(json) = serde_json::from_reader::<_, Value>(entry)
+            && let Some(id) = json["id"]
+                .as_str()
+                .or_else(|| json["versionInfo"]["id"].as_str())
+                .or_else(|| json["version"].as_str())
+        {
+            return Some(id.to_owned());
+        }
+    }
+    None
 }
 
 /// 先认预期 id，再认“安装后新出现的、以本版本为父的 Forge 目录”
@@ -27,7 +38,7 @@ pub(crate) fn find_installed_loader_dir(
     let expected_json = versions_dir
         .join(expected_id)
         .join(format!("{}.json", expected_id));
-    if expected_json.exists() {
+    if !before.contains(expected_id) && expected_json.is_file() {
         return Some(expected_id.to_string());
     }
 

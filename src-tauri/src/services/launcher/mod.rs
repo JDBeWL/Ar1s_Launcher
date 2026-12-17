@@ -159,19 +159,23 @@ pub async fn launch_minecraft(
     let version_dir = file_utils::version_dir(&game_dir.join("versions"), &options.version)?;
 
     // 共享运行锁贯穿启动准备和游戏进程：同一实例可多开，但删除/重命名必须等全部退出
-    let run_lock = crate::services::instance::acquire_run_shared_lock(&game_dir, &options.version)
-        .await
-        .map_err(|e| match e {
-            LauncherError::Busy(_) => LauncherError::localized(
-                "instance_locked",
-                format!(
-                    "实例 '{}' 正在被删除或重命名，请稍后再启动",
-                    options.version
-                ),
-                vec![options.version.clone()],
+    let run_lock = crate::services::instance::acquire_run_shared_lock(
+        &game_dir,
+        &options.version,
+        config.version_isolation,
+    )
+    .await
+    .map_err(|e| match e {
+        LauncherError::Busy(_) => LauncherError::localized(
+            "instance_locked",
+            format!(
+                "实例 '{}' 正在被删除或重命名，请稍后再启动",
+                options.version
             ),
-            other => other,
-        })?;
+            vec![options.version.clone()],
+        ),
+        other => other,
+    })?;
 
     // Quilt 老版本自带的 ASM 读不了新游戏的类，这种实例放它启动只会秒崩；
     // 能就地升级就升级，升级失败也不拦启动，交给崩溃诊断去解释

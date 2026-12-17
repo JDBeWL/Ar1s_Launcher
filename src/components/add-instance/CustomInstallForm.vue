@@ -72,9 +72,8 @@ function getLoaderVersionText(item: ForgeVersion | LoaderVersionInfo | null | un
 }
 
 async function handleCreate() {
-  await createInstance();
-  if (!installing.value && !showProgress.value) {
-    router.push('/instance-manager');
+  if (await createInstance()) {
+    await router.push('/instance-manager');
   }
 }
 

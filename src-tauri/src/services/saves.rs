@@ -27,6 +27,7 @@ pub(crate) const MAX_EXTRACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub(crate) const AUTO_BACKUP_COOLDOWN_MS: i64 = 10 * 60 * 1000;
 
 struct SaveContext {
+    isolated: bool,
     game_dir: PathBuf,
     saves_dir: PathBuf,
     backups_dir: PathBuf,
@@ -39,6 +40,7 @@ fn save_context(instance_name: &str) -> Result<SaveContext, LauncherError> {
     let saves_dir = isolation::content_root(&config, &game_dir, instance_name).join("saves");
     let backups_dir = instance_dir.join(".ar1s").join("save-backups");
     Ok(SaveContext {
+        isolated: config.version_isolation,
         game_dir,
         saves_dir,
         backups_dir,
@@ -289,7 +291,7 @@ pub async fn backup_save(
     let context = save_context(instance_name)?;
     let retention = clamp_retention(config::load_config()?.save_backup_retention);
 
-    let _run_lock = instance::acquire_run_lock(&context.game_dir, instance_name)
+    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
         .await
         .map_err(|error| match error {
             LauncherError::Busy(_) => {
@@ -320,6 +322,18 @@ pub(crate) fn create_backup_at(
     kind: SaveBackupKind,
     now_ms: i64,
     retention: u32,
+) -> Result<SaveBackupInfo, LauncherError> {
+    let backup = write_backup_at(saves_dir, backups_dir, world, kind, now_ms)?;
+    prune_auto_backups(&backups_dir.join(world), retention, &backup.file_name)?;
+    Ok(backup)
+}
+
+fn write_backup_at(
+    saves_dir: &Path,
+    backups_dir: &Path,
+    world: &str,
+    kind: SaveBackupKind,
+    now_ms: i64,
 ) -> Result<SaveBackupInfo, LauncherError> {
     if !is_safe_world_name(world) {
         return Err(LauncherError::Custom("存档文件夹名无效".to_string()));
@@ -372,8 +386,6 @@ pub(crate) fn create_backup_at(
         let _ = fs::remove_file(&temp_path);
         return Err(error);
     }
-
-    prune_auto_backups(&world_backups, retention)?;
 
     let size = fs::metadata(&final_path)
         .map(|meta| meta.len())
@@ -446,7 +458,11 @@ fn read_backup_manifest(path: &Path) -> Option<BackupManifest> {
     serde_json::from_str(&text).ok()
 }
 
-fn prune_auto_backups(world_backups: &Path, retention: u32) -> Result<(), LauncherError> {
+fn prune_auto_backups(
+    world_backups: &Path,
+    retention: u32,
+    protected: &str,
+) -> Result<(), LauncherError> {
     let retention = clamp_retention(retention) as usize;
     let mut automatic = Vec::new();
 
@@ -463,12 +479,12 @@ fn prune_auto_backups(world_backups: &Path, retention: u32) -> Result<(), Launch
             continue;
         };
         if manifest.kind != SaveBackupKind::Manual {
-            automatic.push((manifest.created_at, entry.path()));
+            automatic.push((file_name == protected, manifest.created_at, entry.path()));
         }
     }
 
-    automatic.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    for (_, path) in automatic.into_iter().skip(retention) {
+    automatic.sort_by_key(|entry| std::cmp::Reverse((entry.0, entry.1)));
+    for (_, _, path) in automatic.into_iter().skip(retention) {
         let _ = fs::remove_file(path);
     }
     Ok(())
@@ -520,7 +536,7 @@ pub async fn restore_backup(
     }
 
     let retention = clamp_retention(config::load_config()?.save_backup_retention);
-    let _run_lock = instance::acquire_run_lock(&context.game_dir, instance_name)
+    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
         .await
         .map_err(|error| match error {
             LauncherError::Busy(_) => {
@@ -530,51 +546,73 @@ pub async fn restore_backup(
         })?;
 
     tokio::task::spawn_blocking(move || {
-        let target = context.saves_dir.join(&manifest.folder);
-        if target.exists() {
-            create_backup_at(
-                &context.saves_dir,
-                &context.backups_dir,
-                &manifest.folder,
-                SaveBackupKind::PreRestore,
-                now_ms(),
-                retention,
-            )?;
-        }
-
-        let temp = context
-            .saves_dir
-            .join(format!(".restore-{}", file_utils::unique_suffix()));
-        fs::create_dir_all(&context.saves_dir)?;
-        extract_world_zip(&backup_path, &temp)?;
-        if !temp.join("level.dat").is_file() {
-            let _ = fs::remove_dir_all(&temp);
-            return Err(LauncherError::Custom(
-                "备份内容缺少 level.dat，已中止恢复".to_string(),
-            ));
-        }
-
-        let old = context
-            .saves_dir
-            .join(format!(".old-{}", file_utils::unique_suffix()));
-        let had_old = target.exists();
-        if had_old {
-            fs::rename(&target, &old)?;
-        }
-        if let Err(error) = fs::rename(&temp, &target) {
-            if had_old {
-                let _ = fs::rename(&old, &target);
-            }
-            let _ = fs::remove_dir_all(&temp);
-            return Err(LauncherError::Io(error));
-        }
-        if had_old {
-            let _ = fs::remove_dir_all(&old);
-        }
-        Ok(())
+        restore_world(
+            &context.saves_dir,
+            &context.backups_dir,
+            &manifest.folder,
+            &backup_path,
+            retention,
+        )
     })
     .await
     .map_err(|error| LauncherError::Custom(format!("恢复任务异常终止: {}", error)))?
+}
+
+fn restore_world(
+    saves_dir: &Path,
+    backups_dir: &Path,
+    world: &str,
+    backup_path: &Path,
+    retention: u32,
+) -> Result<(), LauncherError> {
+    // 先完整解压。恢复前的快照也计入保留份数，提前清理可能删掉用户刚选的源文件。
+    fs::create_dir_all(saves_dir)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".restore-")
+        .tempdir_in(saves_dir)?;
+    extract_world_zip(backup_path, temp.path())?;
+    if !temp.path().join("level.dat").is_file() {
+        return Err(LauncherError::Custom(
+            "备份内容缺少 level.dat，已中止恢复".into(),
+        ));
+    }
+
+    let target = saves_dir.join(world);
+    let old = saves_dir.join(format!(".old-{}", file_utils::unique_suffix()));
+    let had_old = target.try_exists()?;
+    let snapshot = if had_old {
+        let snapshot = write_backup_at(
+            saves_dir,
+            backups_dir,
+            world,
+            SaveBackupKind::PreRestore,
+            now_ms(),
+        )?;
+        fs::rename(&target, &old)?;
+        Some(snapshot)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(temp.path(), &target) {
+        if had_old {
+            fs::rename(&old, &target).map_err(|rollback| {
+                LauncherError::Custom(format!(
+                    "恢复失败: {error}，原存档保留在 {}，回滚失败: {rollback}",
+                    old.display()
+                ))
+            })?;
+        }
+        return Err(error.into());
+    }
+    if let Some(snapshot) = snapshot {
+        let _ = fs::remove_dir_all(&old);
+        if let Err(error) =
+            prune_auto_backups(&backups_dir.join(world), retention, &snapshot.file_name)
+        {
+            log::warn!("恢复完成，清理旧备份失败: {error}");
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn extract_world_zip(zip_path: &Path, target_dir: &Path) -> Result<(), LauncherError> {
@@ -644,7 +682,7 @@ pub async fn import_saves(
     source_paths: &[String],
 ) -> Result<SaveImportSummary, LauncherError> {
     let context = save_context(instance_name)?;
-    let _run_lock = instance::acquire_run_lock(&context.game_dir, instance_name)
+    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
         .await
         .map_err(|error| match error {
             LauncherError::Busy(_) => {
@@ -888,7 +926,7 @@ pub async fn auto_backup_before_update(instance_name: &str) -> Result<(), Launch
     let retention = clamp_retention(config.save_backup_retention);
     let context = save_context(instance_name)?;
 
-    let _run_lock = instance::acquire_run_lock(&context.game_dir, instance_name)
+    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
         .await
         .map_err(|error| match error {
             LauncherError::Busy(_) => LauncherError::Custom(
@@ -908,7 +946,11 @@ pub async fn auto_backup_before_update(instance_name: &str) -> Result<(), Launch
         for world in worlds {
             let latest_auto = backups
                 .iter()
-                .filter(|backup| backup.world == world && backup.kind == SaveBackupKind::Auto)
+                .filter(|backup| {
+                    backup.world == world
+                        && backup.kind == SaveBackupKind::Auto
+                        && backup.created_at <= now
+                })
                 .map(|backup| backup.created_at)
                 .max();
             if should_skip_auto_backup(latest_auto, now) {
@@ -948,7 +990,9 @@ fn list_world_folders(saves_dir: &Path) -> Result<Vec<String>, LauncherError> {
 }
 
 fn should_skip_auto_backup(latest_auto_at: Option<i64>, now_ms: i64) -> bool {
-    latest_auto_at.is_some_and(|created| now_ms.saturating_sub(created) < AUTO_BACKUP_COOLDOWN_MS)
+    latest_auto_at.is_some_and(|created| {
+        (0..AUTO_BACKUP_COOLDOWN_MS).contains(&now_ms.saturating_sub(created))
+    })
 }
 
 #[cfg(test)]
@@ -1115,6 +1159,88 @@ mod tests {
     }
 
     #[test]
+    fn retention_protects_snapshot_even_with_equal_or_future_timestamps() {
+        let temp = tempfile::tempdir().unwrap();
+        let saves = temp.path().join("saves");
+        let backups = temp.path().join("backups");
+        make_world(&saves, "world", "Current", 100, false);
+        for stamp in [200, 100] {
+            write_backup_at(&saves, &backups, "world", SaveBackupKind::Auto, stamp).unwrap();
+        }
+        let snapshot = create_backup_at(
+            &saves,
+            &backups,
+            "world",
+            SaveBackupKind::PreRestore,
+            100,
+            1,
+        )
+        .unwrap();
+        let remaining = list_backups_in(&backups).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].file_name, snapshot.file_name);
+    }
+
+    #[test]
+    fn restore_oldest_auto_backup_at_retention_one_preserves_current_world() {
+        assert_restore_protects_snapshot(100);
+    }
+
+    #[test]
+    fn restore_future_auto_backup_at_retention_one_preserves_current_world() {
+        assert_restore_protects_snapshot(now_ms() + 86_400_000);
+    }
+
+    fn assert_restore_protects_snapshot(created_at: i64) {
+        let temp = tempfile::tempdir().unwrap();
+        let saves = temp.path().join("saves");
+        let backups = temp.path().join("backups");
+        make_world(&saves, "world", "Before", 100, false);
+        let chosen = create_backup_at(
+            &saves,
+            &backups,
+            "world",
+            SaveBackupKind::Auto,
+            created_at,
+            1,
+        )
+        .unwrap();
+        let source = backups.join("world").join(chosen.file_name);
+        let level = saves.join("world/level.dat");
+        write_level_dat(&level, "Current", 200);
+        restore_world(&saves, &backups, "world", &source, 1).unwrap();
+        assert_eq!(read_level_meta(&level).name.as_deref(), Some("Before"));
+        let remaining = list_backups_in(&backups).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].kind, SaveBackupKind::PreRestore);
+        assert_eq!(remaining[0].display_name, "Current");
+    }
+
+    #[test]
+    fn invalid_restore_does_not_rotate_backups_or_leave_a_partial_world() {
+        let temp = tempfile::tempdir().unwrap();
+        let saves = temp.path().join("saves");
+        let backups = temp.path().join("backups");
+        make_world(&saves, "world", "Current", 100, false);
+        let chosen =
+            create_backup_at(&saves, &backups, "world", SaveBackupKind::Auto, 100, 1).unwrap();
+        let source = backups.join("world").join(chosen.file_name);
+        ZipWriter::new(File::create(&source).unwrap())
+            .finish()
+            .unwrap();
+        assert!(restore_world(&saves, &backups, "world", &source, 1).is_err());
+        assert!(source.exists());
+        assert_eq!(fs::read_dir(backups.join("world")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&saves).unwrap().count(), 1);
+        assert_eq!(
+            read_level_meta(&saves.join("world/level.dat"))
+                .name
+                .as_deref(),
+            Some("Current")
+        );
+    }
+
+    #[test]
     fn extract_round_trip_restores_files() {
         let dir = tempfile::TempDir::new().unwrap();
         let saves_dir = dir.path().join("saves");
@@ -1183,6 +1309,7 @@ mod tests {
         assert_eq!(imported_again, "incoming-1");
         assert!(saves_dir.join("incoming").join("level.dat").is_file());
         assert!(saves_dir.join("incoming-1").join("level.dat").is_file());
+        assert!(saves_dir.join("incoming-1/region/r.0.0.mca").is_file());
     }
 
     #[test]
@@ -1228,6 +1355,12 @@ mod tests {
         assert!(should_skip_auto_backup(Some(now - 5 * 60 * 1000), now));
         assert!(!should_skip_auto_backup(Some(now - 11 * 60 * 1000), now));
         assert!(!should_skip_auto_backup(None, now));
+        assert!(!should_skip_auto_backup(Some(now + 86_400_000), now));
+        assert!(!should_skip_auto_backup(
+            Some(now - AUTO_BACKUP_COOLDOWN_MS),
+            now
+        ));
+        assert!(should_skip_auto_backup(Some(now), now));
     }
 
     #[test]

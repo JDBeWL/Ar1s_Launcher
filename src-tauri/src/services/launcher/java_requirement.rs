@@ -15,8 +15,7 @@ use std::time::SystemTime;
 /// 声明缺失时的兜底；Mojang 对每个版本都写了 javaVersion，正常不会走到
 pub const FALLBACK_JAVA: u32 = 8;
 
-/// 允许向下搜索 inheritsFrom 的层数，实例 → 加载器 → 原版
-const INHERITS_DEPTH: u32 = 4;
+use crate::utils::minecraft::MAX_INHERITS_DEPTH as INHERITS_DEPTH;
 
 /// 一个 jar 里取样多少个 class 就够判断它的编译目标；整包全扫在大 mod 上是白费
 const CLASS_SAMPLE_LIMIT: usize = 32;
@@ -577,35 +576,35 @@ pub fn java_allowed(req: &JavaRequirement, java: u32) -> bool {
 }
 
 fn read_version_json(game_dir: &Path, version_id: &str) -> Option<Value> {
-    let path = game_dir
-        .join("versions")
-        .join(version_id)
+    let path = crate::utils::file_utils::version_dir(&game_dir.join("versions"), version_id)
+        .ok()?
         .join(format!("{}.json", version_id));
     let content = fs::read_to_string(path).ok()?;
     serde_json::from_str(&content).ok()
 }
 
-/// 沿 inheritsFrom 走到底：带回第一个 javaVersion 声明，以及链尾那个版本 id（推断目标版本用）
+/// 版本识别与实例列表共用，Java 声明仍以离当前实例最近的为准。
 fn resolve_declaration(game_dir: &Path, version_id: &str) -> (Option<u32>, String) {
-    let mut current = version_id.to_string();
-    let mut declared = None;
-
+    let mut json = read_version_json(game_dir, version_id).unwrap_or(Value::Null);
+    let base = crate::services::instance::find_real_minecraft_version(
+        version_id,
+        &json,
+        &game_dir.join("versions"),
+    )
+    .unwrap_or_else(|| version_id.into());
     for _ in 0..=INHERITS_DEPTH {
-        let Some(json) = read_version_json(game_dir, &current) else {
+        if let Some(major) = declared_major(&json) {
+            return (Some(major), base);
+        }
+        let Some(parent) = json["inheritsFrom"]
+            .as_str()
+            .and_then(|id| read_version_json(game_dir, id))
+        else {
             break;
         };
-
-        if declared.is_none() {
-            declared = declared_major(&json);
-        }
-
-        match json["inheritsFrom"].as_str() {
-            Some(parent) => current = parent.to_string(),
-            None => break,
-        }
+        json = parent;
     }
-
-    (declared, current)
+    (None, base)
 }
 
 /// 沿继承链收集实际会作为客户端 jar 的文件；实例目录里可能有整包复制过来的 jar，
@@ -840,6 +839,80 @@ pub fn build_report(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scan_and_java_agree_on_nested_and_version_like_aliases() {
+        use std::io::Write;
+        let game = tempfile::tempdir().unwrap();
+        let versions = game.path().join("versions");
+        for (name, json) in [
+            (
+                "MyGame",
+                r#"{"id":"MyGame","inheritsFrom":"1.20.1-Fabric"}"#,
+            ),
+            (
+                "1.20.1-Fabric",
+                r#"{"id":"1.20.1-Fabric","inheritsFrom":"1.20.1","javaVersion":{"majorVersion":17}}"#,
+            ),
+            ("1.20.1MyPack", r#"{"id":"1.20.1MyPack"}"#),
+            (
+                "Patches",
+                r#"{"id":"Patches","patches":[{"id":"game","version":"1.19.4"}]}"#,
+            ),
+        ] {
+            let dir = versions.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{name}.json")), json).unwrap();
+        }
+        let file = fs::File::create(versions.join("1.20.1MyPack/1.20.1MyPack.jar")).unwrap();
+        let mut jar = zip::ZipWriter::new(file);
+        jar.start_file("version.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        jar.write_all(br#"{"id":"1.21.1"}"#).unwrap();
+        drop(jar.finish().unwrap());
+        for (name, expected, major) in [
+            ("MyGame", "1.20.1", Some(17)),
+            ("1.20.1MyPack", "1.21.1", None),
+            ("Patches", "1.19.4", None),
+        ] {
+            let scan = crate::services::instance::find_real_minecraft_version(
+                name,
+                &read_version_json(game.path(), name).unwrap(),
+                &versions,
+            );
+            assert_eq!(scan.as_deref(), Some(expected));
+            assert_eq!(
+                resolve_declaration(game.path(), name),
+                (major, expected.into())
+            );
+        }
+    }
+
+    #[test]
+    fn damaged_profile_falls_back_to_metadata_without_inventing_java_declaration() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("versions/Pack");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Pack.json"), "{").unwrap();
+        fs::write(dir.join("instance.json"), r#"{"minecraft":"1.21.1"}"#).unwrap();
+        assert_eq!(
+            resolve_declaration(root.path(), "Pack"),
+            (None, "1.21.1".into())
+        );
+    }
+
+    #[test]
+    fn java_inference_uses_named_vanilla_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("versions/MyWorld");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MyWorld.json"), r#"{"id":"MyWorld"}"#).unwrap();
+        std::fs::write(dir.join("instance.json"), r#"{"minecraft":"1.20.1"}"#).unwrap();
+        let (declared, base) = super::resolve_declaration(root.path(), "MyWorld");
+        assert_eq!(declared, None);
+        assert_eq!(base, "1.20.1");
+        assert_eq!(super::infer_java_for_version(&base), Some(17));
+    }
+
     use super::*;
     use crate::services::launcher::java::{JavaArch, JavaCandidate};
 

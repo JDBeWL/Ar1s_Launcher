@@ -126,11 +126,23 @@ pub async fn install_forge(
     let versions_dir = game_dir.join("versions");
     // 安装器写出的目录名不一定等于我们拼的 id（1.7.10 用的是 `1.7.10-Forge10.13.4.1614`），
     // 靠差集去认才不会漏
-    let versions_before = snapshot_version_dirs(&versions_dir);
+    let mut versions_before = snapshot_version_dirs(&versions_dir)?;
+    let forge_version_id = get_forge_version_id(mc_version, forge_version);
+    let expected_id =
+        installer_profile_id(installer_path).unwrap_or_else(|| forge_version_id.clone());
+    crate::utils::file_utils::validate_version_id_or_error(&expected_id)?;
+    // 官方安装器会直接覆盖同名版本。发生碰撞时走手动安装，直接写入本次目标。
+    let conflict = [&expected_id, &forge_version_id]
+        .into_iter()
+        .any(|id| id != instance_name && versions_dir.join(id).exists());
+    versions_before.remove(instance_name);
 
     // 安装器自己也是 jar，用跑不动它的 Java 去启动只是白等一轮
     let installer_java = choose_installer_java(installer_path, mc_version, &java_candidates);
     let install_result = match installer_java {
+        _ if conflict => Err(LauncherError::Custom(
+            "Forge 输出目录已存在，保留原实例".into(),
+        )),
         Some(ref java) => {
             check_cancelled(cancel)?;
             info!("Forge: 尝试官方安装器（Java {}）", java);
@@ -140,8 +152,6 @@ pub async fn install_forge(
             "本机没有能运行安装器的 Java".to_string(),
         )),
     };
-
-    let forge_version_id = get_forge_version_id(mc_version, forge_version);
 
     match install_result {
         Ok(()) => {
@@ -157,6 +167,7 @@ pub async fn install_forge(
                     installer_path,
                     game_dir,
                     &forge_ver,
+                    instance_name,
                     &java_path,
                     &java_candidates,
                     cancel,
@@ -164,8 +175,10 @@ pub async fn install_forge(
                 .await?;
             } else {
                 check_cancelled(cancel)?;
-                manual_install_old_forge(installer_path, game_dir, &forge_ver).await?;
+                manual_install_old_forge(installer_path, game_dir, &forge_ver, instance_name)
+                    .await?;
             }
+            return Ok(());
         }
     }
 
@@ -175,7 +188,7 @@ pub async fn install_forge(
     let installed_id = find_installed_loader_dir(
         &versions_dir,
         &versions_before,
-        &forge_version_id,
+        &expected_id,
         mc_version,
     )
     .ok_or_else(|| {
@@ -185,28 +198,35 @@ pub async fn install_forge(
         ))
     })?;
 
-    let loader_dir = versions_dir.join(&installed_id);
-    let instance_dir = versions_dir.join(instance_name);
-
-    if loader_dir.exists() && loader_dir != instance_dir {
-        let loader_json_path = loader_dir.join(format!("{}.json", installed_id));
-        if loader_json_path.exists() {
-            let content = fs::read_to_string(&loader_json_path)?;
-            let mut json: Value = serde_json::from_str(&content)?;
-
-            if let Some(obj) = json.as_object_mut() {
-                obj.insert("id".to_string(), serde_json::json!(instance_name));
-            }
-
-            fs::create_dir_all(&instance_dir)?;
-            let instance_json_path = instance_dir.join(format!("{}.json", instance_name));
-            fs::write(&instance_json_path, serde_json::to_string_pretty(&json)?)?;
-
-            let _ = fs::remove_dir_all(&loader_dir);
-        }
-    }
-
+    publish_loader_profile(&versions_dir, &installed_id, instance_name)?;
     info!("Forge: 安装完成");
+    Ok(())
+}
+
+fn publish_loader_profile(
+    versions: &Path,
+    installed_id: &str,
+    instance: &str,
+) -> Result<(), LauncherError> {
+    let loader_dir = versions.join(installed_id);
+    let dest = versions.join(instance);
+    let profile = loader_dir.join(format!("{installed_id}.json"));
+    let mut json: Value = serde_json::from_slice(&fs::read(&profile)?)?;
+    let object = json
+        .as_object_mut()
+        .ok_or_else(|| LauncherError::Custom("Forge 版本 JSON 格式无效".into()))?;
+    object.insert("id".to_string(), serde_json::json!(instance));
+    fs::create_dir_all(&dest)?;
+    fs::write(
+        dest.join(format!("{instance}.json")),
+        serde_json::to_vec_pretty(&json)?,
+    )?;
+
+    // 仅清理新生成的 profile 和空目录，绝不递归删除版本目录。
+    if fs::canonicalize(&loader_dir)? != fs::canonicalize(&dest)? {
+        let _ = fs::remove_file(profile);
+        let _ = fs::remove_dir(loader_dir);
+    }
     Ok(())
 }
 

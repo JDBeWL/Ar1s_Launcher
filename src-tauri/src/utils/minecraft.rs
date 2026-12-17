@@ -181,7 +181,7 @@ pub fn find_jar_version(
 }
 
 /// 正常继承链只有一两层；环形 JSON 会无限递归直到栈溢出，深度上限兜底
-const MAX_INHERITS_DEPTH: usize = 16;
+pub(crate) const MAX_INHERITS_DEPTH: usize = 16;
 
 fn find_jar_version_at_depth(
     version_json: &serde_json::Value,

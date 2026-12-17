@@ -5,13 +5,55 @@ use super::{acquire_instance_lock, acquire_run_lock, get_dirs};
 use crate::errors::LauncherError;
 use crate::models::LaunchOptions;
 use crate::services::{config, launcher};
-use crate::utils::file_utils::{self, validate_instance_name_or_error};
+use crate::utils::file_utils::{self, validate_new_instance_name};
 use log::{info, warn};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use tauri::Window;
+
+#[derive(serde::Serialize, Default)]
+pub struct DeletionInfo {
+    pub worlds: usize,
+    pub backups: usize,
+    pub bytes: u64,
+}
+
+pub fn get_deletion_info(name: &str) -> Result<DeletionInfo, LauncherError> {
+    let (_, versions) = get_dirs()?;
+    deletion_info_in(&file_utils::instance_dir(&versions, name)?)
+}
+
+/// 与删除范围保持一致。即使关闭隔离，也只统计实例目录里的本地存档和备份。
+pub(super) fn deletion_info_in(dir: &Path) -> Result<DeletionInfo, LauncherError> {
+    let mut info = DeletionInfo::default();
+    let worlds = dir.join("saves");
+    let backups = dir.join(".ar1s/save-backups");
+    let mut pending = vec![dir.to_owned()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                info.bytes = info.bytes.saturating_add(entry.metadata()?.len());
+                if folder.parent() == Some(&worlds) && entry.file_name() == "level.dat" {
+                    info.worlds += 1;
+                }
+                if folder.parent() == Some(&backups)
+                    && entry
+                        .path()
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+                {
+                    info.backups += 1;
+                }
+            }
+        }
+    }
+    Ok(info)
+}
 
 pub async fn delete_instance(instance_name: String) -> Result<(), LauncherError> {
     let (game_dir, versions_dir) = get_dirs()?;
@@ -50,7 +92,7 @@ pub async fn delete_instance(instance_name: String) -> Result<(), LauncherError>
 }
 
 pub async fn rename_instance(old_name: String, new_name: String) -> Result<(), LauncherError> {
-    validate_instance_name_or_error(&new_name)?;
+    validate_new_instance_name(&new_name)?;
 
     let (game_dir, versions_dir) = get_dirs()?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
@@ -80,92 +122,79 @@ pub async fn rename_instance(old_name: String, new_name: String) -> Result<(), L
             other => other,
         })?;
 
-    // 原版实例没有 inheritsFrom，一旦下面的 id 被改写就再也取不回真实 MC 版本，
-    // 所以先固化下来
-    let real_mc_version = fs::read_to_string(old_dir.join(format!("{}.json", old_name)))
-        .ok()
-        .and_then(|c| serde_json::from_str::<Value>(&c).ok())
-        .and_then(|json| find_real_minecraft_version(&old_name, &json, &versions_dir));
-
-    // 改名分两步：先在原目录里把 <old>.json / <old>.jar 改成新名字并改写 id，
-    // 全部成功后才改名目录本身。反过来做的话目录已叫 new_name、里面却还是 old_name.json，
-    // 失败时既启动不了也改不回去。这几步不能吞错：静默跳过 id 改写会留下「重命名成功但启动不了」
-    let old_json = old_dir.join(format!("{}.json", old_name));
-    let renamed_json = old_dir.join(format!("{}.json", new_name));
-    let old_jar = old_dir.join(format!("{}.jar", old_name));
-
-    let mut json_renamed = false;
-    if old_json.exists() {
-        fs::rename(&old_json, &renamed_json)
-            .map_err(|e| LauncherError::Custom(format!("重命名版本 JSON 失败: {}", e)))?;
-        json_renamed = true;
-    }
-
-    let mut jar_renamed = false;
-    if old_jar.exists() {
-        match fs::rename(&old_jar, old_dir.join(format!("{}.jar", new_name))) {
-            Ok(()) => jar_renamed = true,
-            // jar 没改成，就把 JSON 名字改回去，尽量别留下半改状态
-            Err(e) => {
-                if json_renamed {
-                    let _ = fs::rename(&renamed_json, &old_json);
-                }
-                return Err(LauncherError::Custom(format!(
-                    "重命名客户端 jar 失败: {}",
-                    e
-                )));
-            }
-        }
-    }
-
-    // 只有 JSON 真就位了才改写 id；解析失败直接报错，不再静默跳过
-    let mut id_rewritten = false;
-    if renamed_json.exists() {
-        let content = fs::read_to_string(&renamed_json)?;
-        let mut json: Value = serde_json::from_str(&content)
-            .map_err(|e| LauncherError::Custom(format!("版本 JSON 解析失败: {}", e)))?;
-        json["id"] = Value::String(new_name.clone());
-        fs::write(&renamed_json, serde_json::to_string_pretty(&json)?)?;
-        id_rewritten = true;
-    }
-
-    if let Err(e) = fs::rename(&old_dir, &new_dir) {
-        // 目录改名是最后一步：失败时把已改的文件名与 id 全部还原，
-        // 否则目录仍叫旧名、里面却已是 new_name.json，实例会直接从列表里消失
-        warn!("重命名实例目录失败，正在回滚文件名与 id: {}", e);
-        if id_rewritten
-            && let Some(mut json) = fs::read_to_string(&renamed_json)
-                .ok()
-                .and_then(|content| serde_json::from_str::<Value>(&content).ok())
-        {
-            json["id"] = Value::String(old_name.clone());
-            if let Ok(pretty) = serde_json::to_string_pretty(&json) {
-                let _ = fs::write(&renamed_json, pretty);
-            }
-        }
-        if json_renamed {
-            let _ = fs::rename(&renamed_json, &old_json);
-        }
-        if jar_renamed {
-            let _ = fs::rename(old_dir.join(format!("{}.jar", new_name)), &old_jar);
-        }
-        return Err(LauncherError::Custom(format!("重命名目录失败: {}", e)));
-    }
-
+    rename_instance_files(&versions_dir, &old_name, &new_name)?;
     let _ = config::rename_instance_last_played(&old_name, &new_name);
-
-    // 把固化下来的版本写进 instance.json，读取端会优先采用它
-    let meta_path = new_dir.join("instance.json");
-    if !meta_path.exists()
-        && let Some(mc) = real_mc_version
-    {
-        let meta = serde_json::json!({ "minecraft": mc });
-        fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
-    }
-
-    // 运行锁固定一个文件，改名后不需要再清理旧名字的锁
     drop(run_lock);
+    Ok(())
+}
 
+/// 原 JSON 保留到目录改名成功。新文件只允许创建，不覆盖用户已有的同名文件。
+fn write_new_json(dir: &Path, path: &Path, json: &Value) -> Result<(), LauncherError> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut temp, json)?;
+    temp.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+pub(super) fn rename_instance_files(
+    versions: &Path,
+    old: &str,
+    new: &str,
+) -> Result<(), LauncherError> {
+    let dir = versions.join(old);
+    let dest = versions.join(new);
+    let old_json = dir.join(format!("{old}.json"));
+    let new_json = dir.join(format!("{new}.json"));
+    let old_jar = dir.join(format!("{old}.jar"));
+    let new_jar = dir.join(format!("{new}.jar"));
+    let meta = dir.join("instance.json");
+    let mut json: Value = serde_json::from_slice(&fs::read(&old_json)?)
+        .map_err(|e| LauncherError::Custom(format!("版本 JSON 解析失败: {e}")))?;
+    let mc = find_real_minecraft_version(old, &json, versions);
+    let object = json
+        .as_object_mut()
+        .ok_or_else(|| LauncherError::Custom("版本 JSON 格式无效".into()))?;
+    object.insert("id".into(), Value::String(new.into()));
+    let has_jar = old_jar.try_exists()?;
+    if new_jar.try_exists()? {
+        return Err(LauncherError::Custom("目标 JAR 文件已存在".into()));
+    }
+    let create_meta = !meta.try_exists()? && mc.is_some();
+    write_new_json(&dir, &new_json, &json)?;
+    let mut meta_created = false;
+    let mut jar_moved = false;
+    let result = (|| -> Result<(), LauncherError> {
+        if create_meta {
+            write_new_json(&dir, &meta, &serde_json::json!({ "minecraft": mc }))?;
+            meta_created = true;
+        }
+        if has_jar {
+            fs::rename(&old_jar, &new_jar)?;
+            jar_moved = true;
+        }
+        // 校验到提交之间，外部程序也可能创建同名目标，Windows 的 rename 可能覆盖它。
+        if dest.try_exists()? {
+            return Err(LauncherError::Custom(format!("目标实例名 '{new}' 已存在")));
+        }
+        fs::rename(&dir, &dest)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let rollback = jar_moved.then(|| fs::rename(&new_jar, &old_jar));
+        if meta_created {
+            let _ = fs::remove_file(&meta);
+        }
+        let _ = fs::remove_file(&new_json);
+        if let Some(Err(reason)) = rollback {
+            return Err(LauncherError::Custom(format!(
+                "重命名失败: {error}，还原 JAR 失败: {reason}"
+            )));
+        }
+        return Err(error);
+    }
+    if let Err(error) = fs::remove_file(dest.join(format!("{old}.json"))) {
+        warn!("实例已改名，清理旧版本 JSON 失败: {error}");
+    }
     Ok(())
 }
 
@@ -261,81 +290,4 @@ pub async fn launch_instance(
     };
 
     launcher::launch_minecraft(launch_options, window).await
-}
-
-pub(super) fn merge_forge_instance_json(
-    instance_id: &str,
-    target_json_path: &Path,
-    base_json_path: &Path,
-    forge_json_path: &Path,
-) -> Result<(), LauncherError> {
-    let base_content = fs::read_to_string(base_json_path)?;
-    let forge_content = fs::read_to_string(forge_json_path)?;
-
-    let base_json: Value =
-        serde_json::from_str(&base_content).map_err(|e| LauncherError::Custom(e.to_string()))?;
-    let forge_json: Value =
-        serde_json::from_str(&forge_content).map_err(|e| LauncherError::Custom(e.to_string()))?;
-
-    let mut merged = forge_json.clone();
-    merged["id"] = Value::String(instance_id.to_string());
-
-    if merged["mainClass"].is_null() {
-        merged["mainClass"] = base_json["mainClass"].clone();
-    }
-
-    if merged["arguments"].is_null() {
-        if let Some(forge_args) = forge_json["minecraftArguments"].as_str() {
-            let args_array: Vec<Value> = forge_args
-                .split_whitespace()
-                .map(|s| Value::String(s.to_string()))
-                .collect();
-            merged["arguments"] = serde_json::json!({ "game": args_array });
-        } else if !base_json["arguments"].is_null() {
-            merged["arguments"] = base_json["arguments"].clone();
-        } else if let Some(base_args) = base_json["minecraftArguments"].as_str() {
-            let args_array: Vec<Value> = base_args
-                .split_whitespace()
-                .map(|s| Value::String(s.to_string()))
-                .collect();
-            merged["arguments"] = serde_json::json!({ "game": args_array });
-        }
-    }
-
-    let mut final_libs = Vec::new();
-    let mut seen_libs = HashSet::new();
-
-    if let Some(libs) = forge_json["libraries"].as_array() {
-        for lib in libs {
-            if let Some(name) = lib["name"].as_str() {
-                seen_libs.insert(name.to_string());
-            }
-            final_libs.push(lib.clone());
-        }
-    }
-
-    if let Some(libs) = base_json["libraries"].as_array() {
-        for lib in libs {
-            if let Some(name) = lib["name"].as_str() {
-                if !seen_libs.contains(name) {
-                    final_libs.push(lib.clone());
-                }
-            } else {
-                final_libs.push(lib.clone());
-            }
-        }
-    }
-    merged["libraries"] = Value::Array(final_libs);
-
-    if let Some(obj) = base_json.as_object() {
-        for (k, v) in obj {
-            if merged[k].is_null() {
-                merged[k] = v.clone();
-            }
-        }
-    }
-
-    fs::write(target_json_path, serde_json::to_string_pretty(&merged)?)?;
-
-    Ok(())
 }

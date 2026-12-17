@@ -41,6 +41,13 @@ pub async fn get_instances() -> Result<Vec<InstanceInfo>, LauncherError> {
 }
 
 #[tauri::command]
+pub async fn get_instance_deletion_info(
+    instance_name: String,
+) -> Result<instance::DeletionInfo, LauncherError> {
+    run_blocking(move || instance::get_deletion_info(&instance_name)).await
+}
+
+#[tauri::command]
 pub async fn delete_instance(instance_name: String) -> Result<(), LauncherError> {
     instance::delete_instance(instance_name).await
 }

@@ -4,16 +4,19 @@
 //! 元数据（清单 / 版本 JSON）按「所选源 → 其他国内镜像 → 官方」依次尝试，
 //! 每个文件的下载任务也带上整条镜像链，单源失败时由下载器直接换源。
 
-use super::batch::download_all_files;
+use super::batch::{check_cancelled, download_all_files, download_batch, nested_cancel_flag};
 use super::http::get_http_client;
 use super::source::{self as download_sources, DownloadSource};
 use crate::errors::LauncherError;
 use crate::models::{DownloadJob, VersionManifest};
 use crate::services::config::{self, load_config};
+use crate::services::file_verification::{AssetIndex, parse_asset_index};
 use crate::utils::file_utils;
 use log::{info, warn};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::AtomicBool};
 use tauri::{Emitter, Window};
 
 /// 只补这份版本 JSON 自己声明的库（不递归父版本），供加载器装完后补齐
@@ -29,9 +32,6 @@ pub async fn ensure_declared_libraries(
 
     let mut downloads = Vec::new();
     collect_libraries(version_json, &libraries_base_dir, source, &mut downloads)?;
-
-    // 按坐标拼出来的任务不看 downloads.artifact，这里统一按“文件已在位”再筛一次
-    downloads.retain(|job| !job.path.exists());
 
     if downloads.is_empty() {
         return Ok(());
@@ -71,7 +71,36 @@ async fn download_version(
     scope: VersionDownloadScope,
 ) -> Result<(), LauncherError> {
     let mut visited = std::collections::HashSet::new();
-    download_version_inner(version_id, mirror, window, scope, &mut visited).await
+    let cancel = nested_cancel_flag();
+    let game_dir = PathBuf::from(&load_config()?.game_dir);
+    download_version_inner(
+        version_id.clone(),
+        mirror,
+        window,
+        scope,
+        &mut visited,
+        &game_dir,
+        &cancel,
+    )
+    .await?;
+    check_cancelled(&cancel)?;
+    // 父子层可能引用相同路径。所有层落盘后再确认最终的继承链。
+    if scope == VersionDownloadScope::Full && visited.len() > 1 {
+        tokio::task::spawn_blocking(move || confirm_inherited_files(&game_dir, &version_id))
+            .await??;
+    }
+    check_cancelled(&cancel)
+}
+
+fn confirm_inherited_files(game_dir: &Path, id: &str) -> Result<(), LauncherError> {
+    let missing = crate::services::file_verification::validate_files(game_dir, id)?;
+    if let Some(first) = missing.first() {
+        return Err(LauncherError::Custom(format!(
+            "版本 {id} 仍有 {} 个文件需要修复，{first}",
+            missing.len()
+        )));
+    }
+    Ok(())
 }
 
 async fn download_version_inner(
@@ -80,7 +109,10 @@ async fn download_version_inner(
     window: &Window,
     scope: VersionDownloadScope,
     visited: &mut std::collections::HashSet<String>,
+    game_dir: &Path,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
+    check_cancelled(cancel)?;
     // 环形继承链（A 继承 B、B 又继承 A）会让下面的递归永不终止，按已处理的版本 id 去重
     if !visited.insert(version_id.clone()) {
         return Err(LauncherError::Custom(format!(
@@ -94,110 +126,132 @@ async fn download_version_inner(
         .map(|value| DownloadSource::from_setting(Some(value)))
         .unwrap_or(DownloadSource::Official);
 
-    let config = load_config()?;
-    let game_dir = PathBuf::from(&config.game_dir);
     let version_dir = file_utils::version_dir(&game_dir.join("versions"), &version_id)?;
 
-    // 记录目录本次调用前是否已存在，供失败清理判断
-    let dir_existed_before = version_dir.exists();
-
-    fs::create_dir_all(&version_dir)?;
-    let libraries_base_dir = game_dir.join("libraries");
-    let assets_base_dir = game_dir.join("assets");
+    // 全新版本只在下载完成后发布，任一阶段失败都由 TempDir 清理自己的文件。
+    let target = version_dir;
+    let staging = stage_version(&target)?;
+    let version_dir = staging.as_ref().map_or(target.as_path(), |dir| dir.path());
 
     let client = get_http_client();
 
     // 整合包/mod 加载器版本：本地 JSON 存在且有 inheritsFrom
     let local_version_json_path = version_dir.join(format!("{}.json", version_id));
-    let (actual_version_id, version_json, text, download_source) =
-        if local_version_json_path.exists() {
-            let local_text = fs::read_to_string(&local_version_json_path)?;
-            let local_json: serde_json::Value = serde_json::from_str(&local_text)
-                .map_err(|e| LauncherError::Custom(format!("解析本地版本JSON失败: {}", e)))?;
+    let has_profile = local_version_json_path.try_exists()?;
+    let (version_json, text, download_source) = if has_profile {
+        let local_text = fs::read_to_string(&local_version_json_path)?;
+        let local_json: serde_json::Value = serde_json::from_str(&local_text)
+            .map_err(|e| LauncherError::Custom(format!("解析本地版本JSON失败: {}", e)))?;
 
-            if let Some(inherits_from) = local_json["inheritsFrom"].as_str() {
-                file_utils::validate_version_id_or_error(inherits_from)?;
-                info!("版本 {} 继承自 {}", version_id, inherits_from);
-                Box::pin(download_version_inner(
-                    inherits_from.to_string(),
-                    mirror.clone(),
-                    window,
-                    scope,
-                    visited,
-                ))
-                .await?;
+        if let Some(inherits_from) = local_json["inheritsFrom"].as_str() {
+            file_utils::validate_version_id_or_error(inherits_from)?;
+            info!("版本 {} 继承自 {}", version_id, inherits_from);
+            Box::pin(download_version_inner(
+                inherits_from.to_string(),
+                mirror.clone(),
+                window,
+                scope,
+                visited,
+                game_dir,
+                cancel,
+            ))
+            .await?;
 
-                if scope == VersionDownloadScope::Full {
-                    // 基础版本已下载，整合包的库文件另行处理
-                    return download_modpack_libraries(
-                        &local_json,
-                        &libraries_base_dir,
-                        source,
-                        window,
-                    )
-                    .await;
+            check_cancelled(cancel)?;
+            if scope == VersionDownloadScope::Full {
+                let jobs = collect_dependencies(&client, &local_json, game_dir, source).await?;
+                if !jobs.is_empty() {
+                    download_batch(jobs, window, cancel.clone(), None).await?;
                 }
-
-                return Ok(());
             }
+            return check_cancelled(cancel);
+        }
 
-            (version_id.clone(), local_json, local_text, source)
-        } else {
-            let (version_json, text, fetched_source) =
-                fetch_version_json(&client, &version_id, source).await?;
-            (version_id.clone(), version_json, text, fetched_source)
-        };
+        (local_json, local_text, source)
+    } else {
+        fetch_version_json(&client, &version_id, source).await?
+    };
 
-    let mut downloads = Vec::new();
-
-    collect_client_jar(
-        &version_json,
-        &version_dir,
-        &actual_version_id,
-        download_source,
-        &mut downloads,
-    )?;
-
+    let core = client_job(&version_json, version_dir, &version_id, download_source)?;
+    // 旧安装在写入 JSON 前退出时可能只剩 JAR，不能把恰好同名的其他文件覆盖掉。
+    if !has_profile && staging.is_none() && core.path.try_exists()? {
+        verify_orphan(&core).await?;
+    }
+    let mut downloads = vec![core.clone()];
     if scope == VersionDownloadScope::Full {
-        collect_assets(
-            &client,
-            &version_json,
-            &assets_base_dir,
-            download_source,
-            &mut downloads,
-        )
-        .await?;
-
-        collect_libraries(
-            &version_json,
-            &libraries_base_dir,
-            download_source,
-            &mut downloads,
-        )?;
+        downloads
+            .extend(collect_dependencies(&client, &version_json, game_dir, download_source).await?);
     }
-
-    match download_all_files(downloads, window).await {
-        Ok(_) => {
-            let version_json_path = version_dir.join(format!("{}.json", actual_version_id));
-            fs::write(version_json_path, text)?;
-
-            if let Ok(game_dir_str) = config::get_game_dir() {
-                let _ = window.emit("game-dir-changed", &game_dir_str);
-            }
-
-            Ok(())
-        }
-        Err(e) => {
-            // 仅在本次创建的全新目录时才清理，避免删除用户已有的版本数据（mod、存档等）
-            if !dir_existed_before && version_dir.exists() {
-                warn!("下载失败，清理新建的版本文件夹: {}", version_dir.display());
-                if let Err(cleanup_err) = fs::remove_dir_all(&version_dir) {
-                    warn!("清理版本文件夹失败: {}", cleanup_err);
-                }
-            }
-            Err(e)
-        }
+    let mapping = staging.as_ref().map(|dir| (dir.path(), target.as_path()));
+    download_batch(downloads, window, cancel.clone(), mapping).await?;
+    check_cancelled(cancel)?;
+    if !has_profile {
+        publish_version(staging, &target, &version_id, &text, core, cancel).await?;
     }
+    if let Ok(game_dir_str) = config::get_game_dir() {
+        let _ = window.emit("game-dir-changed", &game_dir_str);
+    }
+    Ok(())
+}
+
+async fn verify_orphan(core: &DownloadJob) -> Result<(), LauncherError> {
+    if core.hash.is_none() || !verified_client(core.clone()).await? {
+        return Err(LauncherError::Custom(
+            "目录中存在无法确认来源的同名 JAR，已保留原文件".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn verified_client(core: DownloadJob) -> Result<bool, LauncherError> {
+    tokio::task::spawn_blocking(move || {
+        file_utils::verify_file(&core.path, core.hash.as_deref(), core.size)
+    })
+    .await?
+}
+
+/// 新安装与已有目录补 JSON 共用提交前校验。取消或核心缺失时绝不发布版本。
+async fn publish_version(
+    staging: Option<tempfile::TempDir>,
+    target: &Path,
+    id: &str,
+    text: &str,
+    core: DownloadJob,
+    cancel: &AtomicBool,
+) -> Result<(), LauncherError> {
+    check_cancelled(cancel)?;
+    if !verified_client(core).await? {
+        return Err(LauncherError::Custom(format!("版本 {id} 客户端缺失或损坏")));
+    }
+    let name = format!("{id}.json");
+    if let Some(dir) = staging {
+        fs::write(dir.path().join(name), text)?;
+        if target.try_exists()? {
+            return Err(LauncherError::Custom("版本目录已存在".into()));
+        }
+        check_cancelled(cancel)?;
+        fs::rename(dir.path(), target)?;
+    } else {
+        let mut profile = tempfile::NamedTempFile::new_in(target)?;
+        profile.write_all(text.as_bytes())?;
+        check_cancelled(cancel)?;
+        profile
+            .persist_noclobber(target.join(name))
+            .map_err(|e| e.error)?;
+    }
+    Ok(())
+}
+
+fn stage_version(target: &Path) -> std::io::Result<Option<tempfile::TempDir>> {
+    if target.try_exists()? {
+        return Ok(None);
+    }
+    let parent = target.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    tempfile::Builder::new()
+        .prefix(".download-")
+        .tempdir_in(parent)
+        .map(Some)
 }
 
 /// 从所选源取版本清单与版本 JSON
@@ -302,32 +356,37 @@ async fn fetch_version_json_from(
     Ok((version_json, text))
 }
 
-async fn download_modpack_libraries(
+/// 子版本也能单独声明资源索引。与校验器一样，逐层处理索引、对象和库。
+async fn collect_dependencies(
+    client: &reqwest::Client,
     version_json: &serde_json::Value,
-    libraries_base_dir: &Path,
+    game_dir: &Path,
     source: DownloadSource,
-    window: &Window,
-) -> Result<(), LauncherError> {
+) -> Result<Vec<DownloadJob>, LauncherError> {
     let mut downloads = Vec::new();
-
-    collect_libraries(version_json, libraries_base_dir, source, &mut downloads)?;
-
-    if downloads.is_empty() {
-        return Ok(());
-    }
-
-    info!("下载整合包库文件: {} 个", downloads.len());
-
-    download_all_files(downloads, window).await
+    collect_assets(
+        client,
+        version_json,
+        &game_dir.join("assets"),
+        source,
+        &mut downloads,
+    )
+    .await?;
+    collect_libraries(
+        version_json,
+        &game_dir.join("libraries"),
+        source,
+        &mut downloads,
+    )?;
+    Ok(downloads)
 }
 
-fn collect_client_jar(
+fn client_job(
     version_json: &serde_json::Value,
     version_dir: &Path,
     version_id: &str,
     source: DownloadSource,
-    downloads: &mut Vec<DownloadJob>,
-) -> Result<(), LauncherError> {
+) -> Result<DownloadJob, LauncherError> {
     let client_info = &version_json["downloads"]["client"];
     let client_url = client_info["url"]
         .as_str()
@@ -341,15 +400,13 @@ fn collect_client_jar(
         return Err(LauncherError::Custom("无法构造客户端下载地址".to_string()));
     };
 
-    downloads.push(DownloadJob::new(
+    Ok(DownloadJob::new(
         primary_url.clone(),
         urls.into_iter().skip(1).collect(),
         client_jar_path,
         client_size,
         client_hash,
-    ));
-
-    Ok(())
+    ))
 }
 
 async fn collect_assets(
@@ -359,128 +416,111 @@ async fn collect_assets(
     source: DownloadSource,
     downloads: &mut Vec<DownloadJob>,
 ) -> Result<(), LauncherError> {
-    let assets_index_id = version_json["assetIndex"]["id"]
-        .as_str()
-        .ok_or_else(|| LauncherError::Custom("无法获取资源索引ID".to_string()))?;
-    let assets_index_url = version_json["assetIndex"]["url"]
-        .as_str()
-        .ok_or_else(|| LauncherError::Custom("无法获取资源索引URL".to_string()))?;
-    let assets_index_sha1 = version_json["assetIndex"]["sha1"].as_str();
-
-    // id 来自版本清单（镜像可控），带路径分隔符或 .. 的值能让下面的 join 逃出 indexes/
-    if !file_utils::is_safe_relative_path(assets_index_id)
-        || assets_index_id.contains('/')
-        || assets_index_id.contains('\\')
-    {
-        return Err(LauncherError::Custom(format!(
-            "assetIndex.id 含非法路径字符: {}",
-            assets_index_id
-        )));
-    }
-
-    let assets_index_path = assets_base_dir
-        .join("indexes")
-        .join(format!("{}.json", assets_index_id));
-    // 路径来自用户配置的 game_dir，不能假设一定有父目录
-    let assets_index_dir = assets_index_path.parent().ok_or_else(|| {
-        LauncherError::Custom(format!(
-            "资源索引路径没有父目录: {}",
-            assets_index_path.display()
-        ))
-    })?;
-    fs::create_dir_all(assets_index_dir)?;
-
-    if !assets_index_path.exists() {
-        download_asset_index(
-            client,
-            assets_index_url,
-            assets_index_sha1,
-            assets_index_id,
-            source,
-            &assets_index_path,
-        )
-        .await?;
-    }
-
-    // 索引动辄十几 MB、几千个对象：读盘 + 解析 + 建任务是纯 CPU 活，留在 async worker 上会拖住其他命令
-    let objects_dir = assets_base_dir.join("objects");
-    let index_path = assets_index_path.clone();
-
-    let jobs = tokio::task::spawn_blocking(move || -> Result<Vec<DownloadJob>, LauncherError> {
-        let index_content = fs::read_to_string(&index_path)?;
-        let index: serde_json::Value = serde_json::from_str(&index_content)?;
-        let mut jobs = Vec::new();
-        collect_asset_objects(&index, &objects_dir, source, &mut jobs)?;
-        Ok(jobs)
+    let Some(assets_index_id) =
+        crate::services::file_verification::asset_index_id(&version_json["assetIndex"])?
+    else {
+        return Ok(());
+    };
+    let indexes = assets_base_dir.join("indexes");
+    fs::create_dir_all(&indexes)?;
+    let assets_index_path = indexes.join(format!("{assets_index_id}.json"));
+    let descriptor = version_json["assetIndex"].clone();
+    let path = assets_index_path.clone();
+    let local = tokio::task::spawn_blocking(move || {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| parse_asset_index(&bytes, &descriptor))
     })
     .await
-    .map_err(|e| LauncherError::Custom(format!("解析资源索引失败: {}", e)))??;
+    .map_err(|e| LauncherError::Custom(format!("读取资源索引失败: {e}")))?;
+    let index = match local {
+        Some(index) => index,
+        None => {
+            download_asset_index(
+                client,
+                &version_json["assetIndex"],
+                assets_index_id,
+                source,
+                &assets_index_path,
+            )
+            .await?
+        }
+    };
 
+    let objects_dir = assets_base_dir.join("objects");
+    let jobs = tokio::task::spawn_blocking(move || {
+        let mut jobs = Vec::new();
+        collect_asset_objects(index, &objects_dir, source, &mut jobs);
+        jobs
+    })
+    .await
+    .map_err(|e| LauncherError::Custom(format!("生成资源任务失败: {e}")))?;
     downloads.extend(jobs);
-
     Ok(())
 }
 
-/// 索引文件很小，但同样值得换源：某个镜像缺文件时不必让整个版本下载失败
+fn store_asset_index(
+    bytes: &[u8],
+    descriptor: &serde_json::Value,
+    target: &Path,
+) -> Result<AssetIndex, LauncherError> {
+    let index = parse_asset_index(bytes, descriptor)
+        .ok_or_else(|| LauncherError::Custom("资源索引校验失败".into()))?;
+    let dir = target
+        .parent()
+        .ok_or_else(|| LauncherError::Custom("资源索引路径无效".into()))?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(bytes)?;
+    staged.persist(target).map_err(|e| e.error)?;
+    Ok(index)
+}
+
 async fn download_asset_index(
     client: &reqwest::Client,
-    declared_url: &str,
-    sha1: Option<&str>,
+    descriptor: &serde_json::Value,
     index_id: &str,
     source: DownloadSource,
     target: &Path,
-) -> Result<(), LauncherError> {
-    let urls = download_sources::asset_index_urls(source, Some(declared_url), sha1, index_id);
+) -> Result<AssetIndex, LauncherError> {
+    let urls = download_sources::asset_index_urls(
+        source,
+        descriptor["url"].as_str(),
+        descriptor["sha1"].as_str(),
+        index_id,
+    );
     let mut last_error = None;
-
-    for url in &urls {
-        match client.get(url).send().await {
-            Ok(response) if response.status().is_success() => {
-                let bytes = response.bytes().await?;
-                fs::write(target, &bytes)?;
-                return Ok(());
-            }
-            Ok(response) => {
-                last_error = Some(LauncherError::Custom(format!(
-                    "获取资源索引失败: HTTP {} for {}",
-                    response.status(),
-                    url
-                )));
-            }
-            Err(error) => {
-                last_error = Some(LauncherError::Http(error));
-            }
+    for url in urls {
+        let result = async {
+            let bytes = client
+                .get(url)
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            let target = target.to_owned();
+            let descriptor = descriptor.clone();
+            tokio::task::spawn_blocking(move || store_asset_index(&bytes, &descriptor, &target))
+                .await
+                .map_err(|e| LauncherError::Custom(format!("保存资源索引失败: {e}")))?
+        }
+        .await;
+        match result {
+            Ok(index) => return Ok(index),
+            Err(error) => last_error = Some(error),
         }
     }
-
-    Err(last_error.unwrap_or_else(|| {
-        LauncherError::Custom("无法获取资源索引：没有可用的下载地址".to_string())
-    }))
+    Err(last_error.unwrap_or_else(|| LauncherError::Custom("无法获取资源索引".into())))
 }
 
-/// 把资源索引里的对象展开成下载任务
 fn collect_asset_objects(
-    index: &serde_json::Value,
+    index: AssetIndex,
     objects_dir: &Path,
     source: DownloadSource,
     downloads: &mut Vec<DownloadJob>,
-) -> Result<(), LauncherError> {
-    let Some(objects) = index["objects"].as_object() else {
-        return Ok(());
-    };
-
-    for (_path, obj) in objects {
-        let hash = obj["hash"]
-            .as_str()
-            .ok_or_else(|| LauncherError::Custom("资源缺少hash".to_string()))?;
-        // hash 直接拼进对象路径（objects/<前2位>/<hash>）与下载 URL，
-        // 非标准格式既可能是数据损坏也可能是穿越攻击，一律按 sha1 校验后放行
-        let Some(hash) = file_utils::parse_sha1(hash) else {
-            warn!("资源索引里有异常的 hash，已跳过: {}", hash);
-            continue;
-        };
+) {
+    for (hash, size) in index {
         let prefix = &hash[..2];
-        let size = obj["size"].as_u64().unwrap_or(0);
         let urls = download_sources::asset_object_urls(source, prefix, &hash);
         let Some(primary_url) = urls.first() else {
             continue;
@@ -494,8 +534,6 @@ fn collect_asset_objects(
             Some(hash),
         ));
     }
-
-    Ok(())
 }
 
 fn collect_libraries(
@@ -517,7 +555,9 @@ fn collect_libraries(
         let target_path = libraries_base_dir.join(&file.relative_path);
 
         // maven 回退路径才按“文件已在位”跳过；官方 artifact 的续传/校验交给下载状态
-        if file.from_maven && target_path.exists() {
+        if file.from_maven
+            && file_utils::verify_file(&target_path, file.sha1.as_deref(), file.size)?
+        {
             continue;
         }
 
@@ -540,12 +580,170 @@ fn collect_libraries(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_install_can_retry_without_removing_existing_data() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("versions/1.20.1");
+        for partial in [false, true] {
+            let dir = super::stage_version(&target).unwrap().unwrap();
+            if partial {
+                std::fs::write(dir.path().join("client.part"), "partial").unwrap();
+            }
+            drop(dir);
+            assert_eq!(
+                std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+                0
+            );
+        }
+        std::fs::create_dir_all(target.join("saves")).unwrap();
+        assert!(super::stage_version(&target).unwrap().is_none());
+        assert!(target.join("saves").exists());
+    }
+
     use super::{collect_asset_objects, collect_libraries};
     use crate::services::download::source::{
         BMCL_BASE, DownloadSource, HKMC_EO_BASE, HKMC_MAIN_BASE,
     };
     use crate::utils::minecraft::get_mc_os_name;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn retry_preserves_unrecognized_orphan_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("base.jar");
+        std::fs::write(&path, b"keep").unwrap();
+        let mut job =
+            crate::models::DownloadJob::new("url".into(), Vec::new(), path.clone(), 4, None);
+        assert!(super::verify_orphan(&job).await.is_err());
+        job.hash = Some(crate::utils::file_utils::sha1_hex(b"data"));
+        assert!(super::verify_orphan(&job).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+        job.hash = Some(crate::utils::file_utils::sha1_hex(b"keep"));
+        super::verify_orphan(&job).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_complete_uncancelled_client_can_publish() {
+        use std::sync::atomic::AtomicBool;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("versions/base");
+        let profile = json!({"id":"base","downloads":{"client":{"url":"https://example.invalid/client","size":4,"sha1":crate::utils::file_utils::sha1_hex(b"data")}}});
+        for (bytes, cancelled) in [
+            (None, false),
+            (Some(b"oops"), false),
+            (Some(b"data"), true),
+            (Some(b"data"), false),
+        ] {
+            let stage = super::stage_version(&target).unwrap().unwrap();
+            let job = super::client_job(&profile, stage.path(), "base", DownloadSource::Official)
+                .unwrap();
+            if let Some(data) = bytes {
+                std::fs::write(&job.path, data).unwrap();
+            }
+            let result = super::publish_version(
+                Some(stage),
+                &target,
+                "base",
+                &profile.to_string(),
+                job,
+                &AtomicBool::new(cancelled),
+            )
+            .await;
+            let ok = !cancelled && bytes == Some(b"data");
+            if cancelled {
+                assert!(result.as_ref().unwrap_err().is_cancelled());
+            }
+            assert_eq!(result.is_ok(), ok);
+            assert_eq!(target.exists(), ok);
+            assert_eq!(
+                std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+                usize::from(ok)
+            );
+        }
+        assert!(target.join("base.json").is_file());
+        assert_eq!(std::fs::read(target.join("base.jar")).unwrap(), b"data");
+    }
+
+    #[tokio::test]
+    async fn inherited_profile_repairs_its_own_index_objects_and_libraries() {
+        use std::fs;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for sub in ["versions/child", "versions/base", "assets/indexes"] {
+            fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        fs::write(
+            root.join("versions/base/base.json"),
+            r#"{"id":"base","assetIndex":{"id":"parent"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("versions/base/base.jar"), b"base").unwrap();
+        fs::write(root.join("assets/indexes/parent.json"), r#"{"objects":{}}"#).unwrap();
+        let hash = crate::utils::file_utils::sha1_hex(b"data");
+        let index = json!({"objects":{"sound":{"hash":hash,"size":4}}}).to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/custom.json", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{index}",
+                index.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let profile = json!({"id":"child","inheritsFrom":"base","assetIndex":{"id":"custom","url":url},
+            "libraries":[{"downloads":{"artifact":{"path":"lib.jar","size":4,"sha1":hash}}}]});
+        fs::write(root.join("versions/child/child.json"), profile.to_string()).unwrap();
+        assert!(super::confirm_inherited_files(root, "child").is_err());
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let jobs = super::collect_dependencies(&client, &profile, root, DownloadSource::Official)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert!(root.join("assets/indexes/custom.json").is_file());
+        assert!(super::confirm_inherited_files(root, "child").is_err());
+        for job in jobs {
+            fs::create_dir_all(job.path.parent().unwrap()).unwrap();
+            fs::write(job.path, b"data").unwrap();
+        }
+        super::confirm_inherited_files(root, "child").unwrap();
+        assert!(
+            super::collect_dependencies(
+                &client,
+                &json!({"inheritsFrom":"base"}),
+                root,
+                DownloadSource::Official
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            super::collect_dependencies(
+                &client,
+                &json!({"assetIndex":{"id":"missing"}}),
+                root,
+                DownloadSource::Official
+            )
+            .await
+            .is_err()
+        );
+    }
 
     #[test]
     fn test_asset_objects_become_download_jobs() {
@@ -561,7 +759,9 @@ mod tests {
         });
 
         let mut jobs = Vec::new();
-        collect_asset_objects(&index, &objects, DownloadSource::HkmcMain, &mut jobs).unwrap();
+        let parsed =
+            super::parse_asset_index(&serde_json::to_vec(&index).unwrap(), &json!({})).unwrap();
+        collect_asset_objects(parsed, &objects, DownloadSource::HkmcMain, &mut jobs);
 
         assert_eq!(jobs.len(), 1);
         // 首选 MC 光速主线路，EO 与 BMCL 作为备用，官方资源站兜底
@@ -599,14 +799,40 @@ mod tests {
     }
 
     #[test]
-    fn test_asset_objects_skip_malformed_hash_instead_of_panicking() {
+    fn corrupt_index_is_replaced_only_after_validation() {
         let dir = tempfile::tempdir().unwrap();
-        let index = json!({ "objects": { "a": { "hash": "x", "size": 1 } } });
+        let path = dir.path().join("17.json");
+        std::fs::write(&path, "old").unwrap();
+        let invalid = br#"{"objects":{"a":{"hash":"x","size":1}}}"#;
+        assert!(super::store_asset_index(invalid, &json!({}), &path).is_err());
+        let valid = br#"{"objects":{}}"#;
+        assert!(super::store_asset_index(valid, &json!({"sha1":"wrong"}), &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        super::store_asset_index(
+            valid,
+            &json!({"sha1":crate::utils::file_utils::sha1_hex(valid)}),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), valid);
+    }
 
-        let mut jobs = Vec::new();
-        collect_asset_objects(&index, dir.path(), DownloadSource::Official, &mut jobs).unwrap();
-
-        assert!(jobs.is_empty(), "短 hash 应该被跳过，不能切片 panic");
+    #[test]
+    fn empty_maven_jar_is_queued_for_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("com/example/tool/1.0/tool-1.0.jar");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        let mut jobs = vec![];
+        collect_libraries(
+            &json!({"libraries":[{"name":"com.example:tool:1.0"}]}),
+            dir.path(),
+            DownloadSource::Official,
+            &mut jobs,
+        )
+        .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].path, path);
     }
 
     fn current_os() -> &'static str {

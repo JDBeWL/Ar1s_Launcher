@@ -1,17 +1,17 @@
 //! 创建实例：按版本 JSON 落盘、下载依赖、同步加载器
 
-use super::lifecycle::merge_forge_instance_json;
 use super::{acquire_instance_lock, get_dirs};
 use crate::errors::LauncherError;
 use crate::services::{
     config, download,
     loaders::{self, LoaderType},
 };
-use crate::utils::file_utils::{self, validate_instance_name_or_error};
+use crate::utils::file_utils::{self, validate_new_instance_name};
 use log::warn;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
+use std::path::Path;
 use tauri::{Emitter, Window};
 
 #[derive(Clone, Serialize)]
@@ -27,7 +27,10 @@ pub async fn create_instance(
     loader: Option<LoaderType>,
     window: &Window,
 ) -> Result<(), LauncherError> {
-    validate_instance_name_or_error(&new_instance_name)?;
+    validate_new_instance_name(&new_instance_name)?;
+    if loader.is_some() && new_instance_name.eq_ignore_ascii_case(&base_version_id) {
+        return Err(LauncherError::Custom("加载器实例不能与基础版本同名".into()));
+    }
 
     let (game_dir, versions_dir) = get_dirs()?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
@@ -45,7 +48,11 @@ pub async fn create_instance(
         );
     };
 
-    if dest_dir.exists() {
+    if dest_dir.try_exists()?
+        && !(loader.is_none()
+            && source_dir == dest_dir
+            && retryable_core(&dest_dir, &base_version_id)?)
+    {
         return Err(LauncherError::localized(
             "instance_exists",
             format!("实例 '{}' 已存在", new_instance_name),
@@ -73,69 +80,24 @@ pub async fn create_instance(
         )));
     }
 
-    let cleanup = || {
-        warn!("安装失败，正在清理实例目录: {}", dest_dir.display());
-        file_utils::cleanup_instance_creation(&game_dir, &new_instance_name, &base_version_id);
-    };
-
-    send_progress(30, "复制基础文件...", false);
-
-    // 递归拷贝整个版本目录（可能几百 MB）：留在 async worker 上会拖住这段时间里的其他命令
-    let copy_result = {
-        let source_dir = source_dir.clone();
-        let dest_dir = dest_dir.clone();
-        tokio::task::spawn_blocking(move || file_utils::copy_dir_all(&source_dir, &dest_dir))
-            .await
-            .map_err(|e| LauncherError::Custom(format!("复制任务异常终止: {}", e)))?
-    };
-    if let Err(e) = copy_result {
-        cleanup();
-        return Err(e.into());
-    }
-
-    // 基础版本如果本身带实例设置，新实例不应继承
-    let _ = fs::remove_file(dest_dir.join(crate::services::instance_settings::SETTINGS_FILE_NAME));
-
-    send_progress(40, "配置实例...", false);
-
-    let old_json_path = dest_dir.join(format!("{}.json", base_version_id));
-    let new_json_path = dest_dir.join(format!("{}.json", new_instance_name));
-    let old_jar_path = dest_dir.join(format!("{}.jar", base_version_id));
-    let new_jar_path = dest_dir.join(format!("{}.jar", new_instance_name));
-
-    if let Err(e) = fs::rename(&old_json_path, &new_json_path) {
-        cleanup();
-        return Err(LauncherError::Custom(format!("重命名 JSON 失败: {}", e)));
-    }
-
-    if old_jar_path.exists()
-        && let Err(e) = fs::rename(&old_jar_path, &new_jar_path)
-    {
-        cleanup();
-        return Err(LauncherError::Custom(format!("重命名 JAR 失败: {}", e)));
-    }
-
-    let update_json_id = || -> Result<(), LauncherError> {
-        let json_str = fs::read_to_string(&new_json_path)?;
-        let mut json: Value = serde_json::from_str(&json_str)
-            .map_err(|e| LauncherError::Custom(format!("解析 JSON 失败: {}", e)))?;
-        json["id"] = Value::String(new_instance_name.clone());
-        fs::write(&new_json_path, serde_json::to_string_pretty(&json)?)?;
-        Ok(())
-    };
-
-    if let Err(e) = update_json_id() {
-        cleanup();
-        return Err(e);
-    }
+    send_progress(30, "准备实例文件...", false);
+    let dest = dest_dir.clone();
+    let name = new_instance_name.clone();
+    let vanilla = loader.is_none();
+    tokio::task::spawn_blocking(move || {
+        prepare_instance_files(&source_dir, &dest, &base_version_id, &name, vanilla)
+    })
+    .await
+    .map_err(|e| LauncherError::Custom(format!("准备实例文件失败: {}", e)))??;
 
     if let Some(ref loader_type) = loader {
+        let new_json_path = dest_dir.join(format!("{}.json", new_instance_name));
         send_progress(60, &format!("安装 {} 加载器...", loader_type.name()), true);
 
         if let Err(e) =
             loaders::install_loader(loader_type, &new_instance_name, &game_dir, None).await
         {
-            cleanup();
+            cleanup_new_directory(&dest_dir);
             return Err(e);
         }
 
@@ -152,51 +114,6 @@ pub async fn create_instance(
             }
             None => warn!("读不到实例 JSON，跳过加载器库补全"),
         }
-
-        if let LoaderType::Forge {
-            mc_version,
-            loader_version,
-        } = loader_type
-        {
-            let forge_id_prefix = format!("{}-forge", mc_version);
-            let forge_id_exact = format!("{}-forge-{}", mc_version, loader_version);
-
-            let found_forge_id = fs::read_dir(&versions_dir).ok().and_then(|entries| {
-                entries
-                    .flatten()
-                    .filter_map(|e| e.file_name().to_str().map(String::from))
-                    .find(|name| name == &forge_id_exact || name.starts_with(&forge_id_prefix))
-            });
-
-            if let Some(fid) = found_forge_id {
-                let forge_json_path = versions_dir.join(&fid).join(format!("{}.json", fid));
-                let base_json_path = file_utils::version_dir(&versions_dir, &base_version_id)?
-                    .join(format!("{}.json", base_version_id));
-
-                if forge_json_path.exists() && base_json_path.exists() {
-                    send_progress(70, "合并配置...", false);
-
-                    if let Err(e) = merge_forge_instance_json(
-                        &new_instance_name,
-                        &new_json_path,
-                        &base_json_path,
-                        &forge_json_path,
-                    ) {
-                        cleanup();
-                        return Err(e);
-                    }
-
-                    let forge_dir = versions_dir.join(&fid);
-                    if forge_dir.exists() && forge_dir != dest_dir {
-                        let _ = fs::remove_dir_all(forge_dir);
-                    }
-                } else {
-                    warn!("未找到 Forge 或 基础版本的 JSON 文件，跳过合并");
-                }
-            } else {
-                warn!("未找到安装后的 Forge 目录");
-            }
-        }
     }
 
     send_progress(100, "实例创建完成！", false);
@@ -206,4 +123,174 @@ pub async fn create_instance(
     }
 
     Ok(())
+}
+
+/// 仅重试原版核心残留。只有 JAR 时，下载层还会核对官方哈希，拒绝覆盖未知文件。
+fn retryable_core(dir: &Path, id: &str) -> Result<bool, LauncherError> {
+    if !dir.symlink_metadata()?.is_dir() {
+        return Ok(false);
+    }
+    let profile = dir.join(format!("{id}.json"));
+    let mut has_profile = false;
+    let mut has_jar = false;
+    let jar = dir.join(format!("{id}.jar"));
+    let partial = download::part_path(&jar);
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            return Ok(false);
+        }
+        let path = entry.path();
+        if path == profile {
+            has_profile = true;
+        } else if path == jar {
+            has_jar = true;
+        } else if path != partial && path != jar.with_extension("part") {
+            return Ok(false);
+        }
+    }
+    if !has_profile {
+        return Ok(true);
+    }
+    if has_jar {
+        return Ok(false);
+    }
+    let Ok(json) = serde_json::from_slice::<Value>(&fs::read(profile)?) else {
+        return Ok(false);
+    };
+    Ok(json["id"].as_str() == Some(id)
+        && json.get("inheritsFrom").is_none()
+        && json["downloads"]["client"]["url"].is_string())
+}
+
+fn cleanup_new_directory(dir: &Path) {
+    if let Err(error) = fs::remove_dir_all(dir) {
+        warn!("清理新建实例目录 {} 失败: {}", dir.display(), error);
+    }
+}
+
+fn prepare_instance_files(
+    source: &Path,
+    dest: &Path,
+    base: &str,
+    name: &str,
+    vanilla: bool,
+) -> Result<(), LauncherError> {
+    // 默认原版实例已经由核心下载创建，不能复制到自身或在失败时清理它。
+    if source == dest {
+        return Ok(());
+    }
+    fs::create_dir(dest)?;
+    let result = write_instance_files(source, dest, base, name, vanilla);
+    if result.is_err() {
+        cleanup_new_directory(dest);
+    }
+    result
+}
+
+fn write_instance_files(
+    source: &Path,
+    dest: &Path,
+    base: &str,
+    name: &str,
+    vanilla: bool,
+) -> Result<(), LauncherError> {
+    // 基础版本本身也可能被玩家使用，只取原版核心。加载器自带 profile 并继承基础版本。
+    if vanilla {
+        let mut json: Value =
+            serde_json::from_slice(&fs::read(source.join(format!("{base}.json")))?)?;
+        let object = json
+            .as_object_mut()
+            .ok_or_else(|| LauncherError::Custom("基础版本 JSON 格式无效".into()))?;
+        object.insert("id".into(), Value::String(name.to_owned()));
+        object.remove("lastPlayed");
+        fs::copy(
+            source.join(format!("{base}.jar")),
+            dest.join(format!("{name}.jar")),
+        )?;
+        fs::write(
+            dest.join(format!("{name}.json")),
+            serde_json::to_vec_pretty(&json)?,
+        )?;
+    }
+    let metadata = serde_json::json!({ "minecraft": base });
+    fs::write(
+        dest.join("instance.json"),
+        serde_json::to_vec_pretty(&metadata)?,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_vanilla_keeps_core_and_custom_instance_only_copies_core() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("1.20.1");
+        fs::create_dir_all(base.join("saves/world")).unwrap();
+        fs::create_dir_all(base.join("mods")).unwrap();
+        fs::write(base.join("mods/old.jar"), b"mod").unwrap();
+        fs::write(base.join("saves/world/level.dat"), b"world").unwrap();
+        fs::write(base.join("instance-settings.json"), "{}").unwrap();
+        let json = r#"{"id":"1.20.1","lastPlayed":123,"mainClass":"Main"}"#;
+        fs::write(base.join("1.20.1.json"), json).unwrap();
+        fs::write(base.join("1.20.1.jar"), b"client").unwrap();
+        prepare_instance_files(&base, &base, "1.20.1", "1.20.1", true).unwrap();
+        assert_eq!(fs::read_to_string(base.join("1.20.1.json")).unwrap(), json);
+        assert_eq!(fs::read(base.join("1.20.1.jar")).unwrap(), b"client");
+
+        let dest = root.path().join("Sky");
+        prepare_instance_files(&base, &dest, "1.20.1", "Sky", true).unwrap();
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 3);
+        assert_eq!(fs::read(dest.join("Sky.jar")).unwrap(), b"client");
+        let info = super::super::scan::get_instances_sync(root.path(), true)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.name == "Sky")
+            .unwrap();
+        assert_eq!(info.version, "Sky");
+        assert_eq!(info.game_version.as_deref(), Some("1.20.1"));
+        assert!(info.last_played.is_none());
+        assert!(prepare_instance_files(&base, &dest, "1.20.1", "Sky", true).is_err());
+        assert!(dest.join("Sky.json").exists());
+    }
+
+    #[test]
+    fn retries_only_empty_or_incomplete_vanilla_core() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert!(retryable_core(dir, "1.20.1").unwrap());
+        std::fs::write(dir.join("1.20.1.jar.part"), b"partial").unwrap();
+        assert!(retryable_core(dir, "1.20.1").unwrap());
+        let profile = dir.join("1.20.1.json");
+        fs::write(&profile, r#"{"id":"other"}"#).unwrap();
+        assert!(!retryable_core(dir, "1.20.1").unwrap());
+        fs::write(
+            &profile,
+            r#"{"id":"1.20.1","downloads":{"client":{"url":"client"}}}"#,
+        )
+        .unwrap();
+        assert!(retryable_core(dir, "1.20.1").unwrap());
+        fs::write(dir.join("1.20.1.jar"), b"complete").unwrap();
+        assert!(!retryable_core(dir, "1.20.1").unwrap());
+        fs::remove_file(dir.join("1.20.1.jar")).unwrap();
+        fs::create_dir(dir.join("saves")).unwrap();
+        assert!(!retryable_core(dir, "1.20.1").unwrap());
+        assert!(profile.exists());
+        assert!(dir.join("saves").is_dir());
+    }
+
+    #[test]
+    fn failed_copy_only_cleans_the_new_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("Sky");
+        let source = root.path().join("base");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("base.json"), "{}").unwrap();
+        assert!(prepare_instance_files(&source, &dest, "base", "Sky", true).is_err());
+        assert!(!dest.exists());
+        assert!(source.join("base.json").exists());
+    }
 }

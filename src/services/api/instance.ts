@@ -1,6 +1,12 @@
 /** 实例列表与实例级操作 */
 import { invokeCommand } from '../invoke';
-import type { GameInstance, InstanceNameValidation, InstanceSettings, ModInfo } from '../../types/events';
+import type {
+  GameInstance,
+  InstanceDeletionInfo,
+  InstanceNameValidation,
+  InstanceSettings,
+  ModInfo,
+} from '../../types/events';
 import { dedupedInvoke, dedupedInvokeLong, invokeLong, withGameDirInfoInvalidation } from './internal';
 
 export const instanceApi = {
@@ -14,6 +20,10 @@ export const instanceApi = {
     loader?: { type: string; mc_version: string; loader_version: string },
   ): Promise<void> {
     return withGameDirInfoInvalidation(() => invokeLong('create_instance', { newInstanceName, baseVersionId, loader }));
+  },
+
+  async getDeletionInfo(instanceName: string): Promise<InstanceDeletionInfo> {
+    return invokeLong<InstanceDeletionInfo>('get_instance_deletion_info', { instanceName });
   },
 
   async deleteInstance(instanceName: string): Promise<void> {

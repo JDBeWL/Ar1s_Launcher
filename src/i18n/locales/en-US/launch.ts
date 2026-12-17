@@ -3,12 +3,12 @@ export default {
   launch: {
     selectInstanceFirst: 'Select an instance first',
     loginFirst: 'Set a player name or sign in with Microsoft first',
-    missingFilesTitle: 'Missing files',
+    missingFilesTitle: 'Missing or damaged files',
     missingFilesContent:
-      '{count} game file is missing. Repair it now? | {count} game files are missing. Repair them now?',
+      '{count} game file is missing or damaged. Repair it now? | {count} game files are missing or damaged. Repair them now?',
     repairDone: 'Repair complete',
     repairDoneHint: 'Files verified. Resuming launch.',
-    stillMissing: 'Launch stopped because {count} files are still missing after repair.',
+    stillMissing: 'Launch stopped because {count} files still failed verification after repair.',
     repairFailed: 'Repair failed',
     starting: 'Minecraft is starting',
     launchFailed: 'Launch failed',

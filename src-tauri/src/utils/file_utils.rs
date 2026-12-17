@@ -4,7 +4,7 @@
 
 use crate::errors::LauncherError;
 use crate::utils::verify_cache;
-use log::{debug, info, warn};
+use log::{debug, warn};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fs;
@@ -71,7 +71,7 @@ fn validate_safe_component(name: &str, label: &str, max_len: usize) -> Result<()
 /// 实例名会直接当目录名用，带路径分隔符或 `..` 就能跳出版本目录
 /// Windows 保留名大小写不敏感，且只看首个 `.` 之前的部分（`CON.txt` 同样拒绝）
 pub fn validate_instance_name(name: &str) -> InstanceNameValidation {
-    match validate_safe_component(name, "实例名称", 64) {
+    match check_new_instance_name(name) {
         Ok(()) => InstanceNameValidation {
             is_valid: true,
             error_message: None,
@@ -81,6 +81,19 @@ pub fn validate_instance_name(name: &str) -> InstanceNameValidation {
             error_message: Some(error_message),
         },
     }
+}
+
+// 旧实例仍允许读取和迁出。新建、导入、改名不能覆盖实例元数据或设置。
+fn check_new_instance_name(name: &str) -> Result<(), String> {
+    validate_safe_component(name, "实例名称", 64)?;
+    if name.eq_ignore_ascii_case("instance") || name.eq_ignore_ascii_case("instance-settings") {
+        return Err("实例名称与启动器配置文件重名，请更换名称".into());
+    }
+    Ok(())
+}
+
+pub fn validate_new_instance_name(name: &str) -> Result<(), LauncherError> {
+    check_new_instance_name(name).map_err(LauncherError::Custom)
 }
 
 pub fn validate_instance_name_or_error(name: &str) -> Result<(), LauncherError> {
@@ -319,22 +332,40 @@ pub fn verify_sha1(bytes: &[u8], expected: &str) -> bool {
 
 /// 递归拷贝目录
 ///
-/// 带缓冲的流式拷贝并按源长度预分配目标，顺手把 mtime 带过去，供指纹缓存判断
+/// 先确认目标不在源目录内，避免覆盖原文件或不断递归。
 pub fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<(), std::io::Error> {
-    fs::create_dir_all(&dst)?;
+    let src = src.as_ref();
+    let dst = dst.as_ref();
+    let source = fs::canonicalize(src)?;
+    let mut ancestor = dst;
+    while !ancestor.try_exists()? {
+        ancestor = ancestor.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        if ancestor.as_os_str().is_empty() {
+            ancestor = Path::new(".");
+        }
+    }
+    if fs::canonicalize(ancestor)?.starts_with(source) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "不能将目录复制到自身或其子目录",
+        ));
+    }
+    fs::create_dir_all(dst)?;
+    copy_directory_contents(src, dst)
+}
+
+fn copy_directory_contents(src: &Path, dst: &Path) -> std::io::Result<()> {
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let ty = entry.file_type()?;
+        let target = dst.join(entry.file_name());
         if ty.is_dir() {
-            copy_dir_all(entry.path(), dst.as_ref().join(entry.file_name()))?;
+            fs::create_dir_all(&target)?;
+            copy_directory_contents(&entry.path(), &target)?;
+        } else if ty.is_file() {
+            copy_file(&entry.path(), &target)?;
         } else {
-            let target = dst.as_ref().join(entry.file_name());
-            if ty.is_file() {
-                copy_file(&entry.path(), &target)?;
-            } else {
-                // 符号链接等特殊文件原样复制，别当成普通文件去读
-                fs::copy(entry.path(), target)?;
-            }
+            fs::copy(entry.path(), target)?;
         }
     }
     Ok(())
@@ -403,11 +434,15 @@ pub fn verify_file(
     expected_hash: Option<&str>,
     expected_size: u64,
 ) -> Result<bool, LauncherError> {
-    if !path.exists() {
+    let metadata = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    // 无校验值的 Maven 依赖也不能把零字节占位文件当成有效文件。
+    if !metadata.is_file() || (metadata.len() == 0 && expected_hash.is_none()) {
         return Ok(false);
     }
-
-    let metadata = std::fs::metadata(path)?;
     if expected_size > 0 && metadata.len() != expected_size {
         warn!(
             "文件大小不匹配: 期望 {} 字节, 实际 {} 字节",
@@ -458,28 +493,25 @@ impl Drop for TempPathGuard {
     }
 }
 
-pub fn cleanup_instance_creation(game_dir: &Path, instance_name: &str, _base_version_id: &str) {
-    info!("file_utils: 开始清理实例创建过程中的文件和目录");
-
-    let instance_dir = game_dir.join("versions").join(instance_name);
-    if instance_dir.exists() {
-        info!("file_utils: 清理实例目录: {}", instance_dir.display());
-        if let Err(e) = fs::remove_dir_all(&instance_dir) {
-            warn!("file_utils: 清理实例目录失败: {}", e);
-        } else {
-            info!("file_utils: 实例目录清理完成");
-        }
-    }
-
-    info!("file_utils: 清理完成");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn copying_a_directory_to_itself_cannot_truncate_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("client.jar");
+        fs::write(&file, "client").unwrap();
+        assert!(copy_dir_all(dir.path(), dir.path()).is_err());
+        assert!(copy_dir_all(dir.path(), dir.path().join("backup/deep")).is_err());
+        assert!(!dir.path().join("backup").exists());
+        assert_eq!(fs::read_to_string(file).unwrap(), "client");
+    }
+
+    #[test]
     fn test_valid_instance_names() {
+        assert!(!validate_instance_name("Instance").is_valid);
+        assert!(validate_new_instance_name("instance-settings").is_err());
         assert!(validate_instance_name("MyInstance").is_valid);
         assert!(validate_instance_name("my-instance-1").is_valid);
         assert!(validate_instance_name("我的实例").is_valid);

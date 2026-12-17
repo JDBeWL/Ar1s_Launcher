@@ -65,7 +65,10 @@ pub(super) fn read_instance_metadata(instance_dir: &Path) -> Option<InstanceMeta
     let content = fs::read_to_string(&meta_path).ok()?;
     let json: Value = serde_json::from_str(&content).ok()?;
 
-    let mc_version = json["minecraft"].as_str().map(String::from)?;
+    let mc_version = json["minecraft"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)?;
 
     Some(InstanceMetadata {
         minecraft: mc_version,
@@ -74,47 +77,97 @@ pub(super) fn read_instance_metadata(instance_dir: &Path) -> Option<InstanceMeta
     })
 }
 
-/// 沿 inheritsFrom 链解析真实 MC 版本：id 本身是版本号就直接用，否则读父 JSON 递归
-pub(super) fn find_real_minecraft_version(
-    version_id: &str,
-    json_value: &Value,
-    versions_dir: &Path,
-) -> Option<String> {
-    find_real_minecraft_version_at_depth(version_id, json_value, versions_dir, 0)
+/// 旧版自定义原版可能只有改名后的 id，优先使用客户端自身记录的发行版本。
+fn client_version(versions_dir: &Path, id: &str) -> Option<String> {
+    let dir = crate::utils::file_utils::version_dir(versions_dir, id).ok()?;
+    let path = dir.join(format!("{id}.jar"));
+    let file = fs::File::open(&path).ok()?;
+    // 同一原版可能被多个加载器继承，避免扫描列表时反复读取大型客户端的 ZIP 目录。
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, ClientVersion>>> =
+        std::sync::LazyLock::new(Default::default);
+    let meta = file.metadata().ok()?;
+    let modified = meta.modified().ok()?;
+    if let Ok(cache) = CACHE.lock()
+        && let Some(entry) = cache.get(&path)
+        && entry.modified == modified
+        && entry.len == meta.len()
+    {
+        return entry.version.clone();
+    }
+    let version = read_client_version(file);
+    if let Ok(mut cache) = CACHE.lock() {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(
+            path,
+            ClientVersion {
+                modified,
+                len: meta.len(),
+                version: version.clone(),
+            },
+        );
+    }
+    version
 }
 
-pub(super) fn find_real_minecraft_version_at_depth(
-    version_id: &str,
-    json_value: &Value,
-    versions_dir: &Path,
-    depth: usize,
-) -> Option<String> {
-    // 只用来填 instance.json 的元数据，遇到环形继承链时放弃即可
-    if depth > 16 {
+struct ClientVersion {
+    modified: std::time::SystemTime,
+    len: u64,
+    version: Option<String>,
+}
+
+fn read_client_version(file: fs::File) -> Option<String> {
+    let mut jar = zip::ZipArchive::new(file).ok()?;
+    let entry = jar.by_name("version.json").ok()?;
+    if entry.size() > 128 * 1024 {
         return None;
     }
-    if let Some(inherits) = json_value["inheritsFrom"].as_str() {
-        if crate::utils::minecraft::parse_mc_version(inherits).is_some() {
-            return Some(inherits.to_string());
+    let version: Value = serde_json::from_reader(entry).ok()?;
+    let mc = version["id"].as_str()?;
+    crate::utils::file_utils::validate_version_id_or_error(mc).ok()?;
+    Some(mc.to_string())
+}
+
+/// 版本目录名可以是任意实例别名，不能把数字开头的父目录直接当成游戏版本。
+pub(crate) fn find_real_minecraft_version(
+    name: &str,
+    json: &Value,
+    versions: &Path,
+) -> Option<String> {
+    let mut current = name.to_owned();
+    let mut profile = std::borrow::Cow::Borrowed(json);
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..=crate::utils::minecraft::MAX_INHERITS_DEPTH {
+        if !visited.insert(current.clone()) {
+            return None;
         }
-        let parent_json_path = versions_dir
-            .join(inherits)
-            .join(format!("{}.json", inherits));
-        if parent_json_path.exists()
-            && let Ok(parent_content) = fs::read_to_string(&parent_json_path)
-            && let Ok(parent_json) = serde_json::from_str::<Value>(&parent_content)
+        let dir = crate::utils::file_utils::version_dir(versions, &current).ok()?;
+        if let Some(mc) = parse_fml_arguments(&profile)
+            .2
+            .or_else(|| parse_patches(&profile).2)
+            .or_else(|| read_instance_metadata(&dir).map(|meta| meta.minecraft))
+            .filter(|mc| !mc.trim().is_empty())
         {
-            return find_real_minecraft_version_at_depth(
-                inherits,
-                &parent_json,
-                versions_dir,
-                depth + 1,
-            );
+            return Some(mc);
         }
-        Some(inherits.to_string())
-    } else {
-        Some(version_id.to_string())
+        let Some(parent) = profile["inheritsFrom"].as_str() else {
+            return client_version(versions, &current)
+                .or_else(|| profile["id"].as_str().map(str::to_owned))
+                .or(Some(current));
+        };
+        let parent_dir = crate::utils::file_utils::version_dir(versions, parent).ok()?;
+        current = parent.to_owned();
+        let path = parent_dir.join(format!("{current}.json"));
+        // 父 JSON 缺失或损坏时仍可从实例元数据或客户端读取版本。
+        profile = std::borrow::Cow::Owned(
+            fs::read(path)
+                .ok()
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or(Value::Null),
+        );
     }
+    None
 }
 
 pub(super) fn get_instances_sync(
@@ -195,19 +248,17 @@ pub(super) fn get_instances_filtered_sync(
 
                     let mut loader_type: Option<String> = None;
                     let mut loader_version: Option<String> = None;
-                    let mut game_version: Option<String> = None;
                     let mut icon_url: Option<String> = None;
 
                     if let Some(ref json) = json_value
-                        && let (Some(lt), fv, mv) = parse_fml_arguments(json)
+                        && let (Some(lt), fv, _) = parse_fml_arguments(json)
                     {
                         loader_type = Some(lt);
                         loader_version = fv;
-                        game_version = mv;
                     }
 
                     if let Some(ref json) = json_value {
-                        let (plt, plv, pgv) = parse_patches(json);
+                        let (plt, plv, _) = parse_patches(json);
                         if plt.is_some() {
                             if loader_type.is_none() {
                                 loader_type = plt;
@@ -215,16 +266,10 @@ pub(super) fn get_instances_filtered_sync(
                             if loader_version.is_none() {
                                 loader_version = plv;
                             }
-                            if game_version.is_none() {
-                                game_version = pgv;
-                            }
                         }
                     }
 
                     if let Some(meta) = read_instance_metadata(&path) {
-                        if game_version.is_none() {
-                            game_version = Some(meta.minecraft);
-                        }
                         if icon_url.is_none() {
                             icon_url = meta.icon_url;
                         }
@@ -281,14 +326,11 @@ pub(super) fn get_instances_filtered_sync(
                         }
                     }
 
-                    if game_version.is_none() {
-                        if let Some(json) = json_value.as_ref() {
-                            game_version =
-                                find_real_minecraft_version(&version_id, json, versions_dir);
-                        } else {
-                            game_version = Some(version_id.clone());
-                        }
-                    }
+                    let game_version = find_real_minecraft_version(
+                        &name,
+                        json_value.as_ref().unwrap_or(&Value::Null),
+                        versions_dir,
+                    );
 
                     if loader_type.is_none() {
                         if json_value

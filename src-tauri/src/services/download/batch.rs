@@ -17,29 +17,26 @@ use tauri::async_runtime;
 use tauri::{Emitter, Listener, Window};
 use tokio::sync::Mutex;
 
-/// 取消标志跨下载会话保留，不会随单次下载结束销毁
-static CANCEL_FLAG: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+// 新操作只能替换已取消的标志，不能让旧任务恢复运行。
+static CANCEL_FLAG: std::sync::LazyLock<std::sync::Mutex<Arc<AtomicBool>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Arc::new(AtomicBool::new(false))));
 
-fn get_cancel_flag() -> Arc<AtomicBool> {
+pub(super) fn nested_cancel_flag() -> Arc<AtomicBool> {
     CANCEL_FLAG
-        .get_or_init(|| Arc::new(AtomicBool::new(false)))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
         .clone()
 }
 
-/// 下载执行层只读取取消状态；新操作的重置由顶层入口负责
-fn nested_cancel_flag() -> Arc<AtomicBool> {
-    get_cancel_flag()
-}
-
-/// 只在新下载开始时重置；中途清标志会让取消失效
 pub fn reset_cancel_flag() {
-    if let Some(flag) = CANCEL_FLAG.get() {
-        flag.store(false, Ordering::Release);
+    let mut flag = CANCEL_FLAG.lock().unwrap_or_else(|err| err.into_inner());
+    if flag.load(Ordering::Acquire) {
+        *flag = Arc::new(AtomicBool::new(false));
     }
 }
 
 pub fn set_cancel_flag() {
-    get_cancel_flag().store(true, Ordering::Release);
+    nested_cancel_flag().store(true, Ordering::Release);
 }
 
 /// 批量下载执行层；调用方必须在新操作入口重置取消标志
@@ -47,6 +44,25 @@ pub async fn download_all_files(
     jobs: Vec<DownloadJob>,
     window: &Window,
 ) -> Result<(), LauncherError> {
+    download_batch(jobs, window, nested_cancel_flag(), None).await
+}
+
+pub(super) fn check_cancelled(cancel: &AtomicBool) -> Result<(), LauncherError> {
+    if cancel.load(Ordering::Acquire) {
+        Err(LauncherError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) async fn download_batch(
+    jobs: Vec<DownloadJob>,
+    window: &Window,
+    global_cancel: Arc<AtomicBool>,
+    staging: Option<(&std::path::Path, &std::path::Path)>,
+) -> Result<(), LauncherError> {
+    check_cancelled(&global_cancel)?;
+    let expected = jobs.len() as u64;
     let config = load_config()?;
     // 旧配置或手改配置可能是 0 或超过上限；Semaphore::new(0) 会让所有任务永久等许可
     let threads = (config.download_threads as usize).clamp(
@@ -59,8 +75,7 @@ pub async fn download_all_files(
     let game_dir = std::path::PathBuf::from(&config.game_dir);
     let lock_dir = crate::services::instance::lock_dir(&game_dir);
     let state_dir = lock_dir.join("download_state");
-    std::fs::create_dir_all(&state_dir)?;
-    let state_file = state_dir.join(manifest_name(&jobs));
+    let state_file = state_dir.join(manifest_name(&jobs, staging));
 
     // 共享 assets/libraries 的目标路径是全局的，按版本加锁挡不住两个版本写同一个 .part；
     // 同一游戏目录同一时间只允许一个下载任务
@@ -70,6 +85,7 @@ pub async fn download_all_files(
     )
     .await?;
 
+    std::fs::create_dir_all(&state_dir)?;
     let total_size: u64 = jobs.iter().map(|j| j.size).sum();
     let mut filtered_jobs = jobs;
     order_jobs_for_dispatch(&mut filtered_jobs);
@@ -79,29 +95,16 @@ pub async fn download_all_files(
         DownloadState::load_from_file(&state_file).unwrap_or_default(),
     ));
 
-    let global_cancel = nested_cancel_flag();
-
     let state = Arc::new(AtomicBool::new(true));
-    let was_cancelled = Arc::new(AtomicBool::new(false));
     let error_occurred = Arc::new(tokio::sync::Mutex::new(None::<String>));
 
     // 监听必须在预校验之前就位：预校验要读几百个文件，这段时间也得能取消
     let state_clone = state.clone();
-    let was_cancelled_clone = was_cancelled.clone();
-    let download_state_clone = download_state.clone();
-    let state_file_clone = state_file.clone();
+    let cancel = global_cancel.clone();
     let listener_id = window.listen("cancel-download", move |_| {
-        if state_clone.swap(false, Ordering::AcqRel) {
-            was_cancelled_clone.store(true, Ordering::Release);
-            // 取消时立即保存状态，供下次续传
-            let download_state = download_state_clone.clone();
-            let state_file = state_file_clone.clone();
-            std::thread::spawn(move || {
-                if let Ok(mut state) = download_state.try_lock() {
-                    let _ = state.save_to_file(&state_file);
-                }
-            });
-        }
+        // 只有调度器在退出前统一写状态，避免异步回调在重试成功后重建旧清单。
+        cancel.store(true, Ordering::Release);
+        state_clone.store(false, Ordering::Release);
     });
 
     // 已在盘上的文件先单独核一遍，不占下载槽位
@@ -126,6 +129,7 @@ pub async fn download_all_files(
         let _ = std::fs::remove_file(&state_file);
         // 全都已经在盘上且校验通过，没有要下的
         window.unlisten(listener_id);
+        check_cancelled(&global_cancel)?;
         emit_completed_progress(window, total_size, total_size);
         return Ok(());
     }
@@ -149,8 +153,13 @@ pub async fn download_all_files(
         total_size,
     );
 
-    let state_saver_handle =
-        spawn_state_saver(download_state.clone(), state_file.clone(), state.clone());
+    let saver_done = Arc::new(tokio::sync::Notify::new());
+    let state_saver_handle = spawn_state_saver(
+        download_state.clone(),
+        state_file.clone(),
+        state.clone(),
+        saver_done.clone(),
+    );
 
     // 大文件单独限流：几个几百 MB 的 jar 会长期占住槽位，小文件只能干等；分成两个池子
     let large_slots = (threads / 4).max(1).min(threads);
@@ -197,6 +206,7 @@ pub async fn download_all_files(
     }
 
     state.store(false, Ordering::Release);
+    saver_done.notify_one();
     let reporter_result = reporter_handle.await;
     let saver_result = state_saver_handle.await;
 
@@ -233,7 +243,7 @@ pub async fn download_all_files(
     // 这一轮校验过的文件指纹落盘，下次安装同一版本可跳过整盘哈希
     crate::utils::file_utils::flush_verify_cache();
 
-    if was_cancelled.load(Ordering::Acquire) {
+    if global_cancel.load(Ordering::Acquire) {
         emit_cancelled_progress(window, bytes_downloaded.load(Ordering::Relaxed), total_size);
         return Err(LauncherError::Cancelled);
     }
@@ -275,7 +285,13 @@ pub async fn download_all_files(
         );
     }
 
-    if failed_list.is_empty() {
+    ensure_complete(
+        &global_cancel,
+        expected,
+        files_downloaded.load(Ordering::Relaxed),
+        failed_list.len(),
+    )?;
+    {
         let _ = std::fs::remove_file(&state_file);
         if let Ok(entries) = std::fs::read_dir(&state_dir)
             && entries.count() == 0
@@ -289,20 +305,49 @@ pub async fn download_all_files(
     Ok(())
 }
 
+fn ensure_complete(
+    cancel: &AtomicBool,
+    expected: u64,
+    completed: u64,
+    failed: usize,
+) -> Result<(), LauncherError> {
+    check_cancelled(cancel)?;
+    if failed != 0 || completed != expected {
+        return Err(LauncherError::Custom(format!(
+            "下载未完成：已完成 {completed}/{expected}，失败 {failed}"
+        )));
+    }
+    Ok(())
+}
+
 /// 大文件先派发，尾部由大量小文件收尾，避免最后几个大文件把并发槽拖住
 fn order_jobs_for_dispatch(jobs: &mut [DownloadJob]) {
     jobs.sort_by_key(|job| std::cmp::Reverse(job.size));
 }
 
 // 以排序后的清单隔离任务，同一批次调整调度顺序不影响续传。
-fn manifest_name(jobs: &[DownloadJob]) -> String {
+fn manifest_name(
+    jobs: &[DownloadJob],
+    staging: Option<(&std::path::Path, &std::path::Path)>,
+) -> String {
     use sha2::{Digest, Sha256};
     let mut entries: Vec<_> = jobs
         .iter()
         .map(|job| {
             let mut hash = Sha256::new();
+            // 只有临时版本目录里的任务改用最终路径，库和资源仍按实际路径区分。
+            let logical = staging.and_then(|(dir, target)| {
+                job.path
+                    .strip_prefix(dir)
+                    .ok()
+                    .map(|relative| target.join(relative))
+            });
             for field in [
-                job.path.as_os_str().as_encoded_bytes(),
+                logical
+                    .as_ref()
+                    .unwrap_or(&job.path)
+                    .as_os_str()
+                    .as_encoded_bytes(),
                 job.url.as_bytes(),
                 job.hash.as_deref().unwrap_or_default().as_bytes(),
             ] {
@@ -467,12 +512,16 @@ fn spawn_state_saver(
     download_state: Arc<Mutex<DownloadState>>,
     state_file: std::path::PathBuf,
     running: Arc<AtomicBool>,
+    done: Arc<tokio::sync::Notify>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     let save_interval = Duration::from_secs(30);
 
     async_runtime::spawn(async move {
         while running.load(Ordering::Acquire) {
-            tokio::time::sleep(save_interval).await;
+            tokio::select! {
+                _ = done.notified() => break,
+                _ = tokio::time::sleep(save_interval) => {}
+            }
             if !running.load(Ordering::Acquire) {
                 break;
             }
@@ -667,10 +716,7 @@ fn emit_completed_progress(window: &Window, bytes: u64, total: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        get_cancel_flag, nested_cancel_flag, order_jobs_for_dispatch, reset_cancel_flag,
-        set_cancel_flag,
-    };
+    use super::{nested_cancel_flag, order_jobs_for_dispatch, reset_cancel_flag, set_cancel_flag};
     use crate::models::DownloadJob;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -679,7 +725,7 @@ mod tests {
     static CANCEL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn cancel_is_set() -> bool {
-        get_cancel_flag().load(Ordering::Acquire)
+        nested_cancel_flag().load(Ordering::Acquire)
     }
 
     fn job(size: u64) -> DownloadJob {
@@ -727,22 +773,57 @@ mod tests {
     #[test]
     fn manifest_is_stable_and_scoped_to_content_and_target() {
         let mut jobs = vec![job(1), job(2)];
-        let name = super::manifest_name(&jobs);
+        let name = super::manifest_name(&jobs, None);
         jobs.reverse();
-        assert_eq!(name, super::manifest_name(&jobs));
+        assert_eq!(name, super::manifest_name(&jobs, None));
         jobs[0].hash = Some("changed".into());
-        assert_ne!(name, super::manifest_name(&jobs));
+        assert_ne!(name, super::manifest_name(&jobs, None));
         jobs[0].hash = None;
         jobs[0].path = "other.jar".into();
-        assert_ne!(name, super::manifest_name(&jobs));
+        assert_ne!(name, super::manifest_name(&jobs, None));
+    }
+
+    #[test]
+    fn retries_share_manifest_only_for_the_same_final_target() {
+        let versions = tempfile::tempdir().unwrap();
+        let target = versions.path().join("1.20.1");
+        let key = |dest: &std::path::Path| {
+            let stage = tempfile::tempdir_in(versions.path()).unwrap();
+            let mut client = job(1024);
+            client.path = stage.path().join("1.20.1.jar");
+            super::manifest_name(&[client, job(3)], Some((stage.path(), dest)))
+        };
+        let mut installed = job(1024);
+        installed.path = target.join("1.20.1.jar");
+        let expected = super::manifest_name(&[installed, job(3)], None);
+        assert_eq!(key(&target), expected);
+        assert_eq!(key(&target), expected);
+        assert_ne!(key(&versions.path().join("alias")), expected);
+    }
+
+    #[test]
+    fn cancelled_or_partially_dispatched_batch_cannot_succeed() {
+        let flag = super::AtomicBool::new(false);
+        assert!(super::ensure_complete(&flag, 1, 0, 0).is_err());
+        assert!(super::ensure_complete(&flag, 1, 1, 1).is_err());
+        assert!(super::ensure_complete(&flag, 1, 1, 0).is_ok());
+        flag.store(true, Ordering::Release);
+        for completed in [0, 1] {
+            assert!(
+                super::ensure_complete(&flag, 1, completed, 0)
+                    .unwrap_err()
+                    .is_cancelled()
+            );
+        }
     }
 
     #[test]
     fn test_new_session_resets_previous_cancellation() {
         let _guard = CANCEL_TEST_LOCK.lock().unwrap();
+        let old = nested_cancel_flag();
         set_cancel_flag();
-
         reset_cancel_flag();
+        assert!(old.load(Ordering::Acquire));
 
         assert!(!cancel_is_set());
     }

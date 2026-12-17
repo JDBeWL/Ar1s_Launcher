@@ -16,18 +16,23 @@ mod lifecycle;
 mod maintenance;
 mod mods;
 mod scan;
+pub(crate) use scan::find_real_minecraft_version;
 
 #[cfg(test)]
 mod tests;
 
 pub use create::create_instance;
-pub use lifecycle::{delete_instance, launch_instance, open_instance_folder, rename_instance};
+pub use lifecycle::{
+    DeletionInfo, delete_instance, get_deletion_info, launch_instance, open_instance_folder,
+    rename_instance,
+};
 pub use maintenance::{migrate_legacy_state, migrate_legacy_state_once, prune_stale_run_locks};
 pub use mods::{ModInfo, delete_instance_mod, get_instance_mods, set_mod_enabled};
 pub use scan::{get_instance_info, get_instances};
 
 use crate::errors::LauncherError;
 use crate::services::config;
+use crate::utils::file_lock::{self, FileLock};
 use crate::utils::file_utils::{InstanceNameValidation, validate_instance_name};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -63,16 +68,46 @@ fn run_lock_path(game_dir: &Path, instance_name: &str) -> PathBuf {
     lock_dir(game_dir).join(format!("run-{}.lock", instance_name))
 }
 
-/// 游戏进程运行期间由监控线程持有；共享锁允许同一实例同时启动多次
+/// 始终锁住实例本身，关闭隔离时再锁住共享工作目录。切换隔离设置也不会丢掉实例保护。
+pub(crate) type RunLocks = (FileLock, Option<FileLock>);
+
+fn shared_content_lock(game_dir: &Path) -> PathBuf {
+    lock_dir(game_dir).join("shared-content.lock")
+}
+
 pub(crate) async fn acquire_run_shared_lock(
     game_dir: &Path,
     instance_name: &str,
-) -> Result<crate::utils::file_lock::FileLock, LauncherError> {
-    crate::utils::file_lock::acquire_shared_async(
+    isolated: bool,
+) -> Result<RunLocks, LauncherError> {
+    let instance = file_lock::acquire_shared_async(
         &run_lock_path(game_dir, instance_name),
         INSTANCE_LOCK_TIMEOUT,
     )
-    .await
+    .await?;
+    let content = if isolated {
+        None
+    } else {
+        Some(
+            file_lock::acquire_shared_async(&shared_content_lock(game_dir), INSTANCE_LOCK_TIMEOUT)
+                .await?,
+        )
+    };
+    Ok((instance, content))
+}
+
+pub(crate) async fn acquire_save_lock(
+    game_dir: &Path,
+    instance_name: &str,
+    isolated: bool,
+) -> Result<RunLocks, LauncherError> {
+    let instance = acquire_run_lock(game_dir, instance_name).await?;
+    let content = if isolated {
+        None
+    } else {
+        Some(file_lock::acquire_async(&shared_content_lock(game_dir), INSTANCE_LOCK_TIMEOUT).await?)
+    };
+    Ok((instance, content))
 }
 
 /// 删除/重命名独占运行锁，确认没有游戏进程还在跑

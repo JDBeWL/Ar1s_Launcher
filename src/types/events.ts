@@ -67,6 +67,12 @@ export interface MemoryStats {
   memory_usage_percent: number;
 }
 
+export interface InstanceDeletionInfo {
+  worlds: number;
+  backups: number;
+  bytes: number;
+}
+
 // 对应后端 InstanceInfo，camelCase
 export interface GameInstance {
   id: string;

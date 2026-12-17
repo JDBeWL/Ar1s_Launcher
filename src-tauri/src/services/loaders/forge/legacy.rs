@@ -14,6 +14,7 @@ pub(crate) async fn manual_install_old_forge(
     installer_path: &Path,
     game_dir: &Path,
     forge_version: &ForgeVersion,
+    version_id: &str,
 ) -> Result<(), LauncherError> {
     info!("Forge: 开始手动安装旧版本 Forge");
 
@@ -47,8 +48,7 @@ pub(crate) async fn manual_install_old_forge(
         }
     }
 
-    let version_id = get_forge_version_id(&forge_version.mcversion, &forge_version.version);
-    let version_dir = game_dir.join("versions").join(&version_id);
+    let version_dir = game_dir.join("versions").join(version_id);
     fs::create_dir_all(&version_dir)?;
 
     let mut version_info = profile

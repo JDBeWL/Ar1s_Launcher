@@ -35,7 +35,7 @@ use crate::services::cf_modpack_format::{self};
 use crate::services::curseforge::{CfManualFile, CfResource, CurseForgeService};
 use crate::services::modpack_format::{self, ModrinthIndexFile};
 use crate::services::{config, modrinth};
-use crate::utils::file_utils::validate_instance_name_or_error;
+use crate::utils::file_utils::validate_new_instance_name;
 use log::warn;
 use std::fs;
 use std::path::PathBuf;
@@ -123,7 +123,7 @@ impl ModpackInstaller {
         window: &tauri::Window,
     ) -> Result<(), LauncherError> {
         reset_modpack_cancel_flag();
-        validate_instance_name_or_error(&options.instance_name)?;
+        validate_new_instance_name(&options.instance_name)?;
 
         let config = config::load_config()?;
         let targets = build_targets(&config, &options.instance_name)?;
@@ -156,7 +156,7 @@ impl ModpackInstaller {
         window: &tauri::Window,
     ) -> Result<Vec<CfManualFile>, LauncherError> {
         reset_modpack_cancel_flag();
-        validate_instance_name_or_error(&options.instance_name)?;
+        validate_new_instance_name(&options.instance_name)?;
 
         let config = config::load_config()?;
         let targets = build_targets(&config, &options.instance_name)?;
@@ -195,7 +195,7 @@ impl ModpackInstaller {
         window: &tauri::Window,
     ) -> Result<Vec<CfManualFile>, LauncherError> {
         reset_modpack_cancel_flag();
-        validate_instance_name_or_error(&options.instance_name)?;
+        validate_new_instance_name(&options.instance_name)?;
 
         let archive_path = PathBuf::from(&options.file_path);
         validate_local_archive(&archive_path)?;

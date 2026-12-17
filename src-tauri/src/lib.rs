@@ -76,6 +76,7 @@ pub fn run() {
             controllers::instance_controller::check_instance_name_available,
             controllers::instance_controller::create_instance,
             controllers::instance_controller::get_instances,
+            controllers::instance_controller::get_instance_deletion_info,
             controllers::instance_controller::delete_instance,
             controllers::instance_controller::rename_instance,
             controllers::instance_controller::open_instance_folder,

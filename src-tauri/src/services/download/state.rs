@@ -36,6 +36,7 @@ impl DownloadState {
             .and_then(|content| serde_json::from_str(&content).ok())
     }
 
+    #[cfg(test)]
     pub fn save_to_file(&mut self, path: &std::path::Path) -> Result<(), std::io::Error> {
         let content = self.to_json()?;
         std::fs::write(path, content)?;

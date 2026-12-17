@@ -268,3 +268,148 @@ fn test_mod_metadata_ignores_placeholder_only_metadata() {
 
     assert_eq!(read_mod_metadata(&path), (None, None));
 }
+
+#[tokio::test]
+async fn shared_world_is_locked_across_instances_until_the_last_game_exits() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = temp.path();
+    let a = super::acquire_run_shared_lock(game, "A", false)
+        .await
+        .unwrap();
+    let b = super::acquire_run_shared_lock(game, "B", false)
+        .await
+        .unwrap();
+    drop(a);
+    // 隔离目录与共享目录互不影响。
+    drop(super::acquire_save_lock(game, "C", true).await.unwrap());
+    assert!(matches!(
+        super::acquire_save_lock(game, "C", false).await,
+        Err(crate::errors::LauncherError::Busy(_))
+    ));
+    drop(b);
+    let restore = super::acquire_save_lock(game, "C", false).await.unwrap();
+    assert!(
+        crate::utils::file_lock::acquire_shared(
+            &super::shared_content_lock(game),
+            std::time::Duration::from_millis(50)
+        )
+        .is_err()
+    );
+    drop(restore);
+    assert!(
+        super::acquire_run_shared_lock(game, "A", false)
+            .await
+            .is_ok()
+    );
+}
+
+#[test]
+fn rename_rejects_invalid_json_and_rolls_back_failed_directory_move() {
+    use super::lifecycle::rename_instance_files;
+    let tmp = tempfile::tempdir().unwrap();
+    let versions = tmp.path();
+    let dir = versions.join("1.20.1");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("1.20.1.json");
+    fs::write(&path, "{").unwrap();
+    fs::write(dir.join("1.20.1.jar"), b"client").unwrap();
+    assert!(rename_instance_files(versions, "1.20.1", "Sky").is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    let original = r#"{ "id": "1.20.1" }"#;
+    fs::write(&path, original).unwrap();
+    let dest = versions.join("Sky");
+    fs::write(&dest, "occupied").unwrap();
+    assert!(rename_instance_files(versions, "1.20.1", "Sky").is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(fs::read(dir.join("1.20.1.jar")).unwrap(), b"client");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "occupied");
+    fs::remove_file(dest).unwrap();
+    fs::write(dir.join("Sky.json"), "unrelated").unwrap();
+    assert!(rename_instance_files(versions, "1.20.1", "Sky").is_err());
+    assert_eq!(
+        fs::read_to_string(dir.join("Sky.json")).unwrap(),
+        "unrelated"
+    );
+    fs::remove_file(dir.join("Sky.json")).unwrap();
+    rename_instance_files(versions, "1.20.1", "Sky").unwrap();
+    let list = get_instances_sync(versions, true).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].version, "Sky");
+    assert_eq!(list[0].game_version.as_deref(), Some("1.20.1"));
+    assert!(versions.join("Sky/Sky.jar").exists());
+    assert!(!versions.join("Sky/1.20.1.json").exists());
+}
+
+#[test]
+fn deletion_counts_only_files_in_the_target_instance() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("versions/Sky");
+    for path in [
+        "saves/Local/level.dat",
+        ".ar1s/save-backups/Local/first.zip",
+        ".ar1s/save-backups/Old/second.zip",
+        "mods/tool.jar",
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"data").unwrap();
+    }
+    fs::create_dir_all(temp.path().join("saves/Shared")).unwrap();
+    fs::write(temp.path().join("saves/Shared/level.dat"), b"shared").unwrap();
+    let info = super::lifecycle::deletion_info_in(&dir).unwrap();
+    assert_eq!((info.worlds, info.backups, info.bytes), (1, 2, 16));
+}
+
+#[test]
+fn legacy_vanilla_version_is_recovered_from_the_client_and_survives_rename() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dir = root.join("Sky");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("Sky.json"),
+        r#"{"id":"Sky","mainClass":"net.minecraft.client.main.Main"}"#,
+    )
+    .unwrap();
+    let file = fs::File::create(dir.join("Sky.jar")).unwrap();
+    let mut zip = zip::ZipWriter::new(file);
+    zip.start_file("version.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(br#"{"id":"1.20.1"}"#).unwrap();
+    drop(zip.finish().unwrap());
+    let list = get_instances_sync(root, true).unwrap();
+    assert_eq!(list[0].game_version.as_deref(), Some("1.20.1"));
+    super::lifecycle::rename_instance_files(root, "Sky", "NewSky").unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("NewSky/instance.json")).unwrap()).unwrap();
+    assert_eq!(metadata["minecraft"], "1.20.1");
+}
+
+#[test]
+fn scan_follows_numeric_loader_parent_and_recovers_metadata_on_parse_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (name, content) in [
+        ("Sky", r#"{"id":"Sky","inheritsFrom":"1.20.1-Fabric"}"#),
+        (
+            "1.20.1-Fabric",
+            r#"{"id":"1.20.1-Fabric","inheritsFrom":"1.20.1"}"#,
+        ),
+        ("Damaged", "{"),
+    ] {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(format!("{name}.json")), content).unwrap();
+    }
+    fs::write(
+        root.join("Damaged/instance.json"),
+        r#"{"minecraft":"1.21.1"}"#,
+    )
+    .unwrap();
+    let instances = get_instances_sync(root, true).unwrap();
+    for (name, expected) in [("Sky", "1.20.1"), ("Damaged", "1.21.1")] {
+        let instance = instances.iter().find(|item| item.name == name).unwrap();
+        assert_eq!(instance.game_version.as_deref(), Some(expected));
+    }
+}

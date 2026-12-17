@@ -126,7 +126,7 @@ pub fn spawn_and_monitor_process(
     instance_dir: PathBuf,
     launch_ctx: LaunchContext,
     window: tauri::Window,
-    run_lock: crate::utils::file_lock::FileLock,
+    run_lock: crate::services::instance::RunLocks,
 ) -> Result<(), LauncherError> {
     let mut command = Command::new(java_path);
     command.args(&final_args);
@@ -183,7 +183,7 @@ fn spawn_monitor_thread(
     working_dir: std::path::PathBuf,
     history: LaunchHistory,
     launch_ctx: crash_diagnosis::LaunchContext,
-    run_lock: crate::utils::file_lock::FileLock,
+    run_lock: crate::services::instance::RunLocks,
 ) {
     let stdout = child.stdout.take().expect("Failed to open stdout");
     let stderr = child.stderr.take().expect("Failed to open stderr");
@@ -346,7 +346,7 @@ fn wait_for_process_with_timeout(
 fn wait_for_process_holding_lock(
     child: &mut Child,
     timeout: Duration,
-    run_lock: crate::utils::file_lock::FileLock,
+    run_lock: crate::services::instance::RunLocks,
 ) -> Result<Option<ExitStatus>, std::io::Error> {
     let _run_lock = run_lock;
     wait_for_process_with_timeout(child, timeout)
@@ -832,7 +832,8 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
             .unwrap();
 
         let status =
-            wait_for_process_holding_lock(&mut child, Duration::from_secs(10), lock).unwrap();
+            wait_for_process_holding_lock(&mut child, Duration::from_secs(10), (lock, None))
+                .unwrap();
         assert!(status.is_some());
 
         // 运行锁要在 flush 日志、join 超时线程之前释放，否则关掉游戏后短时间内无法重开

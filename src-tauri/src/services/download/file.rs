@@ -837,8 +837,12 @@ async fn verify_downloaded(
 ) -> Result<Option<String>, LauncherError> {
     let actual_size = tokio::fs::metadata(tmp_path).await?.len();
 
-    if job.size > 0 && actual_size != job.size {
-        let reason = format!("expected {} bytes, got {}", job.size, actual_size);
+    if (job.size > 0 && actual_size != job.size) || (actual_size == 0 && job.hash.is_none()) {
+        let reason = if job.size == 0 {
+            "empty download".to_string()
+        } else {
+            format!("expected {} bytes, got {}", job.size, actual_size)
+        };
         let _ = tokio::fs::remove_file(tmp_path).await;
         warn!("下载校验失败: {} ({})", tmp_path.display(), reason);
         return Err(LauncherError::Custom(format!(

@@ -80,7 +80,7 @@ pub async fn test_proxy(settings: ProxySettings) -> Result<ProxyTestResult, Laun
     crate::services::proxy::test_connection(settings).await
 }
 
-/// 逐个检查版本 JSON、客户端 jar 与几百个库文件是否存在，全是同步 stat
+/// 预检包含资源索引解析和文件校验，在阻塞线程池执行
 #[tauri::command]
 pub async fn validate_version_files(version_id: String) -> Result<Vec<String>, LauncherError> {
     run_blocking(move || {

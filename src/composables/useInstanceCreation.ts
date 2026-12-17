@@ -97,15 +97,21 @@ export function useInstanceCreation() {
     }
   }
 
+  let availableLoadersSeq = 0;
+
   async function fetchAvailableLoaders() {
-    if (!selectedVersion.value) {
-      availableLoaders.value = null;
+    const seq = ++availableLoadersSeq;
+    const version = selectedVersion.value;
+    availableLoaders.value = null;
+    if (!version) {
+      loadingAvailableLoaders.value = false;
       return;
     }
 
     loadingAvailableLoaders.value = true;
     try {
-      const loaders = await api.loader.getAvailableLoaders(selectedVersion.value.id);
+      const loaders = await api.loader.getAvailableLoaders(version.id);
+      if (seq !== availableLoadersSeq) return;
       availableLoaders.value = loaders;
 
       if (selectedModLoaderType.value !== 'None') {
@@ -115,10 +121,11 @@ export function useInstanceCreation() {
         }
       }
     } catch (error) {
+      if (seq !== availableLoadersSeq) return;
       logError('Failed to fetch available loaders', error, 'useInstanceCreation');
       availableLoaders.value = null;
     } finally {
-      loadingAvailableLoaders.value = false;
+      if (seq === availableLoadersSeq) loadingAvailableLoaders.value = false;
     }
   }
 
@@ -130,6 +137,7 @@ export function useInstanceCreation() {
     if (!selectedVersion.value || !selectedModLoaderType.value || selectedModLoaderType.value === 'None') {
       // 提前返回也要作废在途请求，否则它后到会把刚清空的状态又填回去
       ++modLoaderVersionsSeq;
+      loadingModLoaderVersions.value = false;
       modLoaderVersions.value = [];
       selectedModLoaderVersion.value = null;
       return;
@@ -137,6 +145,7 @@ export function useInstanceCreation() {
 
     const seq = ++modLoaderVersionsSeq;
     loadingModLoaderVersions.value = true;
+    modLoaderVersions.value = [];
     selectedModLoaderVersion.value = null;
 
     try {
@@ -187,7 +196,9 @@ export function useInstanceCreation() {
     fetchModLoaderVersions();
   });
 
-  async function validateInstanceName(name: string): Promise<boolean> {
+  let nameSeq = 0;
+  async function validateInstanceName(name: string): Promise<boolean | undefined> {
+    const seq = ++nameSeq;
     if (!name) {
       instanceNameError.value = null;
       return true; // 空名称会使用默认名称
@@ -195,6 +206,7 @@ export function useInstanceCreation() {
 
     try {
       const result = await api.instance.validateInstanceName(name);
+      if (seq !== nameSeq) return undefined;
       if (!result.is_valid) {
         instanceNameError.value = result.error_message;
         return false;
@@ -202,6 +214,7 @@ export function useInstanceCreation() {
       instanceNameError.value = null;
       return true;
     } catch (error) {
+      if (seq !== nameSeq) return undefined;
       logError('Failed to validate instance name', error, 'useInstanceCreation');
       instanceNameError.value = translate('customInstall.validateFailed');
       return false;
@@ -209,12 +222,18 @@ export function useInstanceCreation() {
   }
 
   const debouncedValidate = useDebounceFn((name: string) => {
-    validateInstanceName(name);
+    if (name === instanceName.value) void validateInstanceName(name.trim());
   }, 300);
 
-  watch(instanceName, (newName) => {
-    debouncedValidate.call(newName);
-  });
+  watch(
+    instanceName,
+    (newName) => {
+      ++nameSeq;
+      instanceNameError.value = null;
+      if (newName.trim()) debouncedValidate.call(newName);
+    },
+    { flush: 'sync' },
+  );
 
   const installProgressSub = useEventSubscription<InstallProgressPayload>('instance-install-progress', (event) => {
     const progressData = event.payload;
@@ -240,30 +259,41 @@ export function useInstanceCreation() {
     }
   });
 
-  async function createInstance() {
+  async function createInstance(): Promise<boolean> {
+    if (installing.value) return false;
     const notificationStore = useNotificationStore();
 
     if (!selectedVersion.value) {
       notificationStore.warning(translate('customInstall.selectVersionFirstToast'));
-      return;
+      return false;
     }
 
-    const finalInstanceName = instanceName.value || defaultInstanceName.value;
+    const finalInstanceName = instanceName.value.trim() || defaultInstanceName.value;
     if (!finalInstanceName) {
       notificationStore.warning(translate('customInstall.nameRequired'));
-      return;
+      return false;
     }
 
+    // 名称校验与事件订阅都会等待异步结果，固定本次点击时的版本与加载器。
+    const mcVersion = selectedVersion.value.id;
+    const loaderType = selectedModLoaderType.value;
+    const loaderVersion = selectedModLoaderVersion.value?.version;
+    if (loaderType !== 'None' && !loaderVersion) return false;
+
+    installing.value = true;
+    debouncedValidate.cancel();
     const isValid = await validateInstanceName(finalInstanceName);
     if (!isValid) {
+      installing.value = false;
+      // 输入已经改变，旧请求作废，不能把它当作当前输入的校验错误。
+      if (isValid === undefined) return false;
       notificationStore.warning(
         translate('customInstall.nameInvalid'),
         instanceNameError.value || translate('customInstall.nameInvalidHint'),
       );
-      return;
+      return false;
     }
 
-    installing.value = true;
     showProgress.value = true;
     progressValue.value = 0;
     progressIndeterminate.value = true;
@@ -273,56 +303,15 @@ export function useInstanceCreation() {
       // 订阅失败也要走 catch/finally，别把 installing 和进度层一直卡住
       await installProgressSub.subscribe();
 
-      const payload: {
-        newInstanceName: string;
-        baseVersionId: string;
-        loader?: LoaderPayload;
-      } = {
-        newInstanceName: finalInstanceName,
-        baseVersionId: selectedVersion.value.id,
-      };
-
-      if (selectedModLoaderVersion.value && selectedModLoaderType.value !== 'None') {
-        const mcVersion = selectedVersion.value.id;
-        // ForgeVersion 和 LoaderVersionInfo 都有 version 字段
-        const loaderVersion =
-          'version' in selectedModLoaderVersion.value
-            ? selectedModLoaderVersion.value.version
-            : String(selectedModLoaderVersion.value);
-
-        switch (selectedModLoaderType.value) {
-          case 'Forge':
-            payload.loader = {
-              type: 'forge',
+      const loader: LoaderPayload | undefined =
+        loaderType !== 'None' && loaderVersion
+          ? {
+              type: loaderType.toLowerCase() as LoaderPayload['type'],
               mc_version: mcVersion,
               loader_version: loaderVersion,
-            };
-            break;
-          case 'Fabric':
-            payload.loader = {
-              type: 'fabric',
-              mc_version: mcVersion,
-              loader_version: loaderVersion,
-            };
-            break;
-          case 'Quilt':
-            payload.loader = {
-              type: 'quilt',
-              mc_version: mcVersion,
-              loader_version: loaderVersion,
-            };
-            break;
-          case 'NeoForge':
-            payload.loader = {
-              type: 'neoforge',
-              mc_version: mcVersion,
-              loader_version: loaderVersion,
-            };
-            break;
-        }
-      }
-
-      await api.instance.createInstance(finalInstanceName, selectedVersion.value.id, payload.loader);
+            }
+          : undefined;
+      await api.instance.createInstance(finalInstanceName, mcVersion, loader);
 
       progressValue.value = 0;
       progressText.value = translate('customInstall.validatingFiles');
@@ -347,6 +336,15 @@ export function useInstanceCreation() {
           await downloadProgressSub.subscribe();
           const mirror = settingsStore.downloadMirror || undefined;
           await api.version.downloadVersion(finalInstanceName, mirror);
+          progressText.value = translate('customInstall.validatingFiles');
+          const remaining = await api.version.validateVersionFiles(finalInstanceName);
+          if (remaining.length) {
+            completionFailed = true;
+            notificationStore.warning(
+              translate('customInstall.createdIncomplete'),
+              translate('customInstall.createdIncompleteHint'),
+            );
+          }
         } catch (error) {
           completionFailed = true;
           logError('Failed to complete instance files', error, 'useInstanceCreation');
@@ -359,28 +357,30 @@ export function useInstanceCreation() {
         }
       }
 
-      if (!completionFailed) {
-        notificationStore.success(
-          translate('customInstall.createSuccess'),
-          validationFailed
-            ? translate('customInstall.createdUnvalidated', { name: finalInstanceName })
-            : translate('customInstall.createdValidated', { name: finalInstanceName }),
+      if (validationFailed) {
+        notificationStore.warning(
+          translate('customInstall.createdIncomplete'),
+          translate('customInstall.createdUnvalidated', { name: finalInstanceName }),
         );
+        return false;
       }
-
-      showProgress.value = false;
-      installing.value = false;
+      if (completionFailed) return false;
+      notificationStore.success(
+        translate('customInstall.createSuccess'),
+        translate('customInstall.createdValidated', { name: finalInstanceName }),
+      );
+      return true;
     } catch (error) {
       logError('Failed to create instance', error, 'useInstanceCreation');
       progressText.value = translate('customInstall.installFailedText');
       progressIndeterminate.value = false;
-      installing.value = false;
-
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      showProgress.value = false;
 
       notificationStore.error(translate('customInstall.createFailed'), getErrorMessage(error), true);
+      return false;
     } finally {
+      showProgress.value = false;
+      installing.value = false;
       installProgressSub.unsubscribe();
     }
   }

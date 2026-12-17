@@ -17,6 +17,7 @@ pub(crate) async fn manual_install_new_forge(
     installer_path: &Path,
     game_dir: &Path,
     forge_version: &ForgeVersion,
+    version_id: &str,
     java_path: &str,
     java_candidates: &[JavaCandidate],
     cancel: Option<&AtomicBool>,
@@ -156,8 +157,7 @@ pub(crate) async fn manual_install_new_forge(
     )
     .await?;
 
-    let version_id = get_forge_version_id(&forge_version.mcversion, &forge_version.version);
-    let version_dir = game_dir.join("versions").join(&version_id);
+    let version_dir = game_dir.join("versions").join(version_id);
     fs::create_dir_all(&version_dir)?;
 
     let mut final_version = version_json.clone();

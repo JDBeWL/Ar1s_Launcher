@@ -13,8 +13,8 @@ import { instanceApi } from '../services';
 import { useInstanceInfo } from '../composables/useInstanceInfo';
 import { useGameLaunch } from '../composables/useGameLaunch';
 import { useDiagnosticsExport } from '../composables/useDiagnosticsExport';
-import type { GameInstance } from '../types/events';
-import { formatLastPlayed, getErrorMessage } from '../utils/format';
+import type { GameInstance, InstanceDeletionInfo } from '../types/events';
+import { formatFileSize, formatLastPlayed, getErrorMessage } from '../utils/format';
 import { logError } from '../utils/logger';
 import { getInstanceViewMode, getInstanceSortBy } from '../utils/storage';
 
@@ -40,6 +40,9 @@ const renameInstanceName = ref('');
 const currentInstance = ref<GameInstance | null>(null);
 const deleteDialog = ref(false);
 const deleteConfirmName = ref('');
+const deletionInfo = ref<InstanceDeletionInfo | null>(null);
+const loadingDeletionInfo = ref(false);
+let deletionRequest = 0;
 const sortBy = ref(getInstanceSortBy());
 const exportDialog = ref(false);
 const exportInstance = ref<GameInstance | null>(null);
@@ -137,18 +140,29 @@ async function renameInstance() {
   }
 }
 
-function openDeleteDialog(instance: GameInstance) {
+async function openDeleteDialog(instance: GameInstance) {
+  const request = ++deletionRequest;
   currentInstance.value = instance;
   deleteConfirmName.value = '';
+  deletionInfo.value = null;
+  loadingDeletionInfo.value = true;
   deleteDialog.value = true;
+  try {
+    const info = await instanceApi.getDeletionInfo(instance.name);
+    if (request === deletionRequest) deletionInfo.value = info;
+  } catch (error) {
+    logError('Failed to inspect instance before deletion', error, 'InstanceManagerView');
+  } finally {
+    if (request === deletionRequest) loadingDeletionInfo.value = false;
+  }
 }
 
 const deleteConfirmed = computed(() => {
-  return deleteConfirmName.value === currentInstance.value?.name;
+  return !loadingDeletionInfo.value && deleteConfirmName.value === currentInstance.value?.name;
 });
 
 async function deleteInstance() {
-  if (!currentInstance.value) return;
+  if (!currentInstance.value || !deleteConfirmed.value) return;
 
   try {
     await instanceApi.deleteInstance(currentInstance.value.name);
@@ -364,6 +378,20 @@ onUnmounted(() => {
             {{ t('instanceManager.deleteConfirmPrefix') }}
             <strong class="text-on-surface">{{ currentInstance?.name }}</strong>
             {{ t('instanceManager.deleteConfirmSuffix') }}
+          </div>
+          <div class="text-body-medium text-error mb-2">{{ t('instanceManager.deleteWarning') }}</div>
+          <div class="text-body-medium mb-4" role="status">
+            <v-progress-linear v-if="loadingDeletionInfo" indeterminate />
+            <template v-else-if="deletionInfo">
+              {{
+                t('instanceManager.deleteSummary', {
+                  worlds: deletionInfo.worlds,
+                  backups: deletionInfo.backups,
+                  size: formatFileSize(deletionInfo.bytes),
+                })
+              }}
+            </template>
+            <template v-else>{{ t('instanceManager.deleteSummaryFailed') }}</template>
           </div>
           <v-text-field
             v-model="deleteConfirmName"

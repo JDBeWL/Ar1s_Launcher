@@ -78,11 +78,12 @@ fn test_existing_library_without_sha1_requires_zip_header() {
 fn test_find_installed_loader_dir_accepts_the_expected_id() {
     let tmp = tempfile::tempdir().unwrap();
     let versions = tmp.path().join("versions");
+    std::fs::create_dir_all(&versions).unwrap();
+    let before = snapshot_version_dirs(&versions).unwrap();
     let dir = versions.join("1.20.1-forge-47.2.0");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("1.20.1-forge-47.2.0.json"), "{}").unwrap();
 
-    let before = snapshot_version_dirs(&versions);
     assert_eq!(
         find_installed_loader_dir(&versions, &before, "1.20.1-forge-47.2.0", "1.20.1").as_deref(),
         Some("1.20.1-forge-47.2.0")
@@ -96,7 +97,7 @@ fn test_find_installed_loader_dir_falls_back_to_new_dirs() {
     let versions = tmp.path().join("versions");
     std::fs::create_dir_all(versions.join("1.7.10")).unwrap();
 
-    let before = snapshot_version_dirs(&versions);
+    let before = snapshot_version_dirs(&versions).unwrap();
 
     let installed = versions.join("1.7.10-Forge10.13.4.1614");
     std::fs::create_dir_all(&installed).unwrap();
@@ -123,7 +124,7 @@ fn test_find_installed_loader_dir_ignores_unrelated_new_dirs() {
     let tmp = tempfile::tempdir().unwrap();
     let versions = tmp.path().join("versions");
     std::fs::create_dir_all(&versions).unwrap();
-    let before = snapshot_version_dirs(&versions);
+    let before = snapshot_version_dirs(&versions).unwrap();
 
     // 装 Forge 期间可能顺带装出来的原版目录，不该被认成加载器
     let vanilla = versions.join("1.20.1");
@@ -492,4 +493,39 @@ async fn test_limited_command_cancels_running_process() {
         .unwrap_err();
 
     assert!(err.to_string().contains("取消"), "{err}");
+}
+
+#[test]
+fn forge_install_never_consumes_an_existing_profile_or_prefix_neighbor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let versions = tmp.path();
+    let expected = "1.20.1-forge-47.2.0";
+    for name in ["1.20.1-forge-survival", expected] {
+        let dir = versions.join(name);
+        std::fs::create_dir_all(dir.join("saves")).unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            r#"{"inheritsFrom":"1.20.1","libraries":[{"name":"net.minecraftforge:forge:old"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("saves/world"), "keep").unwrap();
+    }
+    let before = snapshot_version_dirs(versions).unwrap();
+    assert!(find_installed_loader_dir(versions, &before, expected, "1.20.1").is_none());
+    let fresh = versions.join("generated");
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(fresh.join("generated.json"),r#"{"id":"generated","inheritsFrom":"1.20.1","libraries":[{"name":"net.minecraftforge:forge:new"}]}"#).unwrap();
+    std::fs::write(fresh.join("unrelated"), "keep").unwrap();
+    let found = find_installed_loader_dir(versions, &before, expected, "1.20.1").unwrap();
+    super::publish_loader_profile(versions, &found, "NewForge").unwrap();
+    let new: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(versions.join("NewForge/NewForge.json")).unwrap())
+            .unwrap();
+    assert_eq!(new["id"], "NewForge");
+    assert_eq!(new["libraries"][0]["name"], "net.minecraftforge:forge:new");
+    assert!(fresh.join("unrelated").exists());
+    for name in before {
+        assert!(versions.join(&name).join(format!("{name}.json")).exists());
+        assert!(versions.join(&name).join("saves/world").exists());
+    }
 }
