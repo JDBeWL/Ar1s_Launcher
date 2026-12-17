@@ -46,7 +46,7 @@ fn save_context(instance_name: &str) -> Result<SaveContext, LauncherError> {
 }
 
 pub(crate) fn is_safe_world_name(name: &str) -> bool {
-    if name.is_empty() || name.contains('\0') {
+    if name.is_empty() || name.contains(['\0', '/', '\\']) {
         return false;
     }
     let mut components = Path::new(name).components();
@@ -1036,6 +1036,8 @@ mod tests {
         assert!(is_safe_world_name("我的世界"));
         assert!(!is_safe_world_name(".."));
         assert!(!is_safe_world_name("a/b"));
+        assert!(!is_safe_world_name("a/"));
+        assert!(!is_safe_world_name("a/."));
         assert!(!is_safe_world_name("a\\b"));
         assert!(!is_safe_world_name(""));
     }

@@ -118,7 +118,12 @@ fn evaluate_rules_impl(
     let mut allowed = matches!(default, RuleDefault::Allow);
 
     for rule in rules_array {
-        let action_is_allow = rule["action"].as_str() == Some("allow");
+        // 无效动作不能当作 disallow，否则在其他系统上会被反转为允许。
+        let action_is_allow = match rule["action"].as_str() {
+            Some("allow") => true,
+            Some("disallow") => false,
+            _ => continue,
+        };
 
         if let Some(features) = rule.get("features") {
             if check_features(features, support) {
@@ -469,9 +474,15 @@ mod tests {
     #[test]
     fn test_evaluate_rules_missing_action() {
         let rules = serde_json::json!([
-            {"os": {"name": "windows"}}
+            {"os": {"name": "not-a-real-os"}}
         ]);
         assert!(!evaluate_rules(Some(&rules)));
+        let rules = serde_json::json!([
+            {"action":"allow"},
+            {"os":{"name":get_mc_os_name()}},
+            {"action":"invalid"}
+        ]);
+        assert!(evaluate_rules(Some(&rules)));
     }
 
     #[test]

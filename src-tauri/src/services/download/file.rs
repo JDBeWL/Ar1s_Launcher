@@ -1216,15 +1216,6 @@ mod tests {
         data: Vec<u8>,
         honour_range: bool,
     ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        spawn_delayed_server(data, honour_range, 0)
-    }
-
-    /// 同上，但每个响应固定延迟一段时间，用来模拟「主源慢、备源快」
-    fn spawn_delayed_server(
-        data: Vec<u8>,
-        honour_range: bool,
-        delay_ms: u64,
-    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{BufRead, BufReader, Write};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1258,11 +1249,6 @@ mod tests {
                         }
                     }
 
-                    // 延迟放在读完请求头之后：模拟「连得上但迟迟不回」的慢源
-                    if delay_ms > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                    }
-
                     // 只解析 `bytes=start-end` / `bytes=start-` 两种形态，够测试用
                     let parsed = range_header.as_deref().and_then(|value| {
                         let spec = value.strip_prefix("bytes=")?;
@@ -1293,6 +1279,10 @@ mod tests {
                             let _ = stream.write_all(&data);
                         }
                     }
+                    // 先半关闭写端，等客户端读完再释放套接字，避免 Windows 重置连接。
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let _ = std::io::copy(&mut reader, &mut std::io::sink());
                 });
             }
         });
@@ -1304,9 +1294,9 @@ mod tests {
         (0..size).map(|index| (index % 251) as u8).collect()
     }
 
-    fn big_job(path: std::path::PathBuf, size: u64, hash: &str) -> DownloadJob {
+    fn big_job(url: &str, path: std::path::PathBuf, size: u64, hash: &str) -> DownloadJob {
         DownloadJob {
-            url: "https://example.com/big.jar".to_string(),
+            url: url.to_owned(),
             fallback_urls: Vec::new(),
             path,
             size,
@@ -1327,7 +1317,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let target = dir.path().join("segment.bin");
         let hash = crate::utils::file_utils::sha1_hex(&data);
-        let job = big_job(target.clone(), size as u64, &hash);
+        let job = big_job(&url, target.clone(), size as u64, &hash);
 
         let state = std::sync::Arc::new(AtomicBool::new(true));
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
@@ -1335,7 +1325,7 @@ mod tests {
         let since_last = std::sync::Arc::new(AtomicU64::new(0));
 
         download_file(
-            &crate::services::download::http::get_http_client(),
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
             &job,
             &url,
             &state,
@@ -1374,7 +1364,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let target = dir.path().join("single.bin");
         let hash = crate::utils::file_utils::sha1_hex(&data);
-        let job = big_job(target.clone(), size as u64, &hash);
+        let job = big_job(&url, target.clone(), size as u64, &hash);
 
         let state = std::sync::Arc::new(AtomicBool::new(true));
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
@@ -1382,7 +1372,7 @@ mod tests {
         let since_last = std::sync::Arc::new(AtomicU64::new(0));
 
         download_file(
-            &crate::services::download::http::get_http_client(),
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
             &job,
             &url,
             &state,
@@ -1409,12 +1399,29 @@ mod tests {
     async fn test_slow_primary_loses_the_race_to_the_fallback() {
         use std::sync::atomic::{AtomicBool, AtomicU64};
 
-        const PRIMARY_DELAY_MS: u64 = 3_000;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn request(listener: &TcpListener) -> TcpStream {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            reader.into_inner()
+        }
+
         let size = (RACE_MIN_BYTES + 64 * 1024) as usize;
         let data = payload(size);
-
-        let (slow_url, _) = spawn_delayed_server(data.clone(), true, PRIMARY_DELAY_MS);
-        let (fast_url, _) = spawn_range_server(data.clone(), true);
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fast = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_url = format!("http://{}/file.bin", slow.local_addr().unwrap());
+        let fast_url = format!("http://{}/file.bin", fast.local_addr().unwrap());
 
         let dir = tempfile::TempDir::new().unwrap();
         let target = dir.path().join("raced.bin");
@@ -1433,29 +1440,32 @@ mod tests {
         let downloaded = std::sync::Arc::new(AtomicU64::new(0));
         let since_last = std::sync::Arc::new(AtomicU64::new(0));
 
-        let started = std::time::Instant::now();
-        download_file(
-            &crate::services::download::http::get_http_client(),
+        // 两端都收到请求后才让备源返回，主源连接保持到下载完成。
+        let serve = async {
+            let (primary, mut fallback) = tokio::join!(request(&slow), request(&fast));
+            let head =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
+            fallback.write_all(head.as_bytes()).await.unwrap();
+            fallback.write_all(&data).await.unwrap();
+            primary
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let download = download_file(
+            &client,
             &job,
             &job.url,
             &state,
             &cancel,
             &downloaded,
             &since_last,
-        )
+        );
+        // 超时仅用于防止串行请求造成死锁，不用整次下载耗时判定胜负。
+        let (_primary, result) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(serve, download)
+        })
         .await
-        .expect("竞速应当拿到备源并下完");
-        let elapsed = started.elapsed();
-
-        assert_eq!(
-            std::fs::read(&target).unwrap(),
-            data,
-            "内容必须来自胜出的源且完整"
-        );
-        assert!(
-            elapsed < std::time::Duration::from_millis(PRIMARY_DELAY_MS),
-            "应当在慢源返回之前就用上快源，实际耗时 {:?}",
-            elapsed
-        );
+        .expect("两个源应并发请求，且无需等待主源响应");
+        result.expect("竞速应当拿到备源并下完");
+        assert_eq!(std::fs::read(&target).unwrap(), data);
     }
 }

@@ -1274,16 +1274,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("jdk8");
         fs::create_dir_all(home.join("bin")).unwrap();
-        fs::write(home.join("bin").join("java.exe"), b"x").unwrap();
+        fs::write(home.join("bin").join(super::JAVA_BIN), b"x").unwrap();
 
         let stub = tmp
             .path()
-            .join("Common Files/Oracle/Java/java8path/java.exe");
+            .join("Common Files/Oracle/Java/java8path")
+            .join(super::JAVA_BIN);
         fs::create_dir_all(stub.parent().unwrap()).unwrap();
         fs::write(&stub, b"stub").unwrap();
 
         let real = real_java_exe(&stub, Some(&home.to_string_lossy()));
-        assert_eq!(real, home.join("bin").join("java.exe"));
+        assert_eq!(real, home.join("bin").join(super::JAVA_BIN));
     }
 
     #[test]
@@ -1291,7 +1292,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("jdk17");
         fs::create_dir_all(home.join("bin")).unwrap();
-        let exe = home.join("bin").join("java.exe");
+        let exe = home.join("bin").join(super::JAVA_BIN);
         fs::write(&exe, b"x").unwrap();
 
         assert_eq!(real_java_exe(&exe, Some(&home.to_string_lossy())), exe);
@@ -1299,14 +1300,14 @@ mod tests {
         // Java 8 的 JDK：java.home 报的是 <jdk>/jre，用户填的却是 <jdk>/bin/java.exe
         let jre = home.join("jre");
         fs::create_dir_all(jre.join("bin")).unwrap();
-        fs::write(jre.join("bin").join("java.exe"), b"x").unwrap();
+        fs::write(jre.join("bin").join(super::JAVA_BIN), b"x").unwrap();
         assert_eq!(real_java_exe(&exe, Some(&jre.to_string_lossy())), exe);
     }
 
     #[test]
     fn test_real_java_exe_without_home_is_untouched() {
         let tmp = tempfile::tempdir().unwrap();
-        let exe = tmp.path().join("bin/java.exe");
+        let exe = tmp.path().join("bin").join(super::JAVA_BIN);
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         fs::write(&exe, b"x").unwrap();
 
