@@ -377,7 +377,7 @@ onMounted(async () => {
               style="max-width: 220px"
             />
 
-            <v-alert v-if="metaspaceTooSmall" color="warning-container" density="compact" class="mt-4">
+            <v-alert v-if="metaspaceTooSmall" type="warning" variant="tonal" density="compact" class="mt-4">
               <span class="text-body-small text-on-warning-container">
                 {{ t('settings.advanced.metaspaceTooSmallPrefix') }}
                 <code>OutOfMemoryError: Metaspace</code>

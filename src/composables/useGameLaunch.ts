@@ -19,7 +19,7 @@ interface JavaResolveResult {
   forceJavaMismatch?: boolean;
 }
 
-export function useGameLaunch() {
+export function useGameLaunch(onLoginRequired?: () => void) {
   const loading = ref(false);
   const isRepairing = ref(false);
   const repairProgress = ref<DownloadProgress | null>(null);
@@ -185,7 +185,8 @@ export function useGameLaunch() {
     }
 
     if (!authStore.isLoggedIn) {
-      notificationStore.warning(translate('launch.loginFirst'));
+      if (onLoginRequired) onLoginRequired();
+      else notificationStore.warning(translate('launch.loginFirst'));
       return false;
     }
 

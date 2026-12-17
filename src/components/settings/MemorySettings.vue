@@ -107,7 +107,7 @@ onUnmounted(() => {
           <span class="text-title-medium">{{ t('settings.memory.overviewTitle') }}</span>
         </div>
 
-        <v-row align="center">
+        <v-row align="stretch" density="compact">
           <v-col cols="12" sm="4">
             <div class="memory-stat text-center pa-4">
               <div class="text-headline-medium font-weight-bold text-primary num-mono">{{ totalMemoryGB }}</div>
@@ -161,7 +161,7 @@ onUnmounted(() => {
 
         <v-expand-transition>
           <div v-if="autoMemoryEnabled" class="mt-4">
-            <v-alert color="primary-container" density="compact">
+            <v-alert type="info" variant="tonal" density="compact">
               <span class="text-on-primary-container text-body-medium">
                 {{ t('settings.memory.autoDetail') }}
               </span>
@@ -302,6 +302,8 @@ onUnmounted(() => {
 
 <style scoped>
 .memory-stat {
+  height: 100%;
+  overflow-wrap: anywhere;
   background: rgb(var(--v-theme-surface-container-high));
   border-radius: 16px;
 }

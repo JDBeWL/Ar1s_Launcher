@@ -39,7 +39,7 @@ export default {
       appearanceHint: '选择一种颜色，莫奈配色会为浅色和深色模式自动生成柔和的主题。',
       aboutTitle: '关于',
       appVersion: '应用版本',
-      shortcuts: '快捷键：Ctrl+D 下载，Ctrl+N 新建实例，Ctrl+I 实例列表，Ctrl+, 设置',
+      shortcuts: '快捷键：Ctrl+D 下载，Ctrl+N 添加实例，Ctrl+I 实例列表，Ctrl+, 设置',
     },
 
     uiLanguage: {
@@ -134,14 +134,14 @@ export default {
       overviewTitle: '内存概览',
       systemTotal: '系统总内存 (GB)',
       autoLabel: '自动',
-      autoComputed: '启动时按实例计算',
+      autoComputed: '按实例计算',
       autoComputedShort: '启动时计算',
       allocated: '分配给游戏 (GB)',
       usageRatio: '占用比例',
-      autoTitle: '自动内存管理',
+      autoTitle: '自动内存',
       autoHint: '默认目标 4 GB，按实例规模抬高；按当前可用内存的 75% 计算上限，范围 512 MB 至 16 GB',
       autoDetail:
-        '最大堆默认目标为 4 GB，按可用内存的 75% 限制在 512 MB 至 16 GB 内。32 位 Java 最多分配 1.5 GB。初始堆取最大堆的四分之一，范围为 512 MB 至 2 GB。每张实例卡片会显示预计分配值，手动设置值关闭自动后继续使用。',
+        '优先采用整合包 Memory Settings 中与你的物理内存最接近的客户端建议值。没有建议时以 4 GB 为起点，按模组数量调整。最大堆受当前可用内存的 75% 限制，范围为 512 MB 至 16 GB，32 位 Java 最多 1.5 GB。初始堆取最大堆的四分之一，范围为 512 MB 至 2 GB。',
       manualTitle: '手动设置',
       systemUsage: '系统当前占用',
       availableMemory: '当前可用内存',

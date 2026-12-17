@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CatalogSearch from '../CatalogSearch.vue';
 /**
  * 模组浏览与安装对话框
  * 只按当前实例的 MC 版本与加载器搜索，安装时后端会顺带补齐 required 依赖
@@ -204,36 +205,14 @@ function iconUrl(url: string | undefined): string {
       </v-card-title>
 
       <v-card-text class="pa-4 pb-2 dialog-static">
-        <v-text-field
+        <CatalogSearch
           v-model="query"
-          density="comfortable"
-          variant="outlined"
+          v-model:source="source"
           :label="t('modBrowser.searchLabel')"
           :placeholder="t('modBrowser.searchPlaceholder')"
-          hide-details
-          clearable
-          @keydown.enter="onSearchEnter"
-        >
-          <template #prepend-inner>
-            <v-icon size="20" color="on-surface-variant">mdi-magnify</v-icon>
-          </template>
-        </v-text-field>
-
-        <div class="d-flex justify-end mt-2">
-          <v-btn-toggle
-            v-model="source"
-            mandatory
-            border
-            divided
-            rounded="pill"
-            density="comfortable"
-            variant="text"
-            color="primary"
-          >
-            <v-btn value="modrinth">Modrinth</v-btn>
-            <v-btn value="curseforge">CurseForge</v-btn>
-          </v-btn-toggle>
-        </div>
+          @enter="onSearchEnter"
+          @submit="submitSearch"
+        />
       </v-card-text>
 
       <v-divider />

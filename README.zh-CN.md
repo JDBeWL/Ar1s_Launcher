@@ -4,7 +4,7 @@
 
 一个基于Tauri框架构建的现代化Minecraft启动器，使用Vuetify提供Material Design 3风格的用户界面。
 
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
+![Version](https://img.shields.io/badge/version-1.1.1-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
@@ -55,7 +55,7 @@
 ### 前端技术
 
 - **Vue 3.5**: 现代化的前端框架，使用 Composition API
-- **Vuetify 4.3**: Material Design 3 组件库
+- **Vuetify 4.4**: Material Design 3 组件库
 - **TypeScript 6.0**: 类型安全的JavaScript超集
 - **Pinia 4**: Vue 状态管理库
 - **Vue Router 5**: 前端路由管理
@@ -63,7 +63,7 @@
 ### 后端技术
 
 - **Rust 1.95+**: 系统级编程语言，提供高性能后端
-- **Tauri 2.12**: 跨平台桌面应用框架
+- **Tauri 2.13**: 跨平台桌面应用框架
 - **Tokio**: Rust异步运行时
 - **Reqwest**: HTTP 客户端
 - **Serde**: 序列化/反序列化框架

@@ -18,6 +18,7 @@ import ExportModpackDialog from '../components/instance/ExportModpackDialog.vue'
 import { useNotificationStore } from '../stores/notificationStore';
 import { getInstanceListCache } from '../stores/instanceListCache';
 import { instanceApi } from '../services';
+import { useInstanceInfo } from '../composables/useInstanceInfo';
 import { useGameLaunch } from '../composables/useGameLaunch';
 import type { GameInstance } from '../types/events';
 import { formatLastPlayed } from '../utils/format';
@@ -26,8 +27,9 @@ import { logError } from '../utils/logger';
 const route = useRoute();
 const router = useRouter();
 const notificationStore = useNotificationStore();
-const { launchInstance: startInstance } = useGameLaunch();
+const { launchInstance: startInstance } = useGameLaunch(() => void router.push('/settings?section=auth'));
 const { t } = useI18n();
+const { instanceMeta } = useInstanceInfo();
 
 const tab = ref<'mods' | 'settings' | 'resourcepacks' | 'shaderpacks' | 'saves' | 'screenshots' | 'logs'>('settings');
 
@@ -40,14 +42,6 @@ const loading = ref(cachedInstance === null);
 const error = ref('');
 const launching = ref(false);
 const exportDialog = ref(false);
-
-const versionLabel = computed(() => {
-  const value = instance.value;
-  if (!value) return '';
-  const mc = value.gameVersion || value.version;
-  const loader = value.loaderType && value.loaderType !== 'None' ? value.loaderType : '';
-  return loader ? `${mc} · ${loader}` : mc;
-});
 
 /**
  * silent 用于模组操作后的刷新：不切加载态，避免把整个页面（连同模组面板的更新列表）重建一遍
@@ -135,13 +129,10 @@ onMounted(() => {
         <v-card-text class="pa-4 d-flex align-center flex-wrap ga-3">
           <InstanceAvatar :instance="instance" :size="56" />
 
-          <div class="flex-grow-1 min-width-0">
+          <div class="instance-summary">
             <div class="text-title-large font-weight-medium text-truncate">{{ instance.name }}</div>
             <div class="text-body-small text-on-surface-variant">
-              {{ versionLabel }}
-              <template v-if="instance.modCount">
-                · {{ t('loader.modsSuffix', { count: instance.modCount }, instance.modCount) }}
-              </template>
+              {{ instanceMeta(instance) }}
               <template v-if="instance.lastPlayed"> · {{ formatLastPlayed(instance.lastPlayed) }}</template>
             </div>
           </div>
@@ -233,7 +224,7 @@ onMounted(() => {
 
               <v-divider class="my-4" />
 
-              <div class="d-flex ga-2 mt-4">
+              <div class="d-flex flex-wrap ga-2 mt-4">
                 <v-btn variant="tonal" prepend-icon="mdi-folder-open-outline" @click="openFolder">
                   {{ t('instanceDetail.openInstanceFolder') }}
                 </v-btn>
@@ -283,7 +274,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.min-width-0 {
+.instance-summary {
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 </style>

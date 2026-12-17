@@ -9,7 +9,7 @@ use crate::errors::LauncherError;
 use crate::models::InstanceInfo;
 use crate::services::{
     config,
-    memory::{compute_auto_memory, get_system_memory},
+    memory::{get_system_memory, plan_auto_memory},
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -145,10 +145,10 @@ pub(super) fn get_instances_filtered_sync(
 
     // 自动内存开启时给每张实例卡片一个启动时的预计值；可用内存只采样一次
     let config = config::load_config().ok();
-    let auto_memory_available_mb = config
+    let auto_memory_stats = config
         .as_ref()
         .filter(|cfg| cfg.auto_memory_enabled)
-        .map(|_| get_system_memory().available_memory_mb as u32);
+        .map(|_| get_system_memory());
 
     // 上次启动时间整表取一次：逐实例调用会重复 stat 配置文件 + 抢锁，而内容其实是同一份
     let last_played_map = config
@@ -305,20 +305,21 @@ pub(super) fn get_instances_filtered_sync(
                     }
 
                     // 实例自己指定了内存时，卡片上的“自动内存”不再适用
-                    let has_memory_override = auto_memory_available_mb.is_some()
+                    let has_memory_override = auto_memory_stats.is_some()
                         && crate::services::instance_settings::read_from_instance_dir(&path)
                             .map(|settings| settings.memory_mb.is_some())
                             .unwrap_or(false);
                     let auto_memory_mb = if has_memory_override {
                         None
                     } else {
-                        auto_memory_available_mb.map(|available| {
-                            compute_auto_memory(
+                        auto_memory_stats.as_ref().map(|stats| {
+                            plan_auto_memory(
                                 game_version.as_deref().unwrap_or(&version_id),
                                 loader_type.as_deref().is_some_and(|lt| lt != "None"),
                                 mod_count.unwrap_or(0) as usize,
-                                available,
                                 false,
+                                content_dir,
+                                stats,
                             )
                             .memory_mb
                         })

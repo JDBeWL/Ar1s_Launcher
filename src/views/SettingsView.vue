@@ -175,20 +175,6 @@ const sections = computed(() => [
   margin-block-end: 12px;
 }
 
-.settings-group .text-title-medium {
-  font-weight: 500;
-  font-size: var(--app-size-title);
-}
-
-.settings-group .v-card-text > .d-flex > .v-icon:first-child,
-.settings-group .v-card-text > .d-flex > .d-flex:first-child > .v-icon:first-child {
-  color: rgb(var(--v-theme-primary));
-}
-
-.settings-group p:not([class*='mt-']) {
-  margin-block-start: 0;
-}
-
 /* Vuetify 把 v-alert 的 prepend 图标默认垂直居中，多行提示需手动钉到首行 */
 .tip-alert .v-alert__prepend {
   align-self: flex-start;

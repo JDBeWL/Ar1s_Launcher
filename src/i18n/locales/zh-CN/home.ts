@@ -25,7 +25,7 @@ export default {
     launch: '启动',
     details: '详情',
     quickActions: '快捷操作',
-    downloadVersion: '下载版本',
+    downloadVersion: '版本下载',
     createInstance: '创建实例',
     repairing: '修复游戏文件',
     downloading: '下载中',
@@ -48,7 +48,7 @@ export default {
     modpack: '整合包',
     unknownLoader: '未知加载器',
     unknown: '未知',
-    modsSuffix: '{count} Mods',
-    autoMemoryShort: '自动 ≈ {size} GB',
+    modsSuffix: '{count} 个模组',
+    autoMemoryShort: '自动内存 ≈ {size} GB',
   },
 };

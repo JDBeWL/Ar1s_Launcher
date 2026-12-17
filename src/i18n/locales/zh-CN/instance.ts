@@ -1,6 +1,7 @@
 /** 实例列表与实例详情 */
 export default {
   instanceManager: {
+    loadFailed: '无法读取实例列表',
     searchLabel: '搜索实例',
     sortLabel: '排序方式',
     sortLastPlayed: '最近游玩',
@@ -9,7 +10,7 @@ export default {
     gridView: '网格视图',
     listView: '列表视图',
     refreshList: '刷新列表',
-    newInstance: '新建',
+    newInstance: '添加实例',
     emptyTitle: '没有实例',
     emptyHint: '创建你的第一个游戏实例',
     createInstance: '创建实例',
@@ -59,9 +60,10 @@ export default {
     modCount: '模组数量',
     lastLaunch: '最后启动',
     vanilla: '原版',
-    openInstanceFolder: '打开实例文件夹',
+    openInstanceFolder: '打开文件夹',
     openGlobalSettings: '打开全局设置',
     instanceSettings: {
+      globalDefault: '全局默认值',
       effectiveNextLaunch: '设置在下一次启动时生效',
       saved: '实例设置已保存',
       saveFailed: '保存实例设置失败',

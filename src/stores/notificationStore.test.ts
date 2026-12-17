@@ -13,8 +13,10 @@ describe('notificationStore 对话框', () => {
 
   it('第二次 confirm 先把前一个 await 按 false 结算', async () => {
     const store = useNotificationStore();
-    const first = store.confirm('t1', 'c1');
+    const first = store.confirm('t1', 'c1', 'error', true);
+    expect(store.destructive).toBe(true);
     const second = store.confirm('t2', 'c2');
+    expect(store.destructive).toBe(false);
 
     store.handleConfirm(true);
 

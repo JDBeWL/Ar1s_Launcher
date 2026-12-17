@@ -6,6 +6,7 @@ import BlockIcon from '../components/BlockIcon.vue';
 import InstanceAvatar from '../components/instance/InstanceAvatar.vue';
 import PlayerHead from '../components/PlayerHead.vue';
 import { useVersionManager } from '../composables/useVersionManager';
+import { useInstanceInfo } from '../composables/useInstanceInfo';
 import { useGameLaunch } from '../composables/useGameLaunch';
 import { useAuthStore } from '../stores/authStore';
 import { instanceApi } from '../services';
@@ -14,6 +15,7 @@ import { logError } from '../utils/logger';
 import type { GameInstance } from '../types/events';
 
 const { t } = useI18n();
+const { instanceMeta, versionLabel } = useInstanceInfo();
 const router = useRouter();
 const accountRoute = '/settings?section=auth';
 
@@ -24,6 +26,7 @@ const { loading: launchLoading, launchInstance, isRepairing, repairProgress } = 
 const authStore = useAuthStore();
 const pageLoading = ref(true);
 
+const loadFailed = ref(false);
 const instances = ref<GameInstance[]>([]);
 const instancesLoading = ref(false);
 const instanceNames = computed(() => instances.value.map((i) => i.name));
@@ -40,26 +43,7 @@ const recentPlays = computed(() => {
 const instanceSummary = computed(() => {
   const i = selectedInstanceData.value;
   if (!i) return t('home.createHint');
-  const loader =
-    i.loaderType && i.loaderType !== 'None' && i.loaderType !== 'Modded'
-      ? i.loaderVersion
-        ? `${i.loaderType} ${i.loaderVersion}`
-        : i.loaderType
-      : '';
-  const memory = i.autoMemoryMb ? t('home.autoMemory', { size: (i.autoMemoryMb / 1024).toFixed(1) }) : '';
-  // 实例名经常就是版本号本身，副标题再写一遍只会变成噪音
-  const parts = [
-    i.gameVersion || i.version,
-    loader,
-    i.modCount ? t('home.modCount', { count: i.modCount }, i.modCount) : '',
-    memory,
-  ]
-    .filter(Boolean)
-    .filter((p) => p !== i.name);
-  if (parts.length === 0 && i.lastPlayed != null) {
-    parts.push(t('home.lastPlayed', { time: formatLastPlayed(i.lastPlayed) }));
-  }
-  return parts.join(' · ') || t('loader.vanilla');
+  return instanceMeta(i);
 });
 
 const accountLabel = computed(() => {
@@ -78,10 +62,12 @@ async function loadInstances() {
   try {
     const list = await instanceApi.getInstances();
     instances.value = list || [];
+    loadFailed.value = false;
     if (!instanceNames.value.includes(selectedInstance.value)) {
       selectedInstance.value = instanceNames.value[0] ?? '';
     }
   } catch (e) {
+    loadFailed.value = true;
     logError('Failed to load instances', e, 'HomeView');
   } finally {
     instancesLoading.value = false;
@@ -108,7 +94,20 @@ onMounted(async () => {
       <v-skeleton-loader type="image, list-item-avatar" class="launch-panel" />
       <v-skeleton-loader type="list-item-two-line@3" />
     </template>
+    <div v-else-if="loadFailed && !instances.length" class="text-center py-12">
+      <v-icon size="40" color="error" class="mb-3">mdi-alert-circle-outline</v-icon>
+      <div class="text-body-large mb-3">{{ t('instanceManager.loadFailed') }}</div>
+      <v-btn
+        color="primary"
+        variant="tonal"
+        prepend-icon="mdi-refresh"
+        :loading="instancesLoading"
+        @click="loadInstances"
+        >{{ t('common.retry') }}</v-btn
+      >
+    </div>
     <template v-else>
+      <v-alert v-if="loadFailed && instances.length" type="warning">{{ t('instanceManager.loadFailed') }}</v-alert>
       <v-card class="launch-panel" color="surface-container" variant="flat">
         <div class="landscape">
           <div class="edition">
@@ -123,7 +122,7 @@ onMounted(async () => {
           <div class="launch-actions">
             <template v-if="!instances.length">
               <v-btn to="/add-instance" prepend-icon="mdi-plus" class="hero-primary" variant="flat">
-                {{ t('home.createInstance') }}
+                {{ t('nav.addInstance') }}
               </v-btn>
               <v-btn
                 to="/add-instance?tab=local"
@@ -203,15 +202,16 @@ onMounted(async () => {
             <v-icon size="20">mdi-history</v-icon>
             <h2>{{ t('home.recentPlays') }}</h2>
             <v-btn
-              icon="mdi-refresh"
+              icon
               variant="text"
               size="x-small"
               :aria-label="t('home.reloadInstances')"
-              :title="t('home.reloadInstances')"
               :loading="instancesLoading"
               :disabled="launchLoading"
               @click="loadInstances"
-            />
+              ><v-icon size="18">mdi-refresh</v-icon
+              ><v-tooltip activator="parent" location="bottom">{{ t('home.reloadInstances') }}</v-tooltip></v-btn
+            >
             <v-btn
               size="small"
               variant="text"
@@ -238,13 +238,7 @@ onMounted(async () => {
                 {{ instance.name }}
               </v-list-item-title>
               <v-list-item-subtitle class="text-body-small">
-                {{ instance.gameVersion || instance.version }}
-                <template
-                  v-if="instance.loaderType && instance.loaderType !== 'None' && instance.loaderType !== 'Modded'"
-                >
-                  · {{ instance.loaderType }} {{ instance.loaderVersion }}
-                </template>
-                · {{ formatLastPlayed(instance.lastPlayed) }}
+                {{ versionLabel(instance) }} · {{ formatLastPlayed(instance.lastPlayed) }}
               </v-list-item-subtitle>
               <template #append>
                 <v-btn
@@ -289,7 +283,7 @@ onMounted(async () => {
           </router-link>
           <router-link v-if="instances.length" to="/add-instance" class="quick-link">
             <v-icon class="quick-icon">mdi-plus</v-icon>
-            <span>{{ t('home.createInstance') }}</span>
+            <span>{{ t('nav.addInstance') }}</span>
             <v-icon size="18">mdi-chevron-right</v-icon>
           </router-link>
         </v-card>

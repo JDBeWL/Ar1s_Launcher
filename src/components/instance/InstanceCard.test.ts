@@ -25,8 +25,8 @@ describe('InstanceCard', () => {
     const wrapper = mountComponent(InstanceCard, { props: { instance: makeInstance() } });
 
     expect(wrapper.text()).toContain('Sodium Test');
-    expect(wrapper.text()).toContain('Fabric');
-    expect(wrapper.text()).toContain('1.20.1 - Fabric 0.15.0');
+    expect(wrapper.text()).toContain('3 个模组');
+    expect(wrapper.text()).toContain('1.20.1 · Fabric 0.15.0');
   });
 
   it('原版实例不显示加载器版本', () => {

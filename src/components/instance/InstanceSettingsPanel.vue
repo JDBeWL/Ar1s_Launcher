@@ -270,11 +270,11 @@ watch(
   <div class="settings-group mb-4">
     <v-card variant="flat" color="surface-container" class="mb-3">
       <v-card-text class="pa-4">
-        <div class="d-flex align-center justify-space-between mb-2">
+        <div class="d-flex align-center justify-space-between ga-3 mb-2">
           <div class="d-flex align-center">
             <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-file-cog-outline</v-icon>
             <div>
-              <div class="text-title-small">{{ t('instanceDetail.instanceSettings.javaTitle') }}</div>
+              <div class="text-title-medium">{{ t('instanceDetail.instanceSettings.javaTitle') }}</div>
               <div class="text-body-small text-on-surface-variant">
                 {{ t('instanceDetail.instanceSettings.javaHint') }}
               </div>
@@ -283,7 +283,11 @@ watch(
           <v-switch
             :model-value="followJava"
             @update:model-value="toggleFollowJava"
-            :aria-label="t('instanceDetail.instanceSettings.followGlobal')"
+            :label="t('instanceDetail.instanceSettings.followGlobal')"
+            :aria-label="
+              t('instanceDetail.instanceSettings.javaTitle') + ' ' + t('instanceDetail.instanceSettings.followGlobal')
+            "
+            class="follow-switch"
             hide-details
             inset
             density="compact"
@@ -296,7 +300,7 @@ watch(
         </div>
         <div v-else>
           <div class="text-body-small text-on-surface-variant mb-2">
-            {{ t('instanceDetail.instanceSettings.followGlobal') }}：{{ globalJavaLabel }}
+            {{ t('instanceDetail.instanceSettings.globalDefault') }}：{{ globalJavaLabel }}
           </div>
           <v-list
             v-if="javaPaths.length > 0"
@@ -322,7 +326,7 @@ watch(
               </v-list-item-subtitle>
             </v-list-item>
           </v-list>
-          <v-alert v-else color="warning-container" density="compact" class="mb-2">
+          <v-alert v-else type="warning" variant="tonal" density="compact" class="mb-2">
             <span class="text-on-warning-container">{{ t('instanceDetail.instanceSettings.javaNone') }}</span>
           </v-alert>
           <v-btn
@@ -340,11 +344,11 @@ watch(
 
     <v-card variant="flat" color="surface-container" class="mb-3">
       <v-card-text class="pa-4">
-        <div class="d-flex align-center justify-space-between mb-2">
+        <div class="d-flex align-center justify-space-between ga-3 mb-2">
           <div class="d-flex align-center">
             <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-memory</v-icon>
             <div>
-              <div class="text-title-small">{{ t('instanceDetail.instanceSettings.memoryTitle') }}</div>
+              <div class="text-title-medium">{{ t('instanceDetail.instanceSettings.memoryTitle') }}</div>
               <div class="text-body-small text-on-surface-variant">
                 {{ t('instanceDetail.instanceSettings.memoryHint') }}
               </div>
@@ -353,7 +357,11 @@ watch(
           <v-switch
             :model-value="followMemory"
             @update:model-value="toggleFollowMemory"
-            :aria-label="t('instanceDetail.instanceSettings.followGlobal')"
+            :label="t('instanceDetail.instanceSettings.followGlobal')"
+            :aria-label="
+              t('instanceDetail.instanceSettings.memoryTitle') + ' ' + t('instanceDetail.instanceSettings.followGlobal')
+            "
+            class="follow-switch"
             hide-details
             inset
             density="compact"
@@ -404,7 +412,7 @@ watch(
             style="max-width: 180px"
             @change="onMemoryInput"
           />
-          <v-alert v-if="memoryWarning" color="warning-container" density="compact" class="mt-3">
+          <v-alert v-if="memoryWarning" type="warning" variant="tonal" density="compact" class="mt-3">
             <span class="text-on-warning-container">{{ memoryWarning }}</span>
           </v-alert>
         </div>
@@ -413,11 +421,11 @@ watch(
 
     <v-card variant="flat" color="surface-container" class="mb-3">
       <v-card-text class="pa-4">
-        <div class="d-flex align-center justify-space-between mb-2">
+        <div class="d-flex align-center justify-space-between ga-3 mb-2">
           <div class="d-flex align-center">
             <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-console-line</v-icon>
             <div>
-              <div class="text-title-small">{{ t('instanceDetail.instanceSettings.jvmTitle') }}</div>
+              <div class="text-title-medium">{{ t('instanceDetail.instanceSettings.jvmTitle') }}</div>
               <div class="text-body-small text-on-surface-variant">
                 {{ t('instanceDetail.instanceSettings.jvmHint') }}
               </div>
@@ -426,7 +434,11 @@ watch(
           <v-switch
             :model-value="followJvm"
             @update:model-value="toggleFollowJvm"
-            :aria-label="t('instanceDetail.instanceSettings.followGlobal')"
+            :label="t('instanceDetail.instanceSettings.followGlobal')"
+            :aria-label="
+              t('instanceDetail.instanceSettings.jvmTitle') + ' ' + t('instanceDetail.instanceSettings.followGlobal')
+            "
+            class="follow-switch"
             hide-details
             inset
             density="compact"
@@ -454,11 +466,11 @@ watch(
 
     <v-card variant="flat" color="surface-container" class="mb-3">
       <v-card-text class="pa-4">
-        <div class="d-flex align-center justify-space-between mb-2">
+        <div class="d-flex align-center justify-space-between ga-3 mb-2">
           <div class="d-flex align-center">
             <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-resize</v-icon>
             <div>
-              <div class="text-title-small">{{ t('instanceDetail.instanceSettings.windowTitle') }}</div>
+              <div class="text-title-medium">{{ t('instanceDetail.instanceSettings.windowTitle') }}</div>
               <div class="text-body-small text-on-surface-variant">
                 {{ t('instanceDetail.instanceSettings.windowHint') }}
               </div>
@@ -467,7 +479,11 @@ watch(
           <v-switch
             :model-value="followWindow"
             @update:model-value="toggleFollowWindow"
-            :aria-label="t('instanceDetail.instanceSettings.followGlobal')"
+            :label="t('instanceDetail.instanceSettings.followGlobal')"
+            :aria-label="
+              t('instanceDetail.instanceSettings.windowTitle') + ' ' + t('instanceDetail.instanceSettings.followGlobal')
+            "
+            class="follow-switch"
             hide-details
             inset
             density="compact"
@@ -539,6 +555,13 @@ watch(
 </template>
 
 <style scoped>
+.follow-switch {
+  flex: none;
+}
+.follow-switch :deep(.v-label) {
+  font-size: var(--app-size-caption);
+  white-space: nowrap;
+}
 .java-list {
   max-height: 220px;
   overflow-y: auto;

@@ -188,6 +188,18 @@ pub(crate) fn collect_findings(input: &RuleInput<'_>) -> RuleOutcome {
         }
     }
 
+    // 日志中的非致命 mixin 警告或可选类探测不能盖过游戏报告里的直接原因。
+    if outcome
+        .findings
+        .iter()
+        .all(|f| matches!(f.kind, FindingKind::Mixin | FindingKind::MissingClass))
+        && let Some(report) = input.crash_report
+        && report.missing_dependency().is_some()
+        && let Some(finding) = game_report::rule_game_crash_report(report)
+    {
+        outcome.findings = vec![finding];
+        outcome.recognized = true;
+    }
     outcome
 }
 

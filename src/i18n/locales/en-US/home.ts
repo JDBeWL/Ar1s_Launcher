@@ -25,7 +25,7 @@ export default {
     launch: 'Launch',
     details: 'Details',
     quickActions: 'Quick actions',
-    downloadVersion: 'Download version',
+    downloadVersion: 'Downloads',
     createInstance: 'Create instance',
     repairing: 'Repairing game files',
     downloading: 'Downloading',

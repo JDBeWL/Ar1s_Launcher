@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CatalogSearch from '../CatalogSearch.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -116,32 +117,15 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="pack-search">
-      <v-btn-toggle v-model="source" mandatory variant="text" color="primary" class="segmented-control">
-        <v-btn value="modrinth" prepend-icon="mdi-alpha-m-circle-outline">Modrinth</v-btn>
-        <v-btn value="curseforge" prepend-icon="mdi-fire">CurseForge</v-btn>
-      </v-btn-toggle>
-      <v-text-field
-        v-model="modpackSearchQuery"
-        :aria-label="t('modpackBrowser.searchLabel')"
-        :placeholder="t('modpackBrowser.searchPlaceholder')"
-        prepend-inner-icon="mdi-magnify"
-        hide-details
-        clearable
-        @keydown.enter="onSearchEnter"
-      >
-        <template #append-inner>
-          <v-btn
-            icon="mdi-arrow-right"
-            size="x-small"
-            color="primary"
-            variant="text"
-            :aria-label="t('modpackBrowser.searchLabel')"
-            @click="submitModpackSearch"
-          />
-        </template>
-      </v-text-field>
-    </div>
+    <CatalogSearch
+      class="mb-4"
+      v-model="modpackSearchQuery"
+      v-model:source="source"
+      :label="t('modpackBrowser.searchLabel')"
+      :placeholder="t('modpackBrowser.searchPlaceholder')"
+      @enter="onSearchEnter"
+      @submit="submitModpackSearch"
+    />
     <div class="pack-filters">
       <v-select
         v-model="selectedGameVersion"
@@ -236,18 +220,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.pack-search,
 .pack-filters {
   display: grid;
   gap: 10px;
-}
-
-.pack-search {
-  grid-template-columns: max-content minmax(0, 1fr);
-  margin-block-end: 14px;
-}
-
-.pack-filters {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin-block-end: 18px;
 }
@@ -259,12 +234,6 @@ onMounted(async () => {
 @container workspace (width < 690px) {
   .pack-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container workspace (width < 560px) {
-  .pack-search {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

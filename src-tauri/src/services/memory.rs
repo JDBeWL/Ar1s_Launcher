@@ -51,6 +51,7 @@ pub struct AutoMemoryPlan {
     pub available_memory_mb: u32,
     pub is_32bit: bool,
     pub clamped: bool,
+    pub pack_target_mb: Option<u32>,
 }
 
 impl AutoMemoryPlan {
@@ -70,6 +71,9 @@ impl AutoMemoryPlan {
             AUTO_MEMORY_AVAILABLE_PERCENT,
             self.cap_mb
         );
+        if let Some(target) = self.pack_target_mb {
+            text.push_str(&format!("，整合包建议 {target} MB"));
+        }
         if self.clamped {
             text.push_str("，已按上限压缩");
         }
@@ -121,15 +125,52 @@ pub fn plan_auto_memory(
     modded: bool,
     mod_count: usize,
     is_32bit: bool,
+    content_dir: &std::path::Path,
+    stats: &MemoryStats,
 ) -> AutoMemoryPlan {
-    let stats = get_system_memory();
-    compute_auto_memory(
+    let mut plan = compute_auto_memory(
         version,
         modded,
         mod_count,
         stats.available_memory_mb as u32,
         is_32bit,
-    )
+    );
+    let path = content_dir.join("config/memorysettings.json");
+    if let Ok(meta) = path.metadata()
+        && meta.is_file()
+        && meta.len() <= 65536
+        && let Ok(data) = std::fs::read(path)
+        && let Some(target) = pack_recommendation(&data, stats.total_memory_mb)
+    {
+        plan.pack_target_mb = Some(target);
+        plan.target_mb = target;
+        plan.memory_mb = target.min(plan.cap_mb);
+        plan.clamped = target > plan.cap_mb;
+    }
+    plan
+}
+
+// Memory Settings 的表格键是系统总内存，值是客户端建议堆。取最近档位，
+// 可用内存和 32 位地址空间仍是上限，不把服务端配置或警告阈值当推荐值。
+fn pack_recommendation(data: &[u8], total_mb: u64) -> Option<u32> {
+    if total_mb == 0 {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_slice(data).ok()?;
+    if json["disableWarnings"]["disableWarnings"].as_bool() == Some(true) {
+        return None;
+    }
+    json["recommendedMemory"]["memory values"]
+        .as_array()?
+        .iter()
+        .filter_map(|row| {
+            let (ram, heap) = row.as_str()?.split_once(':')?;
+            let ram = ram.trim().parse::<u64>().ok()?;
+            let heap = heap.trim().parse::<u32>().ok()?;
+            (ram > 0 && heap >= AUTO_MEMORY_MIN_MB && u64::from(heap) <= ram).then_some((ram, heap))
+        })
+        .min_by_key(|(ram, _)| (ram.abs_diff(total_mb), *ram))
+        .map(|(_, heap)| heap)
 }
 
 pub fn compute_auto_memory(
@@ -160,6 +201,7 @@ pub fn compute_auto_memory(
     let memory_mb = target_mb.min(cap_mb) / AUTO_MEMORY_STEP_MB * AUTO_MEMORY_STEP_MB;
 
     AutoMemoryPlan {
+        pack_target_mb: None,
         memory_mb,
         need_mb,
         target_mb,
@@ -452,6 +494,36 @@ pub fn get_memory_warning_message(requested_memory_mb: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_memory_uses_physical_ram_and_respects_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("config")).unwrap();
+        let data = br#"{"recommendedMemory":{"memory values":["bad","16000:8192","32000:9500","64000:10256"]}}"#;
+        assert_eq!(pack_recommendation(data, 32768), Some(9500));
+        assert_eq!(pack_recommendation(data, 0), None);
+        assert_eq!(pack_recommendation(b"{}", 65536), None);
+        std::fs::write(dir.path().join("config/memorysettings.json"), data).unwrap();
+        let mut stats = MemoryStats {
+            total_memory_mb: 65271,
+            available_memory_mb: 30000,
+            used_memory_mb: 0,
+            memory_usage_percent: 0.0,
+        };
+        assert_eq!(
+            plan_auto_memory("1.20.1", true, 450, false, dir.path(), &stats).memory_mb,
+            10256
+        );
+        assert_eq!(
+            plan_auto_memory("1.20.1", true, 450, true, dir.path(), &stats).memory_mb,
+            1536
+        );
+        stats.available_memory_mb = 8192;
+        assert_eq!(
+            plan_auto_memory("1.20.1", true, 450, false, dir.path(), &stats).memory_mb,
+            6144
+        );
+    }
 
     fn optimize_jvm_memory_args(
         memory: u32,

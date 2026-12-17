@@ -336,7 +336,8 @@ watch(
         style="max-width: 280px"
       />
       <v-btn icon size="small" variant="text" :aria-label="t('mods.refreshList')" :loading="loading" @click="loadMods">
-        <v-icon size="18">mdi-refresh</v-icon>
+        <v-icon size="20">mdi-refresh</v-icon
+        ><v-tooltip activator="parent" location="bottom">{{ t('common.refresh') }}</v-tooltip>
       </v-btn>
     </div>
 

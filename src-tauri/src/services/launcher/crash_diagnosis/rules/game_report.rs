@@ -23,6 +23,19 @@ pub(crate) struct ParsedCrashReport {
 }
 
 impl ParsedCrashReport {
+    /// 只认致命异常的直接缺类原因，忽略启动期间可选兼容插件的探测失败。
+    pub(super) fn missing_dependency(&self) -> Option<String> {
+        let cause = self.cause_text()?;
+        let class = cause
+            .strip_prefix("java.lang.NoClassDefFoundError: ")
+            .or_else(|| cause.strip_prefix("java.lang.ClassNotFoundException: "))?
+            .trim();
+        if class.is_empty() || class.contains(char::is_whitespace) {
+            return None;
+        }
+        Some(class.replace('/', "."))
+    }
+
     pub(crate) fn description_text(&self) -> Option<&str> {
         self.description
             .as_ref()
@@ -115,7 +128,7 @@ pub(super) fn rule_game_crash_report(report: &ParsedCrashReport) -> Option<Findi
         })
         .collect();
 
-    Some(Finding {
+    let mut finding = Finding {
         kind: FindingKind::GameCrashReport,
         role: FindingRole::Root,
         summary,
@@ -125,5 +138,21 @@ pub(super) fn rule_game_crash_report(report: &ParsedCrashReport) -> Option<Findi
         culprits: Vec::new(),
         evidence,
         suggestion: "先按报告里的直接原因排查对应模组或驱动；完整报告已随诊断附带。".to_string(),
-    })
+    };
+    if let Some(class) = report.missing_dependency() {
+        let provider = if class.starts_with("dev.ftb.mods.ftblibrary.") {
+            "FTB Library"
+        } else if class.starts_with("dev.ftb.mods.ftbquests.") {
+            "FTB Quests"
+        } else {
+            "对应的前置模组"
+        };
+        finding.summary = format!("运行时找不到类 {class}");
+        finding.culprit_label = "缺失类";
+        finding.culprits = vec![class];
+        finding.suggestion = format!(
+            "请核对 {provider} 是否已安装、启用且版本匹配。整合包请按同版本客户端清单补齐依赖。"
+        );
+    }
+    Some(finding)
 }

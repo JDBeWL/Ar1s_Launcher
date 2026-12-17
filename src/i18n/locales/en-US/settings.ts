@@ -143,7 +143,7 @@ export default {
       autoHint:
         'Targets 4 GB by default and scales with the instance. The limit uses 75% of available memory, within 512 MB to 16 GB',
       autoDetail:
-        'The maximum heap targets 4 GB by default. Its limit is 75% of available memory, bounded between 512 MB and 16 GB. 32-bit Java is limited to 1.5 GB. The initial heap is a quarter of the maximum, between 512 MB and 2 GB. Each instance card shows the expected allocation. The manual value is used again once you turn this off.',
+        'Uses the closest client recommendation for your physical RAM from the pack’s Memory Settings. Otherwise the target starts at 4 GB and scales with mod count. The heap limit is 75% of available memory, bounded between 512 MB and 16 GB, or 1.5 GB on 32-bit Java. The initial heap is a quarter of the maximum, between 512 MB and 2 GB.',
       manualTitle: 'Manual allocation',
       systemUsage: 'Current system usage',
       availableMemory: 'Available memory',

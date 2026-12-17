@@ -527,18 +527,21 @@ pub async fn launch_minecraft(
             profile.loader != java_requirement::LoaderKind::Vanilla,
             profile.mod_files.len(),
             java_arch == java::JavaArch::Bits32,
+            &content_root,
+            &crate::services::memory::get_system_memory(),
         );
         emit(
             "log-info",
             plan.describe(&profile.base_version_id, profile.loader.label()),
         );
         // 只有实例需求都没满足才值得警告；低于 4GB 默认目标但够用时不打扰
-        if plan.need_mb > plan.memory_mb {
+        let need = plan.pack_target_mb.unwrap_or(plan.need_mb);
+        if need > plan.memory_mb {
             emit(
                 "log-warning",
                 format!(
                     "按实例规模约需 {} MB，但当前可用内存最多分配 {} MB；若卡顿或内存不足，请关闭其他程序或在设置中改用手动内存",
-                    plan.need_mb, plan.memory_mb
+                    need, plan.memory_mb
                 ),
             );
         }

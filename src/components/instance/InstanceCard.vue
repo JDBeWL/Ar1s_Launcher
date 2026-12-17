@@ -3,6 +3,8 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { GameInstance } from '../../types/events';
 import { formatLastPlayed } from '../../utils/format';
+import InstanceMenu from './InstanceMenu.vue';
+import { useInstanceInfo } from '../../composables/useInstanceInfo';
 import InstanceAvatar from './InstanceAvatar.vue';
 
 const props = defineProps<{
@@ -22,26 +24,8 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const versionLabel = computed(() => {
-  const lt = props.instance.loaderType;
-  const gv = props.instance.gameVersion || props.instance.version;
-  const lv = props.instance.loaderVersion;
-
-  if (!lt || lt === 'None') {
-    return gv || t('loader.vanilla');
-  }
-  if (lt === 'Modded') {
-    return lv ? `${gv} - ${t('loader.modpack')}` : `${gv} - ${t('loader.modded')}`;
-  }
-  if (lt === 'Unknown') {
-    return gv || t('loader.unknownLoader');
-  }
-
-  if (lv) {
-    return `${gv} - ${lt} ${lv}`;
-  }
-  return `${gv} - ${lt}`;
-});
+const { versionLabel: formatVersion } = useInstanceInfo();
+const versionLabel = computed(() => formatVersion(props.instance));
 </script>
 
 <template>
@@ -58,56 +42,15 @@ const versionLabel = computed(() => {
           </div>
         </div>
 
-        <v-menu>
-          <template v-slot:activator="{ props }">
-            <v-btn icon variant="text" size="x-small" :aria-label="t('instanceManager.instanceMenu')" v-bind="props">
-              <v-icon size="20">mdi-dots-vertical</v-icon>
-            </v-btn>
-          </template>
-          <v-list density="compact" color="surface-container-high" elevation="4">
-            <v-list-item @click="emit('open-folder', instance)">
-              <template #prepend>
-                <v-icon size="18">mdi-folder-open-outline</v-icon>
-              </template>
-              <v-list-item-title class="text-body-medium">{{ t('instanceManager.openFolder') }}</v-list-item-title>
-            </v-list-item>
-            <v-list-item @click="emit('open', instance)">
-              <template #prepend>
-                <v-icon size="18">mdi-view-dashboard-outline</v-icon>
-              </template>
-              <v-list-item-title class="text-body-medium">{{ t('instanceManager.details') }}</v-list-item-title>
-            </v-list-item>
-            <v-list-item @click="emit('export-diagnostics', instance)">
-              <template #prepend>
-                <v-icon size="18">mdi-zip-box-outline</v-icon>
-              </template>
-              <v-list-item-title class="text-body-medium">
-                {{ t('instanceManager.exportDiagnostics') }}
-              </v-list-item-title>
-            </v-list-item>
-            <v-list-item @click="emit('export-modpack', instance)">
-              <template #prepend>
-                <v-icon size="18">mdi-package-variant-closed</v-icon>
-              </template>
-              <v-list-item-title class="text-body-medium">
-                {{ t('instanceManager.exportModpack') }}
-              </v-list-item-title>
-            </v-list-item>
-            <v-list-item @click="emit('rename', instance)">
-              <template #prepend>
-                <v-icon size="18">mdi-pencil-outline</v-icon>
-              </template>
-              <v-list-item-title class="text-body-medium">{{ t('instanceManager.rename') }}</v-list-item-title>
-            </v-list-item>
-            <v-divider class="my-1" />
-            <v-list-item @click="emit('delete', instance)" color="error">
-              <template #prepend>
-                <v-icon size="18" color="error">mdi-delete-outline</v-icon>
-              </template>
-              <v-list-item-title class="text-body-medium">{{ t('instanceManager.delete') }}</v-list-item-title>
-            </v-list-item>
-          </v-list>
-        </v-menu>
+        <InstanceMenu
+          :instance="instance"
+          @open-folder="emit('open-folder', instance)"
+          @open="emit('open', instance)"
+          @export-diagnostics="emit('export-diagnostics', instance)"
+          @export-modpack="emit('export-modpack', instance)"
+          @rename="emit('rename', instance)"
+          @delete="emit('delete', instance)"
+        />
       </div>
 
       <div class="info-row d-flex align-center ga-3 text-body-small text-on-surface-variant mt-auto pt-3 mb-3">
@@ -117,11 +60,11 @@ const versionLabel = computed(() => {
         </div>
         <div v-if="instance.modCount" class="d-flex align-center">
           <v-icon size="14" class="mr-1" color="on-surface-variant">mdi-puzzle-outline</v-icon>
-          {{ t('loader.modsSuffix', { count: instance.modCount }, instance.modCount) }}
+          {{ t('home.modCount', { count: instance.modCount }, instance.modCount) }}
         </div>
         <div v-if="instance.autoMemoryMb" class="d-flex align-center">
           <v-icon size="14" class="mr-1" color="on-surface-variant">mdi-memory</v-icon>
-          {{ t('loader.autoMemoryShort', { size: (instance.autoMemoryMb / 1024).toFixed(1) }) }}
+          {{ t('home.autoMemory', { size: (instance.autoMemoryMb / 1024).toFixed(1) }) }}
         </div>
       </div>
 

@@ -19,6 +19,7 @@ const { installedVersions, loadGameDir, initListeners } = useVersionManager();
 const { t } = useI18n();
 
 const allVersions = ref<MinecraftVersion[]>([]);
+const refreshing = ref(false);
 const loading = ref(false);
 const loadError = ref(false);
 const searchQuery = ref<string | null>('');
@@ -59,11 +60,13 @@ function isInstalled(versionId: string) {
   return installedSet.value.has(versionId);
 }
 
-async function fetchVersions() {
+async function fetchVersions(refresh = false) {
+  if (refreshing.value) return;
+  refreshing.value = true;
   const isRefresh = allVersions.value.length > 0;
   try {
     if (!isRefresh) loading.value = true;
-    const result = await versionApi.getVersions();
+    const result = await versionApi.getVersions(refresh);
     if (result?.versions) {
       allVersions.value = result.versions;
     } else {
@@ -76,6 +79,7 @@ async function fetchVersions() {
     loadError.value = true;
   } finally {
     loading.value = false;
+    refreshing.value = false;
   }
 }
 
@@ -166,14 +170,15 @@ onUnmounted(() => {
         hide-details
       />
       <v-btn
-        icon="mdi-refresh"
+        icon
         variant="text"
         class="toolbar-refresh"
         :aria-label="t('download.reloadList')"
-        :title="t('download.reloadList')"
-        :loading="loading"
-        @click="fetchVersions"
-      />
+        :loading="refreshing"
+        @click="fetchVersions(true)"
+        ><v-icon size="20">mdi-refresh</v-icon
+        ><v-tooltip activator="parent" location="bottom">{{ t('download.reloadList') }}</v-tooltip></v-btn
+      >
     </div>
     <div v-if="loading" class="catalog-grid versions">
       <v-skeleton-loader v-for="i in 12" :key="i" type="list-item-avatar-two-line" />
@@ -185,7 +190,7 @@ onUnmounted(() => {
       </v-avatar>
       <div class="text-body-large font-weight-medium">{{ t('download.fetchFailed') }}</div>
       <div class="text-body-medium text-on-surface-variant mb-4">{{ t('download.fetchFailedHint') }}</div>
-      <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" @click="fetchVersions">
+      <v-btn variant="tonal" color="primary" prepend-icon="mdi-refresh" @click="fetchVersions(true)">
         {{ t('download.reload') }}
       </v-btn>
     </div>
@@ -360,7 +365,7 @@ time {
   color: rgb(var(--v-theme-success));
 }
 
-@container workspace (width < 670px) {
+@container workspace (width < 720px) {
   .version-toolbar {
     grid-template-columns: minmax(0, 1fr) 184px 40px;
   }

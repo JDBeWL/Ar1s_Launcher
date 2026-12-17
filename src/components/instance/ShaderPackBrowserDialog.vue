@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CatalogSearch from '../CatalogSearch.vue';
 /**
  * 光影包浏览与安装对话框
  * 只按当前实例的 MC 版本搜索；Modrinth 上光影包挂在 iris / optifine 两个 loader 下，
@@ -193,20 +194,13 @@ function iconUrl(url: string | undefined): string {
       </v-card-title>
 
       <v-card-text class="pa-4 pb-2 dialog-static">
-        <v-text-field
+        <CatalogSearch
           v-model="query"
-          density="comfortable"
-          variant="outlined"
           :label="t('shaderPackBrowser.searchLabel')"
           :placeholder="t('shaderPackBrowser.searchPlaceholder')"
-          hide-details
-          clearable
-          @keydown.enter="onSearchEnter"
-        >
-          <template #prepend-inner>
-            <v-icon size="20" color="on-surface-variant">mdi-magnify</v-icon>
-          </template>
-        </v-text-field>
+          @enter="onSearchEnter"
+          @submit="submitSearch"
+        />
 
         <v-switch
           v-model="activateAfterInstall"

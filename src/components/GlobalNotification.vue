@@ -88,7 +88,9 @@ async function copyDialogContent() {
       <v-card-actions>
         <v-spacer />
         <v-btn variant="text" @click="store.handleConfirm(false)">{{ t('common.cancel') }}</v-btn>
-        <v-btn color="primary" variant="elevated" @click="store.handleConfirm(true)">{{ t('common.confirm') }}</v-btn>
+        <v-btn :color="store.destructive ? 'error' : 'primary'" variant="elevated" @click="store.handleConfirm(true)">{{
+          store.destructive ? t('common.delete') : t('common.confirm')
+        }}</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>

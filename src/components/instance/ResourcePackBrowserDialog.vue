@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CatalogSearch from '../CatalogSearch.vue';
 /**
  * 资源包浏览与安装对话框
  * 只按当前实例的 MC 版本搜索；资源包没有加载器维度，装好后仍要在面板里手动启用
@@ -171,20 +172,13 @@ function iconUrl(url: string | undefined): string {
       </v-card-title>
 
       <v-card-text class="pa-4 pb-2 dialog-static">
-        <v-text-field
+        <CatalogSearch
           v-model="query"
-          density="comfortable"
-          variant="outlined"
           :label="t('resourcePackBrowser.searchLabel')"
           :placeholder="t('resourcePackBrowser.searchPlaceholder')"
-          hide-details
-          clearable
-          @keydown.enter="onSearchEnter"
-        >
-          <template #prepend-inner>
-            <v-icon size="20" color="on-surface-variant">mdi-magnify</v-icon>
-          </template>
-        </v-text-field>
+          @enter="onSearchEnter"
+          @submit="submitSearch"
+        />
       </v-card-text>
 
       <v-divider />

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope } from 'vue';
 
 const mocks = vi.hoisted(() => ({
+  isLoggedIn: true,
   listen: vi.fn(),
   downloadVersion: vi.fn(),
   validateVersionFiles: vi.fn(),
@@ -47,7 +48,7 @@ vi.mock('../stores/settings', () => ({
 }));
 vi.mock('../stores/authStore', () => ({
   useAuthStore: () => ({
-    isLoggedIn: true,
+    isLoggedIn: mocks.isLoggedIn,
     authType: 'offline',
     msLoggedIn: false,
     isTokenExpired: false,
@@ -66,6 +67,7 @@ function setup() {
 describe('useGameLaunch 文件修复', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.isLoggedIn = true;
     mocks.listen.mockResolvedValue(vi.fn());
     mocks.downloadVersion.mockResolvedValue(undefined);
     mocks.checkJavaCompatibility.mockResolvedValue({ compatible: true });
@@ -73,6 +75,16 @@ describe('useGameLaunch 文件修复', () => {
     mocks.confirm.mockResolvedValue(true);
   });
 
+  it('未登录时引导账户设置并跳过启动预检', async () => {
+    mocks.isLoggedIn = false;
+    const redirect = vi.fn();
+    const scope = effectScope();
+    const launch = scope.run(() => useGameLaunch(redirect))!;
+    expect(await launch.launchInstance('A')).toBe(false);
+    expect(redirect).toHaveBeenCalledOnce();
+    expect(mocks.validateVersionFiles).not.toHaveBeenCalled();
+    scope.stop();
+  });
   it('修复后重新检查文件和 Java，自动启动一次', async () => {
     mocks.validateVersionFiles.mockResolvedValueOnce(['missing.jar']).mockResolvedValue([]);
     mocks.checkJavaCompatibility.mockResolvedValueOnce({ compatible: false });

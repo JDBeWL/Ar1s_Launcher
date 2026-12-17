@@ -371,11 +371,6 @@ h2 small,
   gap: 10px;
 }
 
-.version-filter.segmented-control {
-  height: 34px;
-  padding: 0;
-}
-
 .loader-options.segmented-control > .v-btn {
   padding-inline: 6px;
 }

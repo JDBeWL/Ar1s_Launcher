@@ -317,6 +317,32 @@ fn test_game_crash_report_supplies_a_finding_when_stdout_has_none() {
 }
 
 #[test]
+fn fatal_report_dependency_wins_over_earlier_optional_mixin() {
+    let log = "java.lang.ClassNotFoundException: optional.BootstrapMixinPlugin\n[main/WARN] Mixin apply for mod necronomicon failed example.json:Test from mod necronomicon -> Example: failure\n[main/INFO] continued\nCaused by: java.lang.ClassNotFoundException: unrelated.Theme";
+    let report = "Description: Initializing game\njava.lang.RuntimeException: provided by 'create_questing'\nCaused by: java.lang.NoClassDefFoundError: dev/ftb/mods/ftblibrary/ui/Theme";
+    let d = diagnose_with_crash_report(
+        Some(-1),
+        &lines(log),
+        &ctx_plain(),
+        None,
+        Some(CrashReportEvidence {
+            path: "crash.txt",
+            text: report,
+        }),
+    );
+    let f = only(&d, FindingKind::GameCrashReport);
+    assert!(f.suggestion.contains("FTB Library"));
+    assert!(f.conclusion.contains("create_questing"));
+    assert!(d.headline.contains("ftblibrary.ui.Theme"));
+    let no_report = diagnose(Some(-1), &lines(log), &ctx_plain(), None);
+    assert!(
+        !only(&no_report, FindingKind::Mixin)
+            .conclusion
+            .contains("unrelated.Theme")
+    );
+}
+
+#[test]
 fn test_existing_stdout_root_keeps_precedence_over_the_report() {
     let log = "java.lang.OutOfMemoryError: Java heap space";
 

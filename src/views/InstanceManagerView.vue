@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import InstanceMenu from '../components/instance/InstanceMenu.vue';
 import InstanceCard from '../components/instance/InstanceCard.vue';
 import BlockIcon from '../components/BlockIcon.vue';
 import InstanceAvatar from '../components/instance/InstanceAvatar.vue';
@@ -9,6 +10,7 @@ import ExportModpackDialog from '../components/instance/ExportModpackDialog.vue'
 import { useNotificationStore } from '../stores/notificationStore';
 import { getInstanceListCache, setInstanceListCache } from '../stores/instanceListCache';
 import { instanceApi } from '../services';
+import { useInstanceInfo } from '../composables/useInstanceInfo';
 import { useGameLaunch } from '../composables/useGameLaunch';
 import { useDiagnosticsExport } from '../composables/useDiagnosticsExport';
 import type { GameInstance } from '../types/events';
@@ -19,10 +21,12 @@ import { getInstanceViewMode, getInstanceSortBy } from '../utils/storage';
 const route = useRoute();
 const router = useRouter();
 const notificationStore = useNotificationStore();
-const { launchInstance: startInstance } = useGameLaunch();
+const { launchInstance: startInstance } = useGameLaunch(() => void router.push('/settings?section=auth'));
 const { exportDiagnostics } = useDiagnosticsExport();
 const { t } = useI18n();
+const { instanceMeta } = useInstanceInfo();
 
+const loadFailed = ref(false);
 const instances = ref<GameInstance[]>(getInstanceListCache());
 const loading = ref(false);
 const refreshing = ref(false);
@@ -83,35 +87,15 @@ async function loadInstances() {
   try {
     instances.value = await instanceApi.getInstances();
     setInstanceListCache(instances.value);
+    loadFailed.value = false;
     lastLoadedAt = Date.now();
   } catch (error) {
+    loadFailed.value = true;
     logError('Failed to load instances', error, 'InstanceManagerView');
   } finally {
     loading.value = false;
     refreshing.value = false;
   }
-}
-
-function instanceMeta(instance: GameInstance): string {
-  const loader = instance.loaderType && instance.loaderType !== 'None' ? instance.loaderType : '';
-  const version = instance.gameVersion || instance.version || '';
-  const parts: string[] = [];
-
-  if (loader) {
-    parts.push(version ? `${loader} · ${version}` : loader);
-  } else if (version) {
-    parts.push(version);
-  }
-
-  if (instance.modCount) {
-    parts.push(t('loader.modsSuffix', { count: instance.modCount }, instance.modCount));
-  }
-
-  if (instance.autoMemoryMb) {
-    parts.push(t('loader.autoMemoryShort', { size: (instance.autoMemoryMb / 1024).toFixed(1) }));
-  }
-
-  return parts.join(' · ');
 }
 
 async function launchInstance(instance: GameInstance) {
@@ -211,6 +195,7 @@ onUnmounted(() => {
 
 <template>
   <v-container fluid class="page-container">
+    <v-alert v-if="loadFailed && instances.length" type="warning">{{ t('instanceManager.loadFailed') }}</v-alert>
     <div class="instance-toolbar">
       <v-text-field
         v-model="searchQuery"
@@ -250,7 +235,7 @@ onUnmounted(() => {
       </v-btn>
       <v-btn color="primary" height="40" to="/add-instance">
         <v-icon start size="18">mdi-plus</v-icon>
-        {{ t('instanceManager.newInstance') }}
+        {{ t('nav.addInstance') }}
       </v-btn>
     </div>
 
@@ -258,13 +243,20 @@ onUnmounted(() => {
       <v-skeleton-loader v-for="i in 6" :key="i" type="heading, list-item-two-line, button" />
     </div>
 
+    <div v-else-if="loadFailed && !instances.length" class="text-center py-12">
+      <v-icon size="40" color="error" class="mb-3">mdi-alert-circle-outline</v-icon>
+      <div class="text-body-large mb-3">{{ t('instanceManager.loadFailed') }}</div>
+      <v-btn color="primary" variant="tonal" prepend-icon="mdi-refresh" :loading="refreshing" @click="loadInstances">{{
+        t('common.retry')
+      }}</v-btn>
+    </div>
     <div v-else-if="instances.length === 0" class="text-center py-12">
       <BlockIcon type="release" class="mx-auto mb-4" width="64" />
       <div class="text-title-large font-weight-medium mb-2">{{ t('instanceManager.emptyTitle') }}</div>
       <div class="text-body-medium text-on-surface-variant mb-4">{{ t('instanceManager.emptyHint') }}</div>
       <v-btn color="primary" to="/add-instance">
         <v-icon start size="18">mdi-plus</v-icon>
-        {{ t('instanceManager.createInstance') }}
+        {{ t('nav.addInstance') }}
       </v-btn>
     </div>
 
@@ -322,58 +314,15 @@ onUnmounted(() => {
               <v-icon start size="16">mdi-play</v-icon>
               {{ t('instanceManager.launch') }}
             </v-btn>
-            <v-menu>
-              <template v-slot:activator="{ props }">
-                <v-btn icon variant="text" size="small" :aria-label="t('instanceManager.instanceMenu')" v-bind="props">
-                  <v-icon size="18">mdi-dots-vertical</v-icon>
-                </v-btn>
-              </template>
-              <v-list density="compact" color="surface-container-high">
-                <v-list-item @click="openInstanceFolder(instance)">
-                  <template #prepend>
-                    <v-icon size="18">mdi-folder-open</v-icon>
-                  </template>
-                  <v-list-item-title class="text-body-medium">{{ t('instanceManager.openFolder') }}</v-list-item-title>
-                </v-list-item>
-                <v-list-item @click="openInstanceDetail(instance)">
-                  <template #prepend>
-                    <v-icon size="18">mdi-view-dashboard-outline</v-icon>
-                  </template>
-                  <v-list-item-title class="text-body-medium">{{ t('instanceManager.details') }}</v-list-item-title>
-                </v-list-item>
-                <v-list-item @click="exportDiagnostics(instance)">
-                  <template #prepend>
-                    <v-icon size="18">mdi-zip-box-outline</v-icon>
-                  </template>
-                  <v-list-item-title class="text-body-medium">
-                    {{ t('instanceManager.exportDiagnostics') }}
-                  </v-list-item-title>
-                </v-list-item>
-                <v-list-item @click="openExportDialog(instance)">
-                  <template #prepend>
-                    <v-icon size="18">mdi-package-variant-closed</v-icon>
-                  </template>
-                  <v-list-item-title class="text-body-medium">
-                    {{ t('instanceManager.exportModpack') }}
-                  </v-list-item-title>
-                </v-list-item>
-                <v-list-item @click="openRenameDialog(instance)">
-                  <template #prepend>
-                    <v-icon size="18">mdi-pencil</v-icon>
-                  </template>
-                  <v-list-item-title class="text-body-medium">{{ t('instanceManager.rename') }}</v-list-item-title>
-                </v-list-item>
-                <v-divider class="my-1" />
-                <v-list-item @click="openDeleteDialog(instance)">
-                  <template #prepend>
-                    <v-icon size="18" color="error">mdi-delete</v-icon>
-                  </template>
-                  <v-list-item-title class="text-body-medium text-error">
-                    {{ t('instanceManager.delete') }}
-                  </v-list-item-title>
-                </v-list-item>
-              </v-list>
-            </v-menu>
+            <InstanceMenu
+              :instance="instance"
+              @open-folder="openInstanceFolder"
+              @open="openInstanceDetail"
+              @export-diagnostics="exportDiagnostics"
+              @export-modpack="openExportDialog"
+              @rename="openRenameDialog"
+              @delete="openDeleteDialog"
+            />
           </template>
         </v-list-item>
       </v-list>
@@ -453,7 +402,7 @@ onUnmounted(() => {
   --item-width: 280px;
 }
 
-@container workspace (width < 690px) {
+@container workspace (width < 720px) {
   .instance-toolbar {
     grid-template-columns: minmax(0, 1fr) 88px 40px auto;
   }

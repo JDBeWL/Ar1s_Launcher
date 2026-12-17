@@ -1,6 +1,7 @@
 /** Instance list and instance detail */
 export default {
   instanceManager: {
+    loadFailed: 'Could not load instances',
     searchLabel: 'Search instances',
     sortLabel: 'Sort by',
     sortLastPlayed: 'Last played',
@@ -9,7 +10,7 @@ export default {
     gridView: 'Grid view',
     listView: 'List view',
     refreshList: 'Refresh list',
-    newInstance: 'New',
+    newInstance: 'Add instance',
     emptyTitle: 'No instances',
     emptyHint: 'Create your first game instance',
     createInstance: 'Create instance',
@@ -59,9 +60,10 @@ export default {
     modCount: 'Mods',
     lastLaunch: 'Last launch',
     vanilla: 'Vanilla',
-    openInstanceFolder: 'Open instance folder',
+    openInstanceFolder: 'Open folder',
     openGlobalSettings: 'Open global settings',
     instanceSettings: {
+      globalDefault: 'Global default',
       effectiveNextLaunch: 'Changes take effect on the next launch',
       saved: 'Instance settings saved',
       saveFailed: 'Failed to save instance settings',

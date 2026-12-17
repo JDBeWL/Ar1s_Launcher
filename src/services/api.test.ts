@@ -43,3 +43,14 @@ describe('game dir info cache invalidation', () => {
     expect(cache.get(gameDirInfoKey)).toBe(CACHE_MISS);
   });
 });
+it('手动刷新版本列表时跳过缓存并更新后续读取', async () => {
+  cache.clear();
+  invokeMock
+    .mockReset()
+    .mockResolvedValueOnce({ versions: [1] })
+    .mockResolvedValueOnce({ versions: [2] });
+  expect(await versionApi.getVersions()).toEqual({ versions: [1] });
+  expect(await versionApi.getVersions(true)).toEqual({ versions: [2] });
+  expect(await versionApi.getVersions()).toEqual({ versions: [2] });
+  expect(invokeMock).toHaveBeenCalledTimes(2);
+});

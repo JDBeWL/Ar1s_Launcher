@@ -81,6 +81,7 @@ async function relaunch() {
           v-for="(finding, index) in findings"
           :key="index"
           :color="alertColor(finding)"
+          :icon="finding.role === 'symptom' ? 'mdi-information' : 'mdi-alert-circle'"
           variant="tonal"
           density="compact"
           class="mb-3"
@@ -89,7 +90,7 @@ async function relaunch() {
             <v-chip size="x-small" class="flex-shrink-0 align-self-start mt-1" :color="alertColor(finding)">
               {{ roleLabel(finding.role) }}
             </v-chip>
-            <span class="text-body-2 font-weight-medium">{{ finding.conclusion }}</span>
+            <span class="text-body-2 text-on-surface font-weight-medium">{{ finding.conclusion }}</span>
           </div>
 
           <div v-if="finding.culprits.length" class="mt-1">

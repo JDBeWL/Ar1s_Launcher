@@ -33,6 +33,7 @@ export const useNotificationStore = defineStore('notification', () => {
   const dialogContent = ref('');
   const dialogType = ref<NotificationType>('info');
 
+  const destructive = ref(false);
   const confirmVisible = ref(false);
   const confirmTitle = ref('');
   const confirmContent = ref('');
@@ -92,13 +93,19 @@ export const useNotificationStore = defineStore('notification', () => {
     dialogVisible.value = false;
   }
 
-  function confirm(title: string, content: string, type: NotificationType = 'warning'): Promise<boolean> {
+  function confirm(
+    title: string,
+    content: string,
+    type: NotificationType = 'warning',
+    isDestructive = false,
+  ): Promise<boolean> {
     // resolver 只有一个槽位，前一个没答的必须先按"取消"结算，否则它的 await 永远挂着
     confirmResolve?.(false);
 
     confirmTitle.value = title;
     confirmContent.value = content;
     confirmType.value = type;
+    destructive.value = isDestructive;
     confirmVisible.value = true;
 
     const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -147,6 +154,7 @@ export const useNotificationStore = defineStore('notification', () => {
     dialogTitle,
     dialogContent,
     dialogType,
+    destructive,
     confirmVisible,
     confirmTitle,
     confirmContent,

@@ -18,7 +18,13 @@ pub(super) fn rule_mixin(lines: &[String], ctx: &LaunchContext) -> Option<Findin
     })?;
 
     let mut evidence = vec![evidence_at(lines, idx)];
-    let root = match root_cause(lines, idx) {
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(idx + 1)
+        .find(|(_, line)| line.starts_with('[') || line.starts_with("---- Minecraft Crash Report"))
+        .map_or(lines.len(), |(i, _)| i);
+    let root = match root_cause(&lines[..end], idx) {
         Some((root_idx, text)) => {
             if root_idx != idx {
                 evidence.push(evidence_at(lines, root_idx));
