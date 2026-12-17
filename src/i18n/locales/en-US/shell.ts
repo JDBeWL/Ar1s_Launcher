@@ -10,6 +10,9 @@ export default {
   },
 
   shell: {
+    configRecovery:
+      'The configuration could not be read. The original was saved to {path}. To recover, close the launcher, repair a copy of the backup and save it as ar1s.json.',
+    revealBackup: 'Show backup',
     lightMode: 'Switch to light mode',
     darkMode: 'Switch to dark mode',
     minimize: 'Minimize window',
@@ -25,6 +28,39 @@ export default {
   },
 
   theme: {
+    saveFailed: 'Theme settings could not be saved. Changes may be lost on restart.',
+    title: 'Theme color',
+    reset: 'Reset colors',
+    seed: 'Custom color',
+    hex: 'Hex color',
+    invalidHex: 'Enter a six-digit hex color, such as #6951D1.',
+    wallpaper: 'Pick from wallpaper',
+    followWallpaper: 'Follow system wallpaper',
+    followHint: 'Update the theme color when the wallpaper changes. Turn off to restore your manual color.',
+    currentColor: 'Current theme color {color}',
+    readingWallpaper: 'Reading desktop wallpaper…',
+    systemUnavailable: 'Wallpaper unavailable. Keeping the current color and retrying automatically.',
+    wallpaperHint: 'Choose a local image. Only the extracted colors are saved.',
+    wallpaperError: 'Could not extract colors. Try another image with visible pixels.',
+    candidates: 'Wallpaper colors',
+    clear: 'Clear colors',
+    scheme: 'Color scheme',
+    schemes: {
+      tonal: 'Tonal',
+      vibrant: 'Vibrant',
+      analogous: 'Analogous',
+      complementary: 'Complementary',
+      triadic: 'Triadic',
+    },
+    saturation: 'Saturation',
+    contrast: 'Contrast',
+    levels: {
+      system: 'System',
+      soft: 'Soft',
+      standard: 'Standard',
+      high: 'High',
+    },
+    ratio: 'Primary color contrast against the background is {ratio}∶1',
     paletteAria: 'Theme palette',
     presets: {
       indigo: 'Indigo',

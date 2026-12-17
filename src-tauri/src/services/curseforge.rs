@@ -5,6 +5,7 @@
 //! 该 API 限流为每 IP 600 次/分钟，这里用独立令牌桶收着自己的请求节奏，
 //! 不与 Modrinth 或文件下载共享额度。CFWidget 补文件页，Modrinth 按 SHA-1 补下载源。
 
+pub(crate) mod catalog;
 mod sources;
 pub(crate) use sources::match_modrinth_files;
 

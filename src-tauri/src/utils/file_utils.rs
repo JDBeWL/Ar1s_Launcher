@@ -131,7 +131,7 @@ pub fn is_safe_relative_path(raw: &str) -> bool {
 /// 逐字节 `format!` 会为每个字节分配一个 String；400 次校验就是几十万次分配
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
-fn digest_to_hex(digest: &[u8]) -> String {
+pub(crate) fn digest_to_hex(digest: &[u8]) -> String {
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
         hex.push(HEX_DIGITS[(byte >> 4) as usize] as char);

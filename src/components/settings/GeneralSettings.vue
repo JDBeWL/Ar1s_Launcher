@@ -8,8 +8,6 @@ import { useSettingsStore } from '../../stores/settings';
 import { useUiLanguageStore } from '../../stores/uiLanguage';
 import { configApi } from '../../services';
 import { logError } from '../../utils/logger';
-import { getThemePalette } from '../../utils/storage';
-import ThemePalettePicker from './ThemePalettePicker.vue';
 import NetworkProxySettings from './NetworkProxySettings.vue';
 
 const settingsStore = useSettingsStore();
@@ -22,7 +20,6 @@ const downloadThreads = ref(16);
 const downloadThreadsInput = ref('16');
 const isInitialized = ref(false);
 const appVersion = __APP_VERSION__;
-const themePalette = ref(getThemePalette());
 
 // 界面语言用 nativeName 展示，游戏内语言用各自语言的写法
 const interfaceLanguages = uiLanguageStore.languages.map((item) => ({ title: item.nativeName, value: item.value }));
@@ -153,12 +150,6 @@ watch(
 
 watch(downloadThreads, (value) => {
   downloadThreadsInput.value = String(value);
-});
-
-watch(themePalette, (value) => {
-  localStorage.setItem('themePalette', value);
-  window.dispatchEvent(new CustomEvent('theme-palette-changed', { detail: value }));
-  // 落盘交给 App.vue 的 theme-palette-changed 处理，它同时写配置和缓存
 });
 
 onMounted(async () => {
@@ -335,19 +326,6 @@ onUnmounted(() => {
         />
         <div class="text-body-small text-on-surface-variant mt-2">
           {{ t('settings.general.gameLanguageHint') }}
-        </div>
-      </v-card-text>
-    </v-card>
-
-    <v-card variant="flat" color="surface-container" class="mb-4">
-      <v-card-text class="pa-4">
-        <div class="d-flex align-center mb-4">
-          <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-palette-outline</v-icon>
-          <span class="text-title-medium">{{ t('settings.general.appearanceTitle') }}</span>
-        </div>
-        <ThemePalettePicker v-model="themePalette" />
-        <div class="text-body-small text-on-surface-variant mt-3">
-          {{ t('settings.general.appearanceHint') }}
         </div>
       </v-card-text>
     </v-card>

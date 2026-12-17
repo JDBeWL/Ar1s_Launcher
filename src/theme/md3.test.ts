@@ -1,7 +1,7 @@
 /** MD3 取色测试 / 校验 tone 推导、令牌集合完整性和配色对比度 */
 import { describe, expect, it } from 'vitest';
 import { argbFromHex, Hct, hexFromArgb, SchemeTonalSpot } from '@material/material-color-utilities';
-import { buildTheme } from './md3';
+import { buildTheme, CONTRAST_LEVELS, contrastRatio, previewAccents, THEME_SCHEMES } from './md3';
 import { DEFAULT_THEME_PRESET, THEME_PRESET_IDS, THEME_PRESETS } from './presets';
 
 /** 全部令牌：新增配色必须一次给全，缺一个 Vuetify 就会静默回退成默认色 */
@@ -168,8 +168,72 @@ describe('MD3 配色推导', () => {
     expect(primaries.size).toBe(THEME_PRESETS.length);
   });
 
+  it.each(['#000000', '#FFFFFF', '#FFFF00', '#00FF00', '#0000FF'])(
+    '无色相和高彩度种子 %s 生成有效的 sRGB 颜色',
+    (seed) => {
+      const { light, dark } = buildTheme(seed);
+      for (const palette of [light, dark]) {
+        for (const color of Object.values(palette)) expect(color).toMatch(/^#[0-9A-F]{6}$/);
+        expect(contrast(palette['on-primary'], palette.primary)).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
   it('拒绝格式错误的种子色', () => {
     expect(() => buildTheme('#fff')).toThrow('Invalid theme seed');
     expect(() => buildTheme('#ZZ1234')).toThrow('Invalid theme seed');
+  });
+
+  it('饱和度为零及无色种子都生成中性灰，不改变告警色', () => {
+    const base = buildTheme('#6951D1');
+    const muted = buildTheme('#6951D1', { saturation: 0 });
+    expect(muted).toEqual(buildTheme('#777777', { scheme: 'vibrant', saturation: 200 }));
+    for (const mode of ['dark', 'light'] as const) {
+      for (const token of ['primary', 'secondary', 'tertiary-container', 'surface', 'outline']) {
+        expect(new Set(channels(muted[mode][token])).size).toBe(1);
+      }
+      expect(muted[mode].warning).toBe(base[mode].warning);
+      expect(muted[mode].error).toBe(base[mode].error);
+    }
+    const chroma = (saturation: number) =>
+      Hct.fromInt(argbFromHex(buildTheme('#6951D1', { saturation }).light.primary)).chroma;
+    expect(chroma(50)).toBeLessThan(chroma(100));
+    expect(chroma(100)).toBeLessThan(chroma(150));
+  });
+
+  it('风格预览等于实际主题的三种强调色', () => {
+    const previews = THEME_SCHEMES.map((scheme) => {
+      const options = { scheme, saturation: 115, contrast: 'high' } as const;
+      const { dark } = buildTheme('#0B57D0', options);
+      const accents = previewAccents('#0B57D0', options, 'dark');
+      expect(accents).toEqual([dark.primary, dark.secondary, dark.tertiary]);
+      return accents.join();
+    });
+    expect(new Set(previews).size).toBe(THEME_SCHEMES.length);
+  });
+
+  it.each(THEME_SCHEMES)('%s 在不同彩度、对比度和明暗模式下保留文字对比度', (scheme) => {
+    for (const seed of ['#FF0000', '#FFFF00', '#00FF00', '#0000FF', '#00FFFF', '#FA10C0', '#000000', '#FFFFFF']) {
+      for (const saturation of [0, 100, 200]) {
+        const palettes = CONTRAST_LEVELS.map((level) => buildTheme(seed, { scheme, saturation, contrast: level }));
+        for (const mode of ['light', 'dark'] as const) {
+          let previous = 0;
+          palettes.forEach((palette, i) => {
+            const c = palette[mode];
+            const min = CONTRAST_LEVELS[i] === 'high' ? 7 : 4.5;
+            const ratio = contrastRatio(c.primary, c.surface);
+            expect(ratio).toBeGreaterThan(previous);
+            previous = ratio;
+            for (const name of ['primary', 'secondary', 'tertiary']) {
+              expect(contrast(c[name], c['surface-container-highest'])).toBeGreaterThanOrEqual(min);
+              expect(contrast(c[name], c[`on-${name}`])).toBeGreaterThanOrEqual(min);
+              expect(contrast(c[`${name}-container`], c[`on-${name}-container`])).toBeGreaterThanOrEqual(min);
+            }
+            expect(contrast(c['on-surface'], c['surface-container-highest'])).toBeGreaterThanOrEqual(7);
+            expect(contrast(c['on-surface-variant'], c['surface-variant'])).toBeGreaterThanOrEqual(min);
+            expect(contrast(c.outline, c.surface)).toBeGreaterThanOrEqual(3);
+          });
+        }
+      }
+    }
   });
 });

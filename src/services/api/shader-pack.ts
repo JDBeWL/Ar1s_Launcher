@@ -44,6 +44,23 @@ export const shaderPackApi = {
     await invokeCommand('open_shaderpacks_folder', { instanceName });
   },
 
+  async searchCurseForgeShaderPacks(
+    instanceName: string,
+    params: { query?: string; limit?: number; offset?: number; sortBy?: string },
+  ): Promise<ModrinthSearchResult> {
+    return dedupedInvoke<ModrinthSearchResult>('search_curseforge_shader_packs', {
+      instanceName,
+      query: params.query,
+      limit: params.limit,
+      offset: params.offset,
+      sortBy: params.sortBy,
+    });
+  },
+
+  async installCurseForgeShaderPack(instanceName: string, projectId: string): Promise<InstalledShaderPack> {
+    return invokeLong<InstalledShaderPack>('install_curseforge_shader_pack', { instanceName, projectId });
+  },
+
   /** 只按实例自身的 MC 版本搜索；光影包在 Modrinth 上挂 iris / optifine 两个 loader */
   async searchModrinthShaderPacks(
     instanceName: string,

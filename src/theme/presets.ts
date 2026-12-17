@@ -2,7 +2,7 @@
  * 主题色预设
  *
  * 每条只描述一颗种子色，整套 MD3 令牌由 `buildTheme` 推导。
- * `id` 会拼进 Vuetify 主题名（`dark-${id}`），改名会让用户已保存的选择失效。
+ * `id` 用于持久化，改名会让用户已保存的选择失效。
  * 展示名不放这里，按 id 去 i18n 的 `theme.presets.<id>` 取。
  */
 import type { ThemePreset } from './md3';

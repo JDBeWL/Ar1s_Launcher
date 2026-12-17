@@ -91,6 +91,7 @@ impl DownloadState {
         self.active_downloads.remove(url);
     }
 
+    #[cfg(test)]
     pub fn is_completed(&self, url: &str) -> bool {
         self.completed_files.contains(url)
     }
@@ -101,7 +102,6 @@ impl DownloadState {
         self.mark_dirty();
     }
 
-    #[allow(dead_code)]
     pub fn reset(&mut self) {
         self.completed_files.clear();
         self.failed_files.clear();

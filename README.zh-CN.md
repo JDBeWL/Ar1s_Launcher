@@ -4,10 +4,12 @@
 
 一个基于Tauri框架构建的现代化Minecraft启动器，使用Vuetify提供Material Design 3风格的用户界面。
 
-![Version](https://img.shields.io/badge/version-1.1.1-blue)
+![Version](https://img.shields.io/badge/version-1.1.2-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
+
+配置文件 `ar1s.json` 解析失败时，启动器会先在可执行文件旁保存 `ar1s-时间戳-随机标识.bak`，再重建配置。恢复时请关闭启动器，另存当前配置，修正备份副本中的错误后将其保存为 `ar1s.json`。备份可能包含登录信息，请勿分享。
 
 ## 功能特性
 
@@ -17,8 +19,8 @@
 - **实例系统**: 独立的游戏实例，支持创建、重命名、删除，并提供实例详情页
 - **Mod加载器支持**: 支持 Forge、Fabric、Quilt、NeoForge 四种主流加载器
 - **整合包安装**支持 Modrinth 和 CurseForge（实验性），也可导入本地 .mrpack 和 CurseForge ZIP 文件。
-- **模组管理**: 按实例版本与加载器搜索安装 Modrinth 模组，自动补齐依赖，按文件内容检测更新
-- **光影包管理**: 按实例版本搜索安装 Modrinth 光影包，一键启用并写回 Iris / Oculus / OptiFine 的配置，按文件内容检测更新
+- **模组管理**: 按实例版本与加载器搜索安装 Modrinth 和 CurseForge 模组。Modrinth 支持自动补齐依赖，CurseForge 搜索无结果时自动改查 [MCIM 索引](https://www.mcimirror.top/guide/platform/curseforge)。
+- **光影包管理**: 按实例版本从 Modrinth 或 CurseForge（通过 MCIM）搜索安装光影包，一键启用并写回 Iris / Oculus / OptiFine 的配置。更新检查支持 Modrinth 能识别的文件。
 - **多语言界面**: 简体中文与英文，可在设置中即时切换，无需重启；首次启动跟随系统语言
 - **智能下载**: 支持自动选择、优先官方与优先镜像三种下载策略（镜像包含 BMCL 与 MC 光速），单源失败时自动切换
 - **文件验证**: 自动检测缺失文件，确保游戏完整性，支持一键修复
@@ -36,7 +38,11 @@
 ### 用户界面
 
 - **现代化设计**: 基于Material Design 3设计规范
-- **暗色/亮色主题**: 支持主题切换，提供舒适的视觉体验
+- 在**设置 → 外观**中从 10 个预设里选择主题色，也可以点击色块选色或输入六位十六进制颜色值。
+- 从本地壁纸中提取最多 5 个候选色。启动器只保存颜色，图片和路径不会写入配置。
+- 开启**跟随系统壁纸**后，启动器会立即取色，窗口可见时每 5 秒及重新获得焦点时检查壁纸变化。连续失败时会逐步延长重试间隔，最长 1 分钟。关闭后恢复上次手动选择的颜色。该开关默认关闭。
+- 自动取色支持 Windows、macOS 和使用 GNOME 或 Cinnamon 的 Linux 桌面上的本地 JPEG、PNG、BMP、WebP 图片。遇到纯色背景、暂时无法读取或不支持的格式时，会保留当前配色并重试。
+- 选择配色风格并调节 0%–200% 的饱和度。对比度默认跟随系统，也可选择柔和、标准或增强。调整同时应用于浅色和深色模式。
 - **响应式布局**: 适配不同屏幕尺寸
 - **流畅动画**: 提供平滑的交互体验
 - **实时进度**: 下载和安装过程实时显示进度
@@ -237,7 +243,7 @@ Ar1s_Launcher/
 
 点击实例卡片菜单里的「实例详情」进入独立页面，分为三个标签：
 
-- **模组管理**：启停、删除、从 Modrinth 搜索安装（自动补齐依赖）、检查与批量更新
+- **模组管理**：启停、删除、从 Modrinth（自动补齐依赖）或 CurseForge 搜索安装、检查与批量更新
 - **游戏设置**：实例信息汇总，可跳转全局设置
 - **资源包**：本地资源包的图标与元数据、启停（写回 `options.txt`）、删除、从本地文件导入、从 Modrinth 搜索安装，以及按 sha1 检查更新
 - **光影**：本地光影包的有效性检查（缺 `shaders` 目录会标出来）、一键启用（写回游戏自己的配置：Iris / Oculus 用 `config/iris.properties`、`config/oculus.properties`，OptiFine 用 `optionsshaders.txt`）、Iris / Oculus 的总开关、删除、从本地文件导入、从 Modrinth 搜索安装，以及按 sha1 检查更新
@@ -384,7 +390,7 @@ Ar1s_Launcher/
 ## 路线图
 
 - [x] 模组安装与更新（搜索、依赖补齐、按 sha1 检查更新）
-- [x] 资源包管理（本地管理、Modrinth 安装、更新检查）
+- [x] 资源包管理（本地管理、Modrinth 和 CurseForge 安装、更新检查）
 - [x] 光影包管理（本地管理、Modrinth 安装、更新检查）
 - [x] 多语言支持（中文与英文界面，可在设置中即时切换）
 

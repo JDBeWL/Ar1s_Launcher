@@ -62,6 +62,40 @@ impl ShaderPackInstaller {
         }
     }
 
+    pub async fn search_cf(
+        &self,
+        instance_name: &str,
+        query: Option<String>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        sort_by: Option<String>,
+    ) -> Result<ModrinthSearchResponse, LauncherError> {
+        let context = resolve_context(instance_name).await?;
+        crate::services::curseforge::catalog::search(
+            &context.game_version,
+            None,
+            query,
+            limit,
+            offset,
+            sort_by,
+        )
+        .await
+    }
+
+    pub async fn install_cf(
+        &self,
+        instance_name: String,
+        project_id: String,
+    ) -> Result<InstalledShaderPack, LauncherError> {
+        let context = resolve_context(&instance_name).await?;
+        let version = crate::services::curseforge::catalog::shader_version(
+            &project_id,
+            &context.game_version,
+        )
+        .await?;
+        install_version(&instance_name, &context.packs_dir, version).await
+    }
+
     pub async fn search(
         &self,
         instance_name: &str,
@@ -108,8 +142,6 @@ impl ShaderPackInstaller {
         version_id: Option<String>,
     ) -> Result<InstalledShaderPack, LauncherError> {
         let context = resolve_context(&instance_name).await?;
-        fs::create_dir_all(&context.packs_dir)?;
-
         let version = match version_id.filter(|id| !id.trim().is_empty()) {
             Some(id) => self.modrinth.get_version(&id).await?,
             None => self
@@ -127,19 +159,7 @@ impl ShaderPackInstaller {
                 })?,
         };
 
-        let file_name = download_version(&version, &context.packs_dir).await?;
-        info!(
-            "实例 {} 安装光影包 {} ({})",
-            instance_name, version.name, file_name
-        );
-
-        Ok(InstalledShaderPack {
-            version_id: version.id,
-            project_id: version.project_id,
-            name: version.name,
-            version_number: version.version_number,
-            file_name,
-        })
+        install_version(&instance_name, &context.packs_dir, version).await
     }
 
     /// 用本地文件的 sha1 反查最新版本；已是最新的文件不会出现在结果里
@@ -263,6 +283,26 @@ async fn resolve_context(instance_name: &str) -> Result<PackContext, LauncherErr
     })
 }
 
+async fn install_version(
+    instance_name: &str,
+    target: &Path,
+    version: ModrinthModpackVersion,
+) -> Result<InstalledShaderPack, LauncherError> {
+    fs::create_dir_all(target)?;
+    let file_name = download_version(&version, target).await?;
+    info!(
+        "实例 {} 安装光影包 {} ({})",
+        instance_name, version.name, file_name
+    );
+    Ok(InstalledShaderPack {
+        version_id: version.id,
+        project_id: version.project_id,
+        name: version.name,
+        version_number: version.version_number,
+        file_name,
+    })
+}
+
 async fn download_version(
     version: &ModrinthModpackVersion,
     target_dir: &Path,
@@ -352,6 +392,22 @@ mod tests {
     #[test]
     fn test_list_local_packs_tolerates_missing_directory() {
         assert!(list_local_packs(std::path::Path::new("does-not-exist")).is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads one public shader ZIP into a temporary directory"]
+    async fn live_cf_shader_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::services::curseforge::catalog::shader_version("627557", "26.4")
+            .await
+            .unwrap();
+        let hash = version.files[0].hashes.sha1.clone();
+        let installed = super::install_version("test", dir.path(), version)
+            .await
+            .unwrap();
+        let path = dir.path().join(installed.file_name);
+        assert_eq!(crate::utils::file_utils::sha1_file(&path).unwrap(), hash);
+        assert!(zip::ZipArchive::new(std::fs::File::open(path).unwrap()).is_ok());
     }
 
     #[test]

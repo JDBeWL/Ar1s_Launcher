@@ -1,6 +1,6 @@
 [package]
 name = "ar1s_launcher"
-version = "1.1.1"
+version = "1.1.2"
 description = "Ar1s Launcher"
 authors = ["JDBeWL"]
 edition = "2024"
@@ -29,6 +29,7 @@ base64 = "0.23"
 fastnbt = "2.6"
 flate2 = "1.1"
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 serde_urlencoded = "0.7"
 rand = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
@@ -48,6 +49,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

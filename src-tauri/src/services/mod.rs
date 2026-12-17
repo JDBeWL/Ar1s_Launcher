@@ -30,3 +30,4 @@ pub mod saves;
 pub mod screenshots;
 pub mod shaderpack;
 pub mod shaderpack_installer;
+pub mod wallpaper;

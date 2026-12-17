@@ -150,8 +150,11 @@ pub struct GameConfig {
     #[serde(default)]
     pub instance_last_played: HashMap<String, i64>,
     pub last_selected_version: Option<String>,
-    /// 界面配色方案 (indigo / emerald / rose)
+    /// 预设名或自定义种子色 (#RRGGBB)
     pub theme_palette: Option<String>,
+    /// 配色参数和壁纸候选色，由前端按字段校验。旧配置可缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_options: Option<serde_json::Value>,
     /// 界面明暗模式 (dark / light)
     pub theme_mode: Option<String>,
     /// 启动器界面语言 (zh-CN / en-US)，与游戏内语言 language 相互独立
@@ -202,6 +205,7 @@ impl Default for GameConfig {
             instance_last_played: HashMap::new(),
             last_selected_version: None,
             theme_palette: None,
+            theme_options: None,
             theme_mode: None,
             ui_language: None,
             auth_type: AuthType::default(),

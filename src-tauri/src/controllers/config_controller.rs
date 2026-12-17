@@ -5,8 +5,14 @@
 use crate::errors::LauncherError;
 use crate::models::*;
 use crate::services::config;
+use crate::services::wallpaper::{self, WallpaperUpdate};
 
 use super::run_blocking;
+
+#[tauri::command]
+pub fn get_recovery_backup() -> Option<String> {
+    config::recovery_backup()
+}
 
 #[tauri::command]
 pub fn get_config() -> Result<GameConfig, LauncherError> {
@@ -25,6 +31,13 @@ pub fn load_config_key(key: String) -> Result<Option<String>, LauncherError> {
 #[tauri::command]
 pub async fn save_config_key(key: String, value: String) -> Result<(), LauncherError> {
     run_blocking(move || config::save_config_key(key, value)).await
+}
+
+#[tauri::command]
+pub async fn get_system_wallpaper(
+    known_revision: Option<String>,
+) -> Result<WallpaperUpdate, LauncherError> {
+    run_blocking(move || Ok(wallpaper::current(known_revision.as_deref()))).await
 }
 
 #[tauri::command]

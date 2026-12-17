@@ -10,6 +10,8 @@ export default {
   },
 
   shell: {
+    configRecovery: '无法解析配置，原文件已备份到 {path}。如需恢复，请关闭启动器，修正备份副本后将其另存为 ar1s.json。',
+    revealBackup: '定位备份',
     lightMode: '切换到浅色模式',
     darkMode: '切换到深色模式',
     minimize: '最小化窗口',
@@ -25,6 +27,39 @@ export default {
   },
 
   theme: {
+    saveFailed: '主题设置未能保存，重启后可能丢失。',
+    title: '主题色',
+    reset: '恢复默认配色',
+    seed: '自定义颜色',
+    hex: '颜色值',
+    invalidHex: '请输入六位十六进制颜色，例如 #6951D1',
+    wallpaper: '从壁纸取色',
+    followWallpaper: '跟随系统壁纸',
+    followHint: '桌面壁纸更换时自动更新主题色，关闭后恢复手动配色。',
+    currentColor: '当前主题色 {color}',
+    readingWallpaper: '正在读取桌面壁纸…',
+    systemUnavailable: '暂时无法从系统壁纸取色。已保留当前配色，稍后自动重试。',
+    wallpaperHint: '选择本地图片，启动器只保存提取的颜色。',
+    wallpaperError: '未能从图片中取色，请换一张不透明的图片重试。',
+    candidates: '壁纸候选色',
+    clear: '清除候选色',
+    scheme: '配色风格',
+    schemes: {
+      tonal: '柔和',
+      vibrant: '鲜明',
+      analogous: '邻近色',
+      complementary: '互补色',
+      triadic: '三角色',
+    },
+    saturation: '饱和度',
+    contrast: '对比度',
+    levels: {
+      system: '跟随系统',
+      soft: '柔和',
+      standard: '标准',
+      high: '增强',
+    },
+    ratio: '主色与背景的对比度为 {ratio}∶1',
     paletteAria: '主题色方案',
     presets: {
       indigo: '经典紫',

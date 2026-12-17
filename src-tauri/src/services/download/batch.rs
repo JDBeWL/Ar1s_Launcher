@@ -1,6 +1,6 @@
 //! 批量下载调度
 //!
-//! 按配置线程数限并发，跳过 .ar1s/download_state 里已完成项、按校验指纹跳过未变的文件，
+//! 按配置线程数限并发，按校验指纹跳过未变的文件，
 //! 退避重试并响应取消
 
 use super::file::download_file;
@@ -56,18 +56,11 @@ pub async fn download_all_files(
 
     let http = get_http_client();
 
-    let version_id = jobs
-        .first()
-        .and_then(|j| j.path.parent())
-        .and_then(|p| p.file_name())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "unknown".to_string());
-
     let game_dir = std::path::PathBuf::from(&config.game_dir);
     let lock_dir = crate::services::instance::lock_dir(&game_dir);
     let state_dir = lock_dir.join("download_state");
     std::fs::create_dir_all(&state_dir)?;
-    let state_file = state_dir.join(format!("{}.json", version_id));
+    let state_file = state_dir.join(manifest_name(&jobs));
 
     // 共享 assets/libraries 的目标路径是全局的，按版本加锁挡不住两个版本写同一个 .part；
     // 同一游戏目录同一时间只允许一个下载任务
@@ -77,58 +70,14 @@ pub async fn download_all_files(
     )
     .await?;
 
+    let total_size: u64 = jobs.iter().map(|j| j.size).sum();
+    let mut filtered_jobs = jobs;
+    order_jobs_for_dispatch(&mut filtered_jobs);
+    crate::utils::disk_space::ensure_space_for_download(&game_dir, &filtered_jobs)?;
+
     let download_state = Arc::new(Mutex::new(
         DownloadState::load_from_file(&state_file).unwrap_or_default(),
     ));
-
-    let mut filtered_jobs: Vec<DownloadJob> = {
-        let mut state = download_state.lock().await;
-        jobs.iter()
-            .filter(|job| {
-                if state.is_completed(&job.url) {
-                    if job.path.exists() {
-                        false
-                    } else {
-                        warn!(
-                            "File marked as completed but missing on disk: {}, re-downloading",
-                            job.path.display()
-                        );
-                        state.completed_files.remove(&job.url);
-                        state.mark_dirty();
-                        true
-                    }
-                } else {
-                    true
-                }
-            })
-            .cloned()
-            .collect()
-    };
-    order_jobs_for_dispatch(&mut filtered_jobs);
-
-    // 预检放在真正的下载之前：一批文件下到一半才发现没空间，比直接拒绝更难收拾
-    crate::utils::disk_space::ensure_space_for_download(&game_dir, &filtered_jobs)?;
-
-    // 必须在过滤之后统计，才能反映真实状态
-    let (completed_count, resumed_bytes) = {
-        let state = download_state.lock().await;
-        let completed = state.completed_files.len() as u64;
-        let completed_bytes: u64 = jobs
-            .iter()
-            .filter(|j| state.is_completed(&j.url))
-            .map(|j| j.size)
-            .sum();
-        let partial_bytes: u64 = state.partial_downloads.values().sum();
-        (completed, completed_bytes + partial_bytes)
-    };
-
-    let total_size: u64 = jobs.iter().map(|j| j.size).sum();
-
-    if filtered_jobs.is_empty() {
-        debug!("All files already downloaded, skipping");
-        emit_completed_progress(window, total_size, total_size);
-        return Ok(());
-    }
 
     let global_cancel = nested_cancel_flag();
 
@@ -165,24 +114,16 @@ pub async fn download_all_files(
         return Err(LauncherError::Cancelled);
     }
 
-    let verified_bytes: u64 = filtered_jobs
-        .iter()
-        .filter(|job| verified.contains(&job.url))
-        .map(|job| job.size)
-        .sum();
-    let verified_count = filtered_jobs
-        .iter()
-        .filter(|job| verified.contains(&job.url))
-        .count() as u64;
-
-    filtered_jobs.retain(|job| !verified.contains(&job.url));
-    let completed_count = completed_count + verified_count;
-    let resumed_bytes = resumed_bytes + verified_bytes;
+    let (completed_count, resumed_bytes) = {
+        let mut snapshot = download_state.lock().await;
+        filter_verified(&mut filtered_jobs, &verified, &mut snapshot)
+    };
 
     // 预校验这一轮算出来的指纹必须落盘，下次才能跳过读盘
     crate::utils::file_utils::flush_verify_cache();
 
     if filtered_jobs.is_empty() {
+        let _ = std::fs::remove_file(&state_file);
         // 全都已经在盘上且校验通过，没有要下的
         window.unlisten(listener_id);
         emit_completed_progress(window, total_size, total_size);
@@ -353,6 +294,57 @@ fn order_jobs_for_dispatch(jobs: &mut [DownloadJob]) {
     jobs.sort_by_key(|job| std::cmp::Reverse(job.size));
 }
 
+// 以排序后的清单隔离任务，同一批次调整调度顺序不影响续传。
+fn manifest_name(jobs: &[DownloadJob]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut entries: Vec<_> = jobs
+        .iter()
+        .map(|job| {
+            let mut hash = Sha256::new();
+            for field in [
+                job.path.as_os_str().as_encoded_bytes(),
+                job.url.as_bytes(),
+                job.hash.as_deref().unwrap_or_default().as_bytes(),
+            ] {
+                hash.update((field.len() as u64).to_le_bytes());
+                hash.update(field);
+            }
+            hash.update(job.size.to_le_bytes());
+            hash.finalize()
+        })
+        .collect();
+    entries.sort_unstable();
+    let mut hash = Sha256::new();
+    for entry in entries {
+        hash.update(entry);
+    }
+    format!(
+        "{}.json",
+        crate::utils::file_utils::digest_to_hex(&hash.finalize())
+    )
+}
+
+fn filter_verified(
+    jobs: &mut Vec<DownloadJob>,
+    verified: &std::collections::HashSet<usize>,
+    snapshot: &mut DownloadState,
+) -> (u64, u64) {
+    // 以当前清单的磁盘校验重建状态；Range 被接受后 file.rs 会计入真实偏移。
+    snapshot.reset();
+    let mut bytes = 0;
+    let mut index = 0;
+    jobs.retain(|job| {
+        let done = verified.contains(&index);
+        index += 1;
+        if done {
+            snapshot.mark_completed(job.url.clone());
+            bytes += job.size;
+        }
+        !done
+    });
+    (verified.len() as u64, bytes)
+}
+
 /// 预校验：把已在盘上的文件先核一遍，通过的从待下载列表里拿掉
 ///
 /// 不占下载槽位——几百个资源文件里若有大半已存在，混在下载里等于用槽位做纯读盘。
@@ -361,11 +353,12 @@ async fn preverify_existing(
     jobs: &[DownloadJob],
     state: &Arc<AtomicBool>,
     global_cancel: &Arc<AtomicBool>,
-) -> std::collections::HashSet<String> {
-    let candidates: Vec<DownloadJob> = jobs
+) -> std::collections::HashSet<usize> {
+    let candidates: Vec<_> = jobs
         .iter()
-        .filter(|job| job.path.exists())
         .cloned()
+        .enumerate()
+        .filter(|(_, job)| job.path.is_file())
         .collect();
 
     if candidates.is_empty() {
@@ -396,7 +389,7 @@ async fn preverify_existing(
             tasks.spawn_blocking(move || {
                 chunk
                     .into_iter()
-                    .filter(|job| {
+                    .filter(|(_, job)| {
                         crate::utils::file_utils::verify_file(
                             &job.path,
                             job.hash.as_deref(),
@@ -404,14 +397,14 @@ async fn preverify_existing(
                         )
                         .unwrap_or(false)
                     })
-                    .map(|job| job.url)
+                    .map(|(index, _)| index)
                     .collect::<Vec<_>>()
             });
         }
 
         // 各分片独立跑完，不能因为一个失败就丢掉其他分片的结果
         match tasks.join_next().await {
-            Some(Ok(urls)) => verified.extend(urls),
+            Some(Ok(indices)) => verified.extend(indices),
             Some(Err(e)) => warn!("预校验任务异常终止: {}", e),
             None => break,
         }
@@ -697,6 +690,51 @@ mod tests {
             size,
             hash: None,
         }
+    }
+
+    #[tokio::test]
+    async fn resume_checks_each_target_even_for_identical_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut jobs = vec![job(3); 4];
+        for (i, data) in ["abc", "abd", "a"].iter().enumerate() {
+            jobs[i].path = dir.path().join(i.to_string());
+            std::fs::write(&jobs[i].path, data).unwrap();
+            jobs[i].hash = Some("a9993e364706816aba3e25717850c26c9cd0d89d".into());
+        }
+        jobs[3].path = dir.path().join("missing");
+        let verified = super::preverify_existing(
+            &jobs,
+            &super::Arc::new(super::AtomicBool::new(true)),
+            &super::Arc::new(super::AtomicBool::new(false)),
+        )
+        .await;
+        let mut snapshot = super::DownloadState::new();
+        snapshot.mark_completed(jobs[0].url.clone());
+        snapshot.mark_completed("stale".into());
+        snapshot.mark_failed("previous".into());
+        snapshot.update_partial("stale".into(), 999);
+        assert_eq!(
+            super::filter_verified(&mut jobs, &verified, &mut snapshot),
+            (1, 3)
+        );
+        assert!(!snapshot.is_completed("stale"));
+        assert!(snapshot.failed_files.is_empty());
+        assert!(snapshot.partial_downloads.is_empty());
+        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs[0].path, dir.path().join("1"));
+    }
+
+    #[test]
+    fn manifest_is_stable_and_scoped_to_content_and_target() {
+        let mut jobs = vec![job(1), job(2)];
+        let name = super::manifest_name(&jobs);
+        jobs.reverse();
+        assert_eq!(name, super::manifest_name(&jobs));
+        jobs[0].hash = Some("changed".into());
+        assert_ne!(name, super::manifest_name(&jobs));
+        jobs[0].hash = None;
+        jobs[0].path = "other.jar".into();
+        assert_ne!(name, super::manifest_name(&jobs));
     }
 
     #[test]

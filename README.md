@@ -6,13 +6,15 @@ English | [简体中文](README.zh-CN.md)
 
 Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instances in one desktop app, and installs modpacks without making the player assemble a game directory by hand.
 
-![Version](https://img.shields.io/badge/version-1.1.1-blue)
+![Version](https://img.shields.io/badge/version-1.1.2-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 > Status: early development. Windows is the tested platform; macOS and Linux builds are possible but untested. Bug reports are welcome.
+
+If the launcher cannot parse `ar1s.json`, it saves the original as `ar1s-<timestamp>-<id>.bak` beside the executable before resetting settings. To recover, close the launcher, keep a copy of the current configuration, repair a copy of the backup and save it as `ar1s.json`. Keep backups private because they may contain sign-in data.
 
 ## Features
 
@@ -32,9 +34,9 @@ Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instance
 
 ### Mods
 
-- Browse and install Modrinth mods directly into an instance, filtered by that
+- Browse and install Modrinth and CurseForge mods directly into an instance, filtered by that
   instance's Minecraft version and loader
-- Required dependencies are resolved and installed automatically
+- Modrinth installs required dependencies automatically. CurseForge searches fall back to the [MCIM index](https://www.mcimirror.top/guide/platform/curseforge) when the primary index returns no results.
 - Update checks are content-based: local jars are identified by SHA-1, so renamed
   files are still recognised, and batch-updating keeps disabled mods disabled
 - Enable, disable and delete mods without touching the files by hand
@@ -42,9 +44,9 @@ Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instance
 ### Resource and shader packs
 
 - Resource packs: browse Modrinth by the instance's game version, enable/disable through `options.txt`, import local files, delete, and check updates by SHA-1
-- Shader packs: browse Modrinth, install and enable in one click, and manage the game's own selection
+- Shader packs: browse Modrinth or CurseForge (via MCIM), install and enable in one click, and manage the game's own selection
   (`iris.properties` / `oculus.properties` for Iris and Oculus, `optionsshaders.txt` for OptiFine),
-  including the Iris/Oculus master switch and SHA-1 based update checks
+  including the Iris/Oculus master switch and SHA-1 based update checks for files recognised by Modrinth
 - Packs without a `shaders` directory are flagged before the game silently refuses to load them
 
 ### Downloads
@@ -61,6 +63,14 @@ Ar1s Launcher manages Minecraft versions, mod loaders and isolated game instance
 - Automatic Java detection and per-version matching, with a diagnostic report when no suitable runtime is found
 - JVM memory presets, GC strategy and advanced JVM flags
 - Known-incompatible combinations (for example, old Forge builds on new Java versions) are blocked before launch instead of failing midway
+
+### Appearance
+
+- In **Settings → Appearance**, choose one of 10 presets, use the color picker, or enter a six-digit hex color.
+- Pick a local wallpaper to extract up to five colors. The launcher saves the colors and discards the image.
+- Turn on **Follow system wallpaper** to use the desktop wallpaper color immediately. The launcher checks for changes every five seconds while visible and when the window regains focus. Repeated failures slow retries to once a minute. Turning it off restores your manual color. This setting is off by default.
+- Automatic color extraction works with local JPEG, PNG, BMP and WebP wallpapers on Windows, macOS and Linux desktops running GNOME or Cinnamon. If the wallpaper is unavailable or unsupported, the launcher keeps the current color and retries.
+- Choose a color scheme and adjust saturation from 0% to 200%. Contrast follows the system by default, with Soft, Standard and High overrides. Changes apply to both light and dark modes.
 
 ### Interface language
 

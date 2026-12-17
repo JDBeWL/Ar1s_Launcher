@@ -12,7 +12,18 @@ import type {
 } from '../../types/events';
 import { dedupedInvoke, dedupedInvokeLong, withGameDirInfoInvalidation } from './internal';
 
+type WallpaperUpdate =
+  { status: 'unavailable' | 'unchanged' } | { status: 'updated'; revision: string; pixels: number[] };
+
 export const configApi = {
+  getRecoveryBackup(): Promise<string | null> {
+    return invokeCommand('get_recovery_backup');
+  },
+
+  getSystemWallpaper(knownRevision: string | null): Promise<WallpaperUpdate> {
+    return invokeCommand<WallpaperUpdate>('get_system_wallpaper', { knownRevision });
+  },
+
   async getConfig(): Promise<GameConfig> {
     return dedupedInvoke<GameConfig>('get_config');
   },

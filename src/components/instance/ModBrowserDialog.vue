@@ -161,7 +161,12 @@ function formatNumber(value: number): string {
 }
 
 // cdn/assets.modrinth.com 是 Modrinth 官方 CDN；api-file.tudouai.cn 是麦块开放 API 的图标镜像
-const ALLOWED_IMAGE_HOSTS = new Set(['cdn.modrinth.com', 'assets.modrinth.com', 'api-file.tudouai.cn']);
+const ALLOWED_IMAGE_HOSTS = new Set([
+  'cdn.modrinth.com',
+  'assets.modrinth.com',
+  'api-file.tudouai.cn',
+  'media.forgecdn.net',
+]);
 
 function iconUrl(url: string | undefined): string {
   if (!url) return '';

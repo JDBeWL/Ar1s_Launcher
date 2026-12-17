@@ -3,18 +3,19 @@
  * 主题、视图模式与排序键的读取，全部按白名单校验、非法值回退默认
  */
 import { DEFAULT_THEME_PRESET, THEME_PRESET_IDS } from '../theme/presets';
+import { isHexColor } from '../theme/md3';
 
 const VALID_VIEW_MODES = new Set(['grid', 'list']);
 // 必须与 InstanceManagerView 的 sortOptions 及排序 switch 的分支一致，否则选了就存不住
 const VALID_SORT_BY = new Set(['lastPlayed', 'name', 'version']);
 
 export function isValidThemePalette(value: string): boolean {
-  return THEME_PRESET_IDS.has(value);
+  return THEME_PRESET_IDS.has(value) || isHexColor(value);
 }
 
 export function getThemePalette(defaultValue: string = DEFAULT_THEME_PRESET): string {
   const stored = localStorage.getItem('themePalette');
-  if (stored && THEME_PRESET_IDS.has(stored)) {
+  if (stored && isValidThemePalette(stored)) {
     return stored;
   }
   return defaultValue;

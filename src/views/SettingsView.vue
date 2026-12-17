@@ -4,6 +4,7 @@ import { ref, computed, defineAsyncComponent, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const GeneralSettings = defineAsyncComponent(() => import('../components/settings/GeneralSettings.vue'));
+const AppearanceSettings = defineAsyncComponent(() => import('../components/settings/AppearanceSettings.vue'));
 const AuthSettings = defineAsyncComponent(() => import('../components/settings/AuthSettings.vue'));
 const JavaSettings = defineAsyncComponent(() => import('../components/settings/JavaSettings.vue'));
 const MemorySettings = defineAsyncComponent(() => import('../components/settings/MemorySettings.vue'));
@@ -27,6 +28,7 @@ const isSmallScreen = computed(() => width.value < 768);
 
 const sections = computed(() => [
   { id: 'general', title: t('settings.sections.general'), icon: 'mdi-cog-outline' },
+  { id: 'appearance', title: t('settings.sections.appearance'), icon: 'mdi-palette-outline' },
   { id: 'auth', title: t('settings.sections.auth'), icon: 'mdi-account-circle-outline' },
   { id: 'java', title: t('settings.sections.java'), icon: 'mdi-language-java' },
   { id: 'memory', title: t('settings.sections.memory'), icon: 'mdi-memory' },
@@ -73,6 +75,7 @@ const sections = computed(() => [
     <div ref="content" class="settings-content">
       <div class="content-wrapper">
         <GeneralSettings v-if="activeSection === 'general'" />
+        <AppearanceSettings v-else-if="activeSection === 'appearance'" />
         <AuthSettings v-else-if="activeSection === 'auth'" />
         <JavaSettings v-else-if="activeSection === 'java'" />
         <MemorySettings v-else-if="activeSection === 'memory'" />

@@ -27,7 +27,9 @@ const emit = defineEmits<{
 const notificationStore = useNotificationStore();
 const { t } = useI18n();
 
+const source = ref<'modrinth' | 'curseforge'>('modrinth');
 const query = ref('');
+const packKey = (slug: string) => source.value + ':' + slug;
 const results = ref<ModrinthModpack[]>([]);
 const loading = ref(false);
 const error = ref('');
@@ -50,8 +52,14 @@ async function search() {
   const seq = ++searchSeq;
   loading.value = true;
   error.value = '';
+  results.value = [];
+  totalHits.value = 0;
   try {
-    const result = await shaderPackApi.searchModrinthShaderPacks(props.instanceName, {
+    const searchPacks =
+      source.value === 'curseforge'
+        ? shaderPackApi.searchCurseForgeShaderPacks
+        : shaderPackApi.searchModrinthShaderPacks;
+    const result = await searchPacks(props.instanceName, {
       query: (query.value ?? '').trim() || undefined,
       limit: PAGE_SIZE,
       offset: (page.value - 1) * PAGE_SIZE,
@@ -95,28 +103,31 @@ function onPageChange(value: number) {
 }
 
 watch(
-  () => props.modelValue,
-  (open) => {
-    if (open) {
-      results.value = [];
-      installedSlugs.value = new Set();
-      page.value = 1;
-      void search();
-    }
+  [() => props.modelValue, () => props.instanceName, () => props.gameVersion, source],
+  ([open, instance, version], [wasOpen, previous, previousVersion]) => {
+    searchSeq++;
+    if (instance !== previous || version !== previousVersion || !wasOpen) installedSlugs.value = new Set();
+    if (open) submitSearch();
   },
+  { immediate: true },
 );
 
 async function install(pack: ModrinthModpack) {
   if (installing.value) return;
-
-  installing.value = pack.slug;
+  const instance = props.instanceName;
+  const key = packKey(pack.slug);
+  const activate = activateAfterInstall.value;
+  installing.value = key;
   try {
-    const installed = await shaderPackApi.installModrinthShaderPack(props.instanceName, pack.slug);
-    installedSlugs.value = new Set([...installedSlugs.value, pack.slug]);
+    const installed =
+      source.value === 'curseforge'
+        ? await shaderPackApi.installCurseForgeShaderPack(instance, pack.slug)
+        : await shaderPackApi.installModrinthShaderPack(instance, pack.slug);
+    if (instance === props.instanceName) installedSlugs.value.add(key);
 
-    if (activateAfterInstall.value) {
+    if (activate) {
       try {
-        await shaderPackApi.selectShaderPack(props.instanceName, installed.fileName);
+        await shaderPackApi.selectShaderPack(instance, installed.fileName);
         notificationStore.success(
           t('shaderPackBrowser.installAndActivate'),
           t('shaderPackBrowser.installAndActivateHint', {
@@ -136,7 +147,7 @@ async function install(pack: ModrinthModpack) {
       );
     }
 
-    emit('installed');
+    if (instance === props.instanceName) emit('installed');
   } catch (e) {
     logError('Failed to install shader pack', e, 'ShaderPackBrowserDialog');
     notificationStore.error(t('shaderPackBrowser.installFailed'), getErrorMessage(e), true);
@@ -151,7 +162,7 @@ function formatNumber(value: number): string {
   return String(value);
 }
 
-const ALLOWED_IMAGE_HOSTS = new Set(['cdn.modrinth.com', 'assets.modrinth.com']);
+const ALLOWED_IMAGE_HOSTS = new Set(['cdn.modrinth.com', 'assets.modrinth.com', 'media.forgecdn.net']);
 
 function iconUrl(url: string | undefined): string {
   if (!url) return '';
@@ -196,6 +207,7 @@ function iconUrl(url: string | undefined): string {
       <v-card-text class="pa-4 pb-2 dialog-static">
         <CatalogSearch
           v-model="query"
+          v-model:source="source"
           :label="t('shaderPackBrowser.searchLabel')"
           :placeholder="t('shaderPackBrowser.searchPlaceholder')"
           @enter="onSearchEnter"
@@ -231,7 +243,7 @@ function iconUrl(url: string | undefined): string {
         </div>
 
         <v-list v-else lines="two" density="compact" bg-color="transparent">
-          <v-list-item v-for="pack in results" :key="pack.slug">
+          <v-list-item v-for="pack in results" :key="packKey(pack.slug)">
             <template #prepend>
               <v-avatar size="40" rounded="lg" class="mr-3" color="secondary-container">
                 <v-img v-if="iconUrl(pack.icon_url)" :src="iconUrl(pack.icon_url)" cover>
@@ -259,12 +271,14 @@ function iconUrl(url: string | undefined): string {
                   size="small"
                   variant="tonal"
                   color="primary"
-                  :loading="installing === pack.slug"
-                  :disabled="installing !== null || installedSlugs.has(pack.slug)"
+                  :loading="installing === packKey(pack.slug)"
+                  :disabled="installing !== null || installedSlugs.has(packKey(pack.slug))"
                   @click="install(pack)"
                 >
                   {{
-                    installedSlugs.has(pack.slug) ? t('shaderPackBrowser.installed') : t('shaderPackBrowser.install')
+                    installedSlugs.has(packKey(pack.slug))
+                      ? t('shaderPackBrowser.installed')
+                      : t('shaderPackBrowser.install')
                   }}
                 </v-btn>
               </div>

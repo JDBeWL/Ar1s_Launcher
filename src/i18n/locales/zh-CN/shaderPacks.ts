@@ -57,7 +57,7 @@ export default {
     updatePartlyFailed: '部分更新失败',
     updatePartlyFailedHint: '成功 {succeeded} 个，失败 {failed} 个',
     emptyTitle: '这个实例还没有光影包',
-    emptyHint: '点「安装光影包」从 Modrinth 搜索，或把 zip 拖进 shaderpacks 目录',
+    emptyHint: '点「安装光影包」从 Modrinth 或 CurseForge 搜索，或把 zip 拖进 shaderpacks 目录',
     folderSuffix: '文件夹',
     inUse: '使用中',
     selected: '已选择',

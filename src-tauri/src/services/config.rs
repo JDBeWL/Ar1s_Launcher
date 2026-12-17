@@ -225,7 +225,7 @@ struct LoadedConfig {
 }
 
 /// 旧版本把 token 存在单独的 credentials.json 里；这里只做一次迁移读取
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 struct LegacyCredentials {
     #[serde(default)]
     access_token: Option<String>,
@@ -242,11 +242,18 @@ impl LegacyCredentials {
 }
 
 fn load_legacy_credentials(path: &Path) -> Option<LegacyCredentials> {
-    let content = fs::read_to_string(path).ok()?;
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("旧凭据读取失败，保留原文件: {err}");
+            }
+            return None;
+        }
+    };
     match serde_json::from_str::<LegacyCredentials>(&content) {
         Ok(credentials) => Some(credentials),
         Err(e) => {
-            // 损坏就丢掉，不能让一个旧文件卡住启动；里面顶多是已经失效的 token
             log::warn!("旧的凭据文件无法解析，已忽略: {}", e);
             None
         }
@@ -255,15 +262,14 @@ fn load_legacy_credentials(path: &Path) -> Option<LegacyCredentials> {
 
 /// 把旧凭据文件里的 token 并进配置；返回是否需要写回（写回成功后旧文件会被删除）
 fn merge_legacy_credentials_from(path: &Path, config: &mut GameConfig) -> bool {
-    if !path.exists() {
+    let Some(legacy) = load_legacy_credentials(path) else {
+        return false;
+    };
+    if legacy.is_empty() {
         return false;
     }
-    let Some(legacy) = load_legacy_credentials(path) else {
-        // 解析不了就没法合并，但仍要写回一次把坏文件清掉
-        return true;
-    };
     // 配置文件里已经有 token 就以配置为准，避免用更旧的值覆盖
-    if !legacy.is_empty() && !has_tokens(config) {
+    if !has_tokens(config) {
         config.ms_access_token = legacy.access_token;
         config.ms_refresh_token = legacy.refresh_token;
         config.ms_expires_at = legacy.expires_at;
@@ -276,10 +282,32 @@ fn read_config() -> Result<LoadedConfig, LauncherError> {
     read_config_from(storage())
 }
 
+static RECOVERY_BACKUP: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn recovery_backup() -> Option<String> {
+    RECOVERY_BACKUP
+        .get()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn backup_corrupt_config(root: &Path, content: &[u8]) -> Result<PathBuf, LauncherError> {
+    let prefix = format!("ar1s-{}-", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    let mut backup = tempfile::Builder::new()
+        .prefix(&prefix)
+        .suffix(".bak")
+        .tempfile_in(root)?;
+    crate::utils::secure_file::set_owner_only(backup.path())?;
+    crate::utils::secure_file::restrict_to_current_user(backup.path());
+    backup.write_all(content)?;
+    backup.as_file().sync_all()?;
+    let (_, path) = backup.keep().map_err(|err| err.error)?;
+    Ok(path)
+}
+
 fn read_config_from(root: &Path) -> Result<LoadedConfig, LauncherError> {
     let config_path = root.join("ar1s.json");
     if !config_path.exists() {
-        let mut config = create_default_config(true)?;
+        let mut config = create_default_config(root, true)?;
         merge_legacy_credentials_from(&root.join("credentials.json"), &mut config);
         return Ok(LoadedConfig {
             config,
@@ -300,10 +328,10 @@ fn read_config_from(root: &Path) -> Result<LoadedConfig, LauncherError> {
             })
         }
         Err(_) => {
-            let backup_path = config_path.with_extension("bak");
-            let _ = fs::copy(&config_path, &backup_path);
-            log::warn!("配置文件损坏，已备份并重建默认配置");
-            let mut config = create_default_config(false)?;
+            let backup_path = backup_corrupt_config(root, content.as_bytes())?;
+            let _ = RECOVERY_BACKUP.set(backup_path.clone());
+            log::warn!("配置无法解析，原文件已备份到 {}", backup_path.display());
+            let mut config = create_default_config(root, false)?;
             merge_legacy_credentials_from(&root.join("credentials.json"), &mut config);
             Ok(LoadedConfig {
                 config,
@@ -313,8 +341,8 @@ fn read_config_from(root: &Path) -> Result<LoadedConfig, LauncherError> {
     }
 }
 
-fn create_default_config(is_first_run: bool) -> Result<GameConfig, LauncherError> {
-    let mc_dir = default_game_dir(storage());
+fn create_default_config(root: &Path, is_first_run: bool) -> Result<GameConfig, LauncherError> {
+    let mc_dir = default_game_dir(root);
     let mc_dir_str = mc_dir.to_string_lossy().into_owned();
 
     if !mc_dir.exists() {
@@ -354,6 +382,7 @@ fn create_default_config(is_first_run: bool) -> Result<GameConfig, LauncherError
         instance_last_played: std::collections::HashMap::new(),
         last_selected_version: None,
         theme_palette: None,
+        theme_options: None,
         theme_mode: None,
         ui_language: None,
         auth_type: crate::models::AuthType::Offline,
@@ -479,6 +508,17 @@ fn save_config_to(root: &Path, config: &GameConfig) -> Result<(), LauncherError>
         .parent()
         .ok_or_else(|| LauncherError::Custom("配置文件没有父目录".to_string()))?;
     fs::create_dir_all(dir)?;
+    let legacy = root.join("credentials.json");
+    // 只有本次写入包含旧凭据，或磁盘上已经有更新凭据时才允许清理。
+    let migrated = load_legacy_credentials(&legacy).filter(|old| {
+        !old.is_empty()
+            && ((old.access_token == config.ms_access_token
+                && old.refresh_token == config.ms_refresh_token
+                && old.expires_at == config.ms_expires_at)
+                || read_tokens_from_disk_at(root)
+                    .as_ref()
+                    .is_some_and(has_tokens))
+    });
     let json = serde_json::to_string_pretty(config)?;
 
     // 直接覆写会在崩溃时留下截断的 ar1s.json，先写临时文件再 rename
@@ -495,8 +535,7 @@ fn save_config_to(root: &Path, config: &GameConfig) -> Result<(), LauncherError>
     crate::utils::secure_file::restrict_to_current_user(&config_path);
 
     // 旧的凭据文件已经并进配置，写完再删，失败也不影响本次启动
-    let legacy = root.join("credentials.json");
-    if legacy.exists() {
+    if migrated.is_some() && load_legacy_credentials(&legacy) == migrated {
         match fs::remove_file(&legacy) {
             Ok(()) => log::info!("旧的凭据文件已合并并删除"),
             Err(e) => log::warn!("删除旧的凭据文件失败: {}", e),
@@ -574,6 +613,7 @@ enum ConfigKey {
     AuthType,
     LastSelectedVersion,
     ThemePalette,
+    ThemeOptions,
     ThemeMode,
     UiLanguage,
     SaveAutoBackup,
@@ -600,6 +640,7 @@ impl ConfigKey {
             "authType" => Some(Self::AuthType),
             "lastSelectedVersion" => Some(Self::LastSelectedVersion),
             "themePalette" => Some(Self::ThemePalette),
+            "themeOptions" => Some(Self::ThemeOptions),
             "themeMode" => Some(Self::ThemeMode),
             "uiLanguage" => Some(Self::UiLanguage),
             "saveAutoBackup" => Some(Self::SaveAutoBackup),
@@ -630,6 +671,7 @@ impl ConfigKey {
             }),
             Self::LastSelectedVersion => config.last_selected_version.clone(),
             Self::ThemePalette => config.theme_palette.clone(),
+            Self::ThemeOptions => config.theme_options.as_ref().map(ToString::to_string),
             Self::ThemeMode => config.theme_mode.clone(),
             Self::UiLanguage => config.ui_language.clone(),
             Self::SaveAutoBackup => Some(config.save_auto_backup.to_string()),
@@ -704,6 +746,13 @@ impl ConfigKey {
             }
             Self::LastSelectedVersion => config.last_selected_version = Some(value),
             Self::ThemePalette => config.theme_palette = Some(value),
+            Self::ThemeOptions => {
+                let options = serde_json::from_str::<serde_json::Value>(&value)
+                    .ok()
+                    .filter(serde_json::Value::is_object)
+                    .ok_or_else(|| LauncherError::Custom("主题选项必须是 JSON 对象".to_string()))?;
+                config.theme_options = Some(options);
+            }
             Self::ThemeMode => {
                 config.theme_mode = match value.to_lowercase().as_str() {
                     "dark" | "light" => Some(value.to_lowercase()),
@@ -1006,6 +1055,21 @@ mod tests {
     }
 
     #[test]
+    fn test_theme_options_round_trip() {
+        let mut config = crate::models::GameConfig::default();
+        let key = ConfigKey::from_str("themeOptions").unwrap();
+        assert_eq!(key.get_value(&config), None);
+        let value = serde_json::json!({"scheme": "vibrant", "saturation": 120});
+        key.set_value(&mut config, value.to_string()).unwrap();
+        assert!(key.set_value(&mut config, "[]".into()).is_err());
+        assert_eq!(key.get_value(&config), Some(value.to_string()));
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["theme_options"],
+            value
+        );
+    }
+
+    #[test]
     fn test_ui_language_is_normalized_on_save() {
         let mut config = crate::models::GameConfig::default();
         let key = ConfigKey::UiLanguage;
@@ -1070,15 +1134,55 @@ mod tests {
     }
 
     #[test]
-    fn test_corrupt_legacy_credentials_are_ignored_but_still_removable() {
+    fn test_corrupt_legacy_credentials_survive_saves() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("credentials.json");
         fs::write(&path, b"not json").unwrap();
 
         let mut config = crate::models::GameConfig::default();
-        // 返回 true 才会触发一次写回，写回成功后坏文件被删掉
-        assert!(super::merge_legacy_credentials_from(&path, &mut config));
+        assert!(!super::merge_legacy_credentials_from(&path, &mut config));
+        super::save_config_to(dir.path(), &config).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"not json");
         assert!(config.ms_access_token.is_none());
+    }
+
+    #[test]
+    fn unreadable_legacy_file_does_not_trigger_migration() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("credentials.json");
+        fs::create_dir(&path).unwrap();
+        let mut config = crate::models::GameConfig::default();
+        assert!(!super::merge_legacy_credentials_from(&path, &mut config));
+        super::save_config_to(root.path(), &config).unwrap();
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn corrupt_configuration_is_backed_up_before_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("ar1s.json");
+        fs::write(&original, b"{broken").unwrap();
+        let loaded = super::read_config_from(root.path()).unwrap();
+        assert!(loaded.needs_save);
+        assert_eq!(fs::read(&original).unwrap(), b"{broken");
+        super::save_config_to(root.path(), &loaded.config).unwrap();
+        let backup = super::recovery_backup().unwrap();
+        assert_eq!(fs::read(backup).unwrap(), b"{broken");
+        assert!(!super::read_config_from(root.path()).unwrap().needs_save);
+    }
+
+    #[test]
+    fn backup_preserves_every_revision_and_propagates_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("ar1s.json");
+        fs::write(&file, b"broken").unwrap();
+        let first = super::backup_corrupt_config(root.path(), b"broken").unwrap();
+        let second = super::backup_corrupt_config(root.path(), b"other").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first).unwrap(), b"broken");
+        assert_eq!(fs::read(second).unwrap(), b"other");
+        assert!(super::backup_corrupt_config(&file, b"broken").is_err());
+        assert_eq!(fs::read(file).unwrap(), b"broken");
     }
 
     #[test]

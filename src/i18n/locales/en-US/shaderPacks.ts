@@ -60,7 +60,7 @@ export default {
     updatePartlyFailed: 'Some updates failed',
     updatePartlyFailedHint: '{succeeded} succeeded, {failed} failed',
     emptyTitle: 'This instance has no shader packs yet',
-    emptyHint: 'Click "Install shader packs" to search Modrinth, or drop a zip into the shaderpacks folder',
+    emptyHint: 'Click "Install shader packs" to search Modrinth or CurseForge, or drop a zip into the shaderpacks folder',
     folderSuffix: 'folder',
     inUse: 'In use',
     selected: 'Selected',

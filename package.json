@@ -1,7 +1,7 @@
 {
   "name": "ar1s_launcher",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -20,11 +20,11 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@material/material-color-utilities": "0.3.0",
     "@mdi/font": "^7.4.47",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
+    "colorjs.io": "^0.7.1",
     "pinia": "^4.1.0",
     "vue": "^3.5.47",
     "vue-i18n": "^11.5.2",
@@ -32,6 +32,7 @@
     "vuetify": "^4.4.1"
   },
   "devDependencies": {
+    "@material/material-color-utilities": "0.3.0",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^24.19.5",
     "@types/subset-font": "^2.3.0",

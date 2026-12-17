@@ -106,3 +106,26 @@ pub async fn update_modrinth_shader_pack(
         .update(instance_name, file_name, version_id)
         .await
 }
+
+#[tauri::command]
+pub async fn search_curseforge_shader_packs(
+    instance_name: String,
+    query: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    sort_by: Option<String>,
+) -> Result<ModrinthSearchResponse, LauncherError> {
+    shaderpack_installer::get_installer()
+        .search_cf(&instance_name, query, limit, offset, sort_by)
+        .await
+}
+
+#[tauri::command]
+pub async fn install_curseforge_shader_pack(
+    instance_name: String,
+    project_id: String,
+) -> Result<InstalledShaderPack, LauncherError> {
+    shaderpack_installer::get_installer()
+        .install_cf(instance_name, project_id)
+        .await
+}

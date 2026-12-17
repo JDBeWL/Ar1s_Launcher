@@ -6,6 +6,7 @@ export default {
 
     sections: {
       general: 'General',
+      appearance: 'Appearance',
       auth: 'Account & auth',
       java: 'Java',
       memory: 'Memory',
@@ -36,8 +37,6 @@ export default {
       gameLanguageTitle: 'Game language',
       gameLanguageLabel: 'In-game display language',
       gameLanguageHint: 'The language option in options.txt is applied when the game launches',
-      appearanceTitle: 'Appearance',
-      appearanceHint: 'Choose a color and Monet will create a soft palette for both light and dark modes.',
       aboutTitle: 'About',
       appVersion: 'App version',
       shortcuts: 'Shortcuts: Ctrl+D downloads, Ctrl+N new instance, Ctrl+I instances, Ctrl+, settings',

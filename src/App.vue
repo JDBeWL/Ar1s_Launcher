@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
+import { configApi } from './services';
+import { logError } from './utils/logger';
 import { Window } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
@@ -10,12 +13,20 @@ import { useDownloadStore } from './stores/downloadStore';
 import { useAuthStore } from './stores/authStore';
 import { useSettingsStore } from './stores/settings';
 import { useUiLanguageStore } from './stores/uiLanguage';
-import { getThemePalette, getTheme, isValidThemePalette } from './utils/storage';
-import { configApi } from './services';
-import { logError } from './utils/logger';
+import { useThemeStore } from './stores/theme';
 import GlobalDownloadStatus from './components/GlobalDownloadStatus.vue';
 import GlobalNotification from './components/GlobalNotification.vue';
 import CrashReportDialog from './components/CrashReportDialog.vue';
+
+const recoveryBackup = ref<string | null>(null);
+async function revealBackup() {
+  if (!recoveryBackup.value) return;
+  try {
+    await revealItemInDir(recoveryBackup.value);
+  } catch (err) {
+    logError('Failed to reveal configuration backup', err, 'App');
+  }
+}
 
 const appWindow = Window.getCurrent();
 const isMaximized = ref(false);
@@ -55,8 +66,21 @@ function toggleRail() {
 }
 
 const theme = useTheme();
-const isDarkMode = ref(getTheme() === 'dark');
-const themePalette = ref(getThemePalette());
+const themeStore = useThemeStore();
+const isDarkMode = computed(() => themeStore.mode === 'dark');
+watch(
+  () => themeStore.colors,
+  (colors) => {
+    Object.assign(theme.themes.value.light.colors, colors.light);
+    Object.assign(theme.themes.value.dark.colors, colors.dark);
+  },
+  { immediate: true },
+);
+watch(
+  () => themeStore.mode,
+  (mode) => theme.change(mode),
+  { immediate: true },
+);
 
 const router = useRouter();
 const authStore = useAuthStore();
@@ -98,56 +122,6 @@ function handleGlobalShortcut(event: KeyboardEvent) {
   }
 }
 
-function getThemeName() {
-  return `${isDarkMode.value ? 'dark' : 'light'}-${themePalette.value}`;
-}
-
-function applyTheme() {
-  theme.change(getThemeName());
-  // localStorage 只当首屏缓存，配置文件才是持久化来源
-  localStorage.setItem('theme', isDarkMode.value ? 'dark' : 'light');
-  localStorage.setItem('themePalette', themePalette.value);
-}
-
-async function loadThemeFromConfig() {
-  try {
-    const [mode, palette] = await Promise.all([
-      configApi.loadConfigKey('themeMode'),
-      configApi.loadConfigKey('themePalette'),
-    ]);
-    if (mode === 'dark' || mode === 'light') isDarkMode.value = mode === 'dark';
-    if (palette && isValidThemePalette(palette)) themePalette.value = palette;
-  } catch (err) {
-    logError('Failed to load theme settings', err, 'App');
-  }
-}
-
-async function persistTheme() {
-  try {
-    await Promise.all([
-      configApi.saveConfigKey('themeMode', isDarkMode.value ? 'dark' : 'light'),
-      configApi.saveConfigKey('themePalette', themePalette.value),
-    ]);
-  } catch (err) {
-    logError('Failed to save theme settings', err, 'App');
-  }
-}
-
-function toggleTheme() {
-  isDarkMode.value = !isDarkMode.value;
-  applyTheme();
-  void persistTheme();
-}
-
-function handlePaletteChange(event: Event) {
-  const nextPalette = (event as CustomEvent<string>).detail;
-  if (nextPalette && isValidThemePalette(nextPalette)) {
-    themePalette.value = nextPalette;
-    applyTheme();
-    void persistTheme();
-  }
-}
-
 const launcherStore = useLauncherStore();
 const downloadStore = useDownloadStore();
 const uiLanguageStore = useUiLanguageStore();
@@ -181,15 +155,18 @@ const shortcuts = computed(() => [
 ]);
 
 onMounted(async () => {
-  // 主题和界面语言各自只读一个配置键，彼此没有依赖，串行等于白白多等一轮 IPC。
-  // 主题仍要最先「应用」，但读取可以和语言并行
-  await Promise.all([loadThemeFromConfig(), uiLanguageStore.load()]);
-  applyTheme();
+  await Promise.all([themeStore.load(), uiLanguageStore.load()]);
+
+  void configApi
+    .getRecoveryBackup()
+    .then((path) => (recoveryBackup.value = path))
+    .catch((err) => {
+      logError('Failed to check for configuration backup', err, 'App');
+    });
 
   await Promise.all([launcherStore.subscribe(), downloadStore.init()]);
 
   window.addEventListener('keydown', handleGlobalShortcut);
-  window.addEventListener('theme-palette-changed', handlePaletteChange);
   window.addEventListener('focus', refreshCrossInstanceState);
 
   // 最大化/还原（含拖动边框放大）都会触发 resized，用它同步按钮图标
@@ -203,7 +180,6 @@ onUnmounted(() => {
   launcherStore.unsubscribe();
   downloadStore.cleanup();
   window.removeEventListener('keydown', handleGlobalShortcut);
-  window.removeEventListener('theme-palette-changed', handlePaletteChange);
   window.removeEventListener('focus', refreshCrossInstanceState);
   unlistenResized?.();
 });
@@ -297,7 +273,7 @@ onUnmounted(() => {
         icon
         data-tauri-no-drag
         :aria-label="isDarkMode ? t('shell.lightMode') : t('shell.darkMode')"
-        @click="toggleTheme"
+        @click="themeStore.toggleMode"
         size="small"
         variant="text"
       >
@@ -341,6 +317,16 @@ onUnmounted(() => {
     </v-app-bar>
 
     <v-main scrollable :class="{ 'workspace-rail': rail }">
+      <v-alert v-if="recoveryBackup" type="warning" class="ma-3" closable>
+        {{ t('shell.configRecovery', { path: recoveryBackup }) }}
+        <v-btn variant="text" @click="revealBackup">{{ t('shell.revealBackup') }}</v-btn>
+      </v-alert>
+      <v-alert v-if="themeStore.saveFailed" type="warning" class="ma-3" role="alert">
+        {{ t('theme.saveFailed') }}
+        <template #append>
+          <v-btn variant="text" @click="themeStore.retrySave()">{{ t('common.retry') }}</v-btn>
+        </template>
+      </v-alert>
       <router-view />
     </v-main>
 

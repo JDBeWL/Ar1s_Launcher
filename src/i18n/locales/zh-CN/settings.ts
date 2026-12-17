@@ -6,6 +6,7 @@ export default {
 
     sections: {
       general: '常规设置',
+      appearance: '外观',
       auth: '账户与认证',
       java: 'Java 配置',
       memory: '内存管理',
@@ -35,8 +36,6 @@ export default {
       gameLanguageTitle: '游戏语言',
       gameLanguageLabel: '选择游戏内显示语言',
       gameLanguageHint: '启动游戏时将自动设置 options.txt 中的语言选项',
-      appearanceTitle: '外观',
-      appearanceHint: '选择一种颜色，莫奈配色会为浅色和深色模式自动生成柔和的主题。',
       aboutTitle: '关于',
       appVersion: '应用版本',
       shortcuts: '快捷键：Ctrl+D 下载，Ctrl+N 添加实例，Ctrl+I 实例列表，Ctrl+, 设置',

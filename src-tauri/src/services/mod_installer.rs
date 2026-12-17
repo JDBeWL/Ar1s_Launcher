@@ -111,18 +111,34 @@ impl ModInstaller {
         sort_by: Option<String>,
     ) -> Result<ModrinthSearchResponse, LauncherError> {
         let context = resolve_context(instance_name).await?;
-        self.cf
+        let result = self
+            .cf
             .search(
                 curseforge::CfResource::Mods,
-                query,
-                Some(vec![context.game_version]),
-                Some(vec![context.loader]),
+                query.clone(),
+                Some(vec![context.game_version.clone()]),
+                Some(vec![context.loader.clone()]),
                 None,
                 limit,
                 offset,
-                sort_by,
+                sort_by.clone(),
             )
-            .await
+            .await;
+        // 麦块的项目索引有时落后于文件库。保持版本和加载器限制，改查独立索引。
+        match result {
+            Ok(page) if page.total_hits > 0 || !page.hits.is_empty() => Ok(page),
+            _ => {
+                curseforge::catalog::search(
+                    &context.game_version,
+                    Some(&context.loader),
+                    query,
+                    limit,
+                    offset,
+                    sort_by,
+                )
+                .await
+            }
+        }
     }
 
     /// CurseForge 模组的文件列表（文件即版本），带实例版本过滤
@@ -140,10 +156,12 @@ impl ModInstaller {
                 Some(&context.game_version),
             )
             .await?;
-        Ok(compatible_cf_files(&files, &context.loader)
-            .into_iter()
-            .map(curseforge::CurseForgeService::file_to_modrinth_version)
-            .collect())
+        Ok(
+            compatible_cf_files(&files, &context.loader, &context.game_version)
+                .into_iter()
+                .map(curseforge::CurseForgeService::file_to_modrinth_version)
+                .collect(),
+        )
     }
 
     /// 安装一个 CurseForge 模组文件到实例 mods 目录
@@ -166,7 +184,7 @@ impl ModInstaller {
             )
             .await?;
 
-        let compatible = compatible_cf_files(&files, &context.loader);
+        let compatible = compatible_cf_files(&files, &context.loader, &context.game_version);
         let selected = match file_id
             .as_deref()
             .map(str::trim)
@@ -420,16 +438,19 @@ const MAX_CONCURRENT_RESOLVES: usize = 8;
 fn compatible_cf_files<'a>(
     files: &'a [curseforge::CfFile],
     loader: &str,
+    game_version: &str,
 ) -> Vec<&'a curseforge::CfFile> {
-    let tagged = files.iter().any(|file| {
+    let matching = files
+        .iter()
+        .filter(|file| file.game_versions.iter().any(|tag| tag == game_version));
+    let tagged = matching.clone().any(|file| {
         file.game_versions.iter().any(|tag| {
             ["Fabric", "Forge", "Quilt", "NeoForge"]
                 .iter()
                 .any(|known| tag.eq_ignore_ascii_case(known))
         })
     });
-    files
-        .iter()
+    matching
         .filter(|file| {
             !tagged
                 || file
@@ -594,6 +615,18 @@ mod tests {
     }
 
     #[test]
+    fn cf_does_not_combine_loader_and_version_from_different_files() {
+        let files = vec![
+            cf_file(1, "a.jar", &["26.3", "Fabric"]),
+            cf_file(2, "b.jar", &["26.4", "NeoForge"]),
+        ];
+        assert_eq!(compatible_cf_files(&files, "fabric", "26.3")[0].id, 1);
+        assert_eq!(compatible_cf_files(&files, "neoforge", "26.4")[0].id, 2);
+        assert!(compatible_cf_files(&files, "fabric", "26.4").is_empty());
+        assert!(compatible_cf_files(&files, "neoforge", "26.3").is_empty());
+    }
+
+    #[test]
     fn test_pick_loader_match_prefers_instance_loader_variant() {
         let files = vec![
             cf_file(1, "jei-fabric.jar", &["Fabric", "1.20.1"]),
@@ -601,19 +634,19 @@ mod tests {
         ];
 
         // 标签大小写在 CF 数据里不统一，按不区分大小写匹配
-        let picked = compatible_cf_files(&files, "forge")[0];
+        let picked = compatible_cf_files(&files, "forge", "1.20.1")[0];
         assert_eq!(picked.file_name, "jei-forge.jar");
 
-        let picked = compatible_cf_files(&files, "fabric")[0];
+        let picked = compatible_cf_files(&files, "fabric", "1.20.1")[0];
         assert_eq!(picked.file_name, "jei-fabric.jar");
     }
 
     #[test]
     fn test_pick_loader_match_rejects_tagged_but_incompatible_files() {
         let files = vec![cf_file(1, "jei-fabric.jar", &["Fabric", "1.20.1"])];
-        assert!(compatible_cf_files(&files, "neoforge").is_empty());
+        assert!(compatible_cf_files(&files, "neoforge", "1.20.1").is_empty());
 
-        assert!(compatible_cf_files(&[], "forge").is_empty());
+        assert!(compatible_cf_files(&[], "forge", "1.20.1").is_empty());
     }
 
     #[test]
@@ -622,7 +655,7 @@ mod tests {
             cf_file(1, "jei-1.20.1.jar", &["1.20.1"]),
             cf_file(2, "jei-1.20.jar", &["1.20"]),
         ];
-        let picked = compatible_cf_files(&files, "forge")[0];
+        let picked = compatible_cf_files(&files, "forge", "1.20.1")[0];
         assert_eq!(picked.file_name, "jei-1.20.1.jar");
     }
 
@@ -632,7 +665,7 @@ mod tests {
             cf_file(1, "jei-unknown.jar", &["1.20.1"]),
             cf_file(2, "jei-fabric.jar", &["Fabric", "1.20.1"]),
         ];
-        assert!(compatible_cf_files(&files, "forge").is_empty());
+        assert!(compatible_cf_files(&files, "forge", "1.20.1").is_empty());
     }
 
     #[test]
