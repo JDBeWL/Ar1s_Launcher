@@ -3,6 +3,8 @@ export default {
   instanceManager: {
     loadFailed: '无法读取实例列表',
     searchLabel: '搜索实例',
+    searchHint: '名称、版本或加载器',
+    clearSearch: '清空搜索',
     sortLabel: '排序方式',
     sortLastPlayed: '最近游玩',
     sortName: '名称',
@@ -15,7 +17,7 @@ export default {
     emptyHint: '创建你的第一个游戏实例',
     createInstance: '创建实例',
     noMatchTitle: '没有找到匹配的实例',
-    noMatchHint: '尝试其他搜索词',
+    noMatchHint: '试试实例名称、游戏版本或加载器，例如 Fabric 1.21。',
     launch: '启动',
     instanceMenu: '实例操作菜单',
     openFolder: '打开文件夹',
@@ -25,7 +27,7 @@ export default {
     rename: '重命名',
     delete: '删除',
     totalInstances: '共 {count} 个实例',
-    filteredInstances: '，显示 {count} 个',
+    filteredInstances: '共 {total} 个实例，显示 {count} 个',
     renameTitle: '重命名实例',
     newName: '新名称',
     renameSuccess: '重命名成功',
@@ -44,6 +46,7 @@ export default {
 
   instanceDetail: {
     back: '返回实例列表',
+    backHome: '返回启动页',
     notFound: '没有找到名为「{name}」的实例，可能已被删除或重命名',
     loadFailed: '加载实例信息失败',
     openFolder: '打开文件夹',

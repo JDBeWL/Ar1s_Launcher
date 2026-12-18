@@ -103,8 +103,16 @@ pub fn get_auth_status() -> Result<AuthStatus, LauncherError> {
     Ok(AuthStatus {
         auth_type: auth_type.to_string(),
         logged_in,
-        username: config.username.clone(),
-        uuid: config.uuid.clone(),
+        username: if matches!(config.auth_type, AuthType::Microsoft) {
+            config.ms_username.clone()
+        } else {
+            config.username.clone()
+        },
+        uuid: if matches!(config.auth_type, AuthType::Microsoft) {
+            config.ms_uuid.clone()
+        } else {
+            config.uuid.clone()
+        },
         // 切回离线模式后皮肤不该再显示
         skin_url: matches!(config.auth_type, AuthType::Microsoft)
             .then(|| config.skin_url.clone())
@@ -186,8 +194,8 @@ pub async fn complete_microsoft_login() -> Result<MicrosoftLoginResult, Launcher
                     let auth = auth_result.clone();
                     move |config| {
                         config.auth_type = AuthType::Microsoft;
-                        config.username = Some(auth.username.clone());
-                        config.uuid = Some(auth.uuid.clone());
+                        config.ms_username = Some(auth.username.clone());
+                        config.ms_uuid = Some(auth.uuid.clone());
                         config.skin_url = auth.skin_url.clone();
                         config.ms_access_token = Some(auth.access_token.clone());
                         config.ms_refresh_token = Some(auth.refresh_token.clone());
@@ -243,7 +251,9 @@ pub async fn refresh_skin_url() -> Result<Option<String>, LauncherError> {
         Ok(skin_url) => {
             let saved_skin = skin_url.clone();
             update_config_async(move |config| {
-                config.skin_url = saved_skin;
+                if config.ms_access_token.as_ref() == Some(&token) {
+                    config.skin_url = saved_skin;
+                }
                 Ok(())
             })
             .await?;
@@ -263,13 +273,15 @@ pub async fn refresh_microsoft_auth() -> Result<MicrosoftLoginResult, LauncherEr
     let _auth_lock = acquire_auth_lock().await?;
     let config = reload_config_from_disk()?;
 
+    if !matches!(config.auth_type, AuthType::Microsoft) {
+        return Err(LauncherError::Custom("登录方式已变更".into()));
+    }
     let now = chrono::Utc::now().timestamp();
-    if matches!(config.auth_type, AuthType::Microsoft)
-        && config.ms_access_token.is_some()
+    if config.ms_access_token.is_some()
         && config
             .ms_expires_at
             .is_some_and(|expires| expires > now + 60)
-        && let (Some(username), Some(uuid)) = (config.username.clone(), config.uuid.clone())
+        && let (Some(username), Some(uuid)) = (config.ms_username.clone(), config.ms_uuid.clone())
     {
         return Ok(MicrosoftLoginResult {
             username,
@@ -290,12 +302,14 @@ pub async fn refresh_microsoft_auth() -> Result<MicrosoftLoginResult, LauncherEr
     let applied = update_config_async({
         let auth = auth_result.clone();
         move |config| {
-            if config.ms_refresh_token.as_deref() != Some(refresh_token.as_str()) {
+            if !matches!(config.auth_type, AuthType::Microsoft)
+                || config.ms_refresh_token.as_deref() != Some(refresh_token.as_str())
+            {
                 return Ok(false);
             }
             config.auth_type = AuthType::Microsoft;
-            config.username = Some(auth.username.clone());
-            config.uuid = Some(auth.uuid.clone());
+            config.ms_username = Some(auth.username.clone());
+            config.ms_uuid = Some(auth.uuid.clone());
             config.skin_url = auth.skin_url.clone();
             config.ms_access_token = Some(auth.access_token.clone());
             config.ms_refresh_token = Some(auth.refresh_token.clone());
@@ -316,8 +330,12 @@ pub async fn refresh_microsoft_auth() -> Result<MicrosoftLoginResult, LauncherEr
 
     // 另一个实例赢了，返回它写下的最新状态
     let current = reload_config_from_disk()?;
-    if current.ms_access_token.is_some()
-        && let (Some(username), Some(uuid)) = (current.username.clone(), current.uuid.clone())
+    if matches!(current.auth_type, AuthType::Microsoft)
+        && current
+            .ms_expires_at
+            .is_some_and(|expiry| expiry > chrono::Utc::now().timestamp())
+        && current.ms_access_token.is_some()
+        && let (Some(username), Some(uuid)) = (current.ms_username.clone(), current.ms_uuid.clone())
     {
         return Ok(MicrosoftLoginResult {
             username,
@@ -339,6 +357,8 @@ pub async fn logout_microsoft() -> Result<(), LauncherError> {
     // 清 token 也走 update_config：与另一实例的刷新在同一把配置锁下串行，不会被写回
     update_config_async(|config| {
         config.auth_type = AuthType::Offline;
+        config.ms_username = None;
+        config.ms_uuid = None;
         config.ms_access_token = None;
         config.ms_refresh_token = None;
         config.ms_expires_at = None;
@@ -385,8 +405,8 @@ pub async fn complete_microsoft_auth_code_login() -> Result<MicrosoftLoginResult
         let auth = auth_result.clone();
         move |config| {
             config.auth_type = AuthType::Microsoft;
-            config.username = Some(auth.username.clone());
-            config.uuid = Some(auth.uuid.clone());
+            config.ms_username = Some(auth.username.clone());
+            config.ms_uuid = Some(auth.uuid.clone());
             config.skin_url = auth.skin_url.clone();
             config.ms_access_token = Some(auth.access_token.clone());
             config.ms_refresh_token = Some(auth.refresh_token.clone());

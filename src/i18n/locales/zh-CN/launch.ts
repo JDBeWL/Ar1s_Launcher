@@ -1,6 +1,23 @@
 /** 游戏启动、崩溃诊断与全局错误提示 */
 export default {
   launch: {
+    nameSaveFailed: '玩家名未能保存，请在账户设置中重新输入。',
+    busy: '启动中',
+    again: '再次启动',
+    confirmAgain: '「{name}」的游戏进程仍在运行。确定要再打开一个窗口吗？',
+    waiting: '等待游戏窗口',
+    running: '游戏运行中',
+    installJava: '下载 Java 并启动',
+    installConfirm: '下载 Java {version}（{size}）并用于本次启动？',
+    noJavaDownload: '没有可用的兼容版本，请手动选择 Java。',
+    autoSaveFailed: '无法保存 Java 自动匹配设置',
+    authFailed: 'Microsoft 认证失败，请检查网络或在账户设置中重新登录。',
+    cancelFailed: '取消失败',
+    installing: '正在安装 Java {version}',
+    account: '验证账户',
+    checkingJava: '检查 Java 环境',
+    checkingFiles: '校验游戏文件',
+    startingProcess: '启动游戏进程',
     selectInstanceFirst: '请先选择一个实例',
     loginFirst: '请先设置玩家名称或登录 Microsoft 账户',
     missingFilesTitle: '文件缺失或损坏',

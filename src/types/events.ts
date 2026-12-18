@@ -437,6 +437,8 @@ export interface JavaCompatibilityResult {
   diagnostic: string;
   currentJavaVersion: number | null;
   requiredJavaVersion: number;
+  recommendedMaxJavaVersion: number;
+  instanceJavaFixed: boolean;
   currentJavaPath: string | null;
   recommendedJavaPath: string | null;
   recommendedJavaVersion: number | null;

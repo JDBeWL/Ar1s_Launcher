@@ -3,6 +3,8 @@ export default {
   instanceManager: {
     loadFailed: 'Could not load instances',
     searchLabel: 'Search instances',
+    searchHint: 'Name, version or loader',
+    clearSearch: 'Clear search',
     sortLabel: 'Sort by',
     sortLastPlayed: 'Last played',
     sortName: 'Name',
@@ -15,7 +17,7 @@ export default {
     emptyHint: 'Create your first game instance',
     createInstance: 'Create instance',
     noMatchTitle: 'No matching instances',
-    noMatchHint: 'Try a different search term',
+    noMatchHint: 'Try a name, version or loader, such as Fabric 1.21.',
     launch: 'Launch',
     instanceMenu: 'Instance actions',
     openFolder: 'Open folder',
@@ -25,7 +27,7 @@ export default {
     rename: 'Rename',
     delete: 'Delete',
     totalInstances: '{count} instance | {count} instances',
-    filteredInstances: ', showing {count}',
+    filteredInstances: 'Showing {count} of {total}',
     renameTitle: 'Rename instance',
     newName: 'New name',
     renameSuccess: 'Instance renamed',
@@ -45,6 +47,7 @@ export default {
 
   instanceDetail: {
     back: 'Back to instances',
+    backHome: 'Back to launch',
     notFound: 'No instance named "{name}" — it may have been deleted or renamed',
     loadFailed: 'Failed to load the instance',
     openFolder: 'Open folder',

@@ -23,7 +23,7 @@ export const versionApi = {
     );
   },
 
-  async cancelDownload(owner: 'queue' | 'pack' = 'queue'): Promise<void> {
+  async cancelDownload(owner: 'queue' | 'pack' | 'background' = 'queue'): Promise<void> {
     return invokeCommand('cancel_download', { owner });
   },
 

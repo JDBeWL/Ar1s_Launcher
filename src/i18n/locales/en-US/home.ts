@@ -2,7 +2,9 @@
 export default {
   home: {
     welcome: 'Start your adventure',
-    createHint: 'Choose a game version and create your first instance.',
+    createHint: 'Choose a version and loader, or import a local modpack.',
+    addHint: 'Vanilla or modded',
+    selectionSaveFailed: 'Instance switched. Your selection could not be saved.',
     autoMemory: 'Auto memory ≈ {size} GB',
     modCount: '{count} mod | {count} mods',
     lastPlayed: 'Last played {time}',
@@ -20,8 +22,7 @@ export default {
     recentPlays: 'Recently played',
     instanceCount: '{count} instance | {count} instances',
     instanceListLink: 'All instances',
-    noRecentPlays: 'No recent games',
-    recentHint: 'Your recently played instances will appear here.',
+    myInstances: 'My instances',
     launch: 'Launch',
     details: 'Details',
     quickActions: 'Quick actions',

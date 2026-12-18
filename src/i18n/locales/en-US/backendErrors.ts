@@ -16,6 +16,8 @@ export default {
       custom: 'Operation failed: {0}',
       // Specific business errors
       disk_insufficient: 'Not enough disk space: about {0} required, {1} available ({2})',
+      launch_auth_failed:
+        'Microsoft authentication failed. Check your connection or sign in again in account settings.',
       java_not_found: 'No usable Java found. Pick or download a Java runtime in Settings → Java.',
       java_path_invalid: 'The Java path in Settings is invalid: {0} (resolved to {1})',
       version_not_found: 'Version {0} was not found. Refresh the version list and try again.',

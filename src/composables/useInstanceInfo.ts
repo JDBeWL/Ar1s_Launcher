@@ -31,5 +31,25 @@ export function useInstanceInfo() {
       .filter(Boolean)
       .join(' · ');
   }
-  return { versionLabel, instanceMeta };
+
+  function filterInstances(instances: GameInstance[], query: string | null) {
+    const terms = query?.trim().toLowerCase().split(/\s+/);
+    if (!terms?.[0]) return instances;
+
+    return instances.filter((instance) => {
+      const loader = instance.loaderType;
+      const searchText = [
+        instance.name,
+        instance.gameVersion || instance.version,
+        !loader || loader === 'None' ? t('loader.vanilla') : loader,
+        instance.loaderVersion,
+        versionLabel(instance),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return terms.every((term) => searchText.includes(term));
+    });
+  }
+
+  return { versionLabel, instanceMeta, filterInstances };
 }

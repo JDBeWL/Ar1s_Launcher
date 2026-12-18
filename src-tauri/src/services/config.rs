@@ -176,7 +176,12 @@ pub fn get_saved_username() -> Result<Option<String>, LauncherError> {
 }
 
 pub fn set_saved_username(username: String) -> Result<(), LauncherError> {
-    set_config_value(|config| config.username = Some(username))
+    set_config_value(|config| {
+        if config.username.as_ref() != Some(&username) {
+            config.uuid = None;
+        }
+        config.username = Some(username);
+    })
 }
 
 pub fn get_saved_uuid() -> Result<Option<String>, LauncherError> {
@@ -322,9 +327,19 @@ fn read_config_from(root: &Path) -> Result<LoadedConfig, LauncherError> {
             // 旧版本把 token 放在单独的凭据文件里，读进来后由写回逻辑并进 ar1s.json
             let migrated =
                 merge_legacy_credentials_from(&root.join("credentials.json"), &mut config);
+            // 旧版共用身份字段。微软模式下先保留显示名，下一次联网重新确认 UUID。
+            let split_accounts = matches!(config.auth_type, crate::models::AuthType::Microsoft)
+                && !content.contains("\"ms_username\"")
+                && config.ms_username.is_none()
+                && config.username.is_some()
+                && has_tokens(&config);
+            if split_accounts {
+                config.ms_username = config.username.take();
+                config.uuid = None;
+            }
             Ok(LoadedConfig {
                 config,
-                needs_save: migrated,
+                needs_save: migrated || split_accounts,
             })
         }
         Err(_) => {
@@ -368,6 +383,8 @@ fn create_default_config(root: &Path, is_first_run: bool) -> Result<GameConfig, 
         auto_match_java: true,
         download_threads: 16,
         language: Some("zh_cn".to_string()),
+        ms_username: None,
+        ms_uuid: None,
         username: None,
         uuid: None,
         skin_url: None,
@@ -430,6 +447,10 @@ pub fn save_config(config: &GameConfig) -> Result<(), LauncherError> {
         config.ms_access_token = current.ms_access_token;
         config.ms_refresh_token = current.ms_refresh_token;
         config.ms_expires_at = current.ms_expires_at;
+        if current.ms_username.is_some() {
+            config.ms_username = current.ms_username;
+            config.ms_uuid = current.ms_uuid;
+        }
     }
 
     save_config_internal(&config)?;
@@ -486,6 +507,8 @@ pub(crate) fn config_for_diagnostics(config: &GameConfig) -> GameConfig {
     let mut snapshot = config.clone();
     snapshot.ms_access_token = None;
     snapshot.ms_refresh_token = None;
+    snapshot.ms_username = None;
+    snapshot.ms_uuid = None;
     snapshot.username = None;
     snapshot.uuid = None;
     snapshot.skin_url = None;
@@ -1015,6 +1038,8 @@ mod tests {
             ms_access_token: Some("access".to_string()),
             ms_refresh_token: Some("refresh".to_string()),
             ms_expires_at: Some(123),
+            ms_username: Some("Alex".to_string()),
+            ms_uuid: Some("online-id".to_string()),
             username: Some("Steve".to_string()),
             uuid: Some("uuid".to_string()),
             skin_url: Some("https://skins.example/x".to_string()),
@@ -1027,6 +1052,8 @@ mod tests {
         assert!(snapshot.ms_access_token.is_none());
         assert!(snapshot.ms_refresh_token.is_none());
         assert!(snapshot.ms_expires_at.is_none());
+        assert!(snapshot.ms_username.is_none());
+        assert!(snapshot.ms_uuid.is_none());
         assert!(snapshot.username.is_none());
         assert!(snapshot.uuid.is_none());
         assert!(snapshot.skin_url.is_none());
@@ -1246,6 +1273,22 @@ mod tests {
         let again = super::read_config_from(storage).unwrap();
         assert!(!again.needs_save);
         assert_eq!(again.config.ms_access_token.as_deref(), Some("acc"));
+    }
+
+    #[test]
+    fn old_microsoft_identity_is_not_used_for_offline_launch() {
+        let root = tempfile::TempDir::new().unwrap();
+        fs::write(root.path().join("ar1s.json"), r#"{"game_dir":"D:/mc","username":"Alex","uuid":"legacy","auth_type":"microsoft","ms_refresh_token":"old"}"#).unwrap();
+        let mut config = super::read_config_from(root.path()).unwrap().config;
+        assert_eq!(config.ms_username.as_deref(), Some("Alex"));
+        assert!(config.ms_uuid.is_none());
+        assert!(config.username.is_none() && config.uuid.is_none());
+        config.username = Some("Steve".into());
+        config.ms_username = None;
+        super::save_config_to(root.path(), &config).unwrap();
+        let current = super::read_config_from(root.path()).unwrap().config;
+        assert_eq!(current.username.as_deref(), Some("Steve"));
+        assert!(current.ms_username.is_none());
     }
 
     /// 登出后 token 为空也必须真的写进文件，否则下次启动会把旧 token 读回来

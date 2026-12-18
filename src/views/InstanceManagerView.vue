@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { useLaunchButton } from '../composables/useLaunchButton';
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import InstanceMenu from '../components/instance/InstanceMenu.vue';
 import InstanceCard from '../components/instance/InstanceCard.vue';
 import BlockIcon from '../components/BlockIcon.vue';
-import InstanceAvatar from '../components/instance/InstanceAvatar.vue';
+import InstanceLink from '../components/instance/InstanceLink.vue';
 import ExportModpackDialog from '../components/instance/ExportModpackDialog.vue';
 import { useNotificationStore } from '../stores/notificationStore';
 import { getInstanceListCache, setInstanceListCache } from '../stores/instanceListCache';
@@ -21,18 +22,29 @@ import { getInstanceViewMode, getInstanceSortBy } from '../utils/storage';
 const route = useRoute();
 const router = useRouter();
 const notificationStore = useNotificationStore();
-const { launchInstance: startInstance } = useGameLaunch(() => void router.push('/settings?section=auth'));
+const {
+  activeInstance,
+  loading: launchBusy,
+  launchInstance: startInstance,
+} = useGameLaunch(() => void router.push('/settings?section=auth'));
 const { exportDiagnostics } = useDiagnosticsExport();
 const { t } = useI18n();
-const { instanceMeta } = useInstanceInfo();
+const { buttonLabel, buttonIcon } = useLaunchButton();
+const { instanceMeta, filterInstances } = useInstanceInfo();
 
 const loadFailed = ref(false);
 const instances = ref<GameInstance[]>(getInstanceListCache());
 const loading = ref(false);
 const refreshing = ref(false);
 let lastLoadedAt = 0;
-const launchingInstanceId = ref<string | null>(null);
-const searchQuery = ref('');
+const searchQuery = ref<string | null>(typeof route.query.search === 'string' ? route.query.search : '');
+const detailQuery = computed(() => (searchQuery.value?.trim() ? { search: searchQuery.value.trim() } : {}));
+const searchField = ref<{ focus: () => void }>();
+
+function clearSearch() {
+  searchQuery.value = '';
+  searchField.value?.focus();
+}
 const viewMode = ref<'grid' | 'list'>(getInstanceViewMode());
 
 const renameDialog = ref(false);
@@ -54,24 +66,12 @@ const sortOptions = computed(() => [
 ]);
 
 const filteredInstances = computed(() => {
-  let result = instances.value;
-
-  if (searchQuery.value) {
-    const query = searchQuery.value.toLowerCase();
-    result = result.filter(
-      (instance) =>
-        instance.name.toLowerCase().includes(query) ||
-        instance.gameVersion?.toLowerCase().includes(query) ||
-        instance.loaderType?.toLowerCase().includes(query),
-    );
-  }
-
-  return result.toSorted((a, b) => {
+  return filterInstances(instances.value, searchQuery.value).toSorted((a, b) => {
     switch (sortBy.value) {
       case 'name':
         return a.name.localeCompare(b.name);
       case 'version':
-        return (a.gameVersion || a.version || '').localeCompare(b.gameVersion || b.version || '');
+        return (a.gameVersion || a.version).localeCompare(b.gameVersion || b.version, undefined, { numeric: true });
       case 'lastPlayed':
       default:
         return (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0);
@@ -79,6 +79,16 @@ const filteredInstances = computed(() => {
   });
 });
 
+const manualRefresh = ref(false);
+async function refreshList() {
+  if (refreshing.value) return;
+  manualRefresh.value = true;
+  try {
+    await loadInstances();
+  } finally {
+    manualRefresh.value = false;
+  }
+}
 async function loadInstances() {
   if (refreshing.value) return;
 
@@ -102,14 +112,7 @@ async function loadInstances() {
 }
 
 async function launchInstance(instance: GameInstance) {
-  launchingInstanceId.value = instance.id;
-  try {
-    if (await startInstance(instance.name)) {
-      await loadInstances();
-    }
-  } finally {
-    launchingInstanceId.value = null;
-  }
+  if (await startInstance(instance.name)) await loadInstances();
 }
 
 async function openInstanceFolder(instance: GameInstance) {
@@ -117,6 +120,7 @@ async function openInstanceFolder(instance: GameInstance) {
     await instanceApi.openInstanceFolder(instance.name);
   } catch (error) {
     logError('Failed to open folder', error, 'InstanceManagerView');
+    notificationStore.error(t('instanceDetail.openFolderFailed'), t('instanceDetail.openFolderFailedHint'));
   }
 }
 
@@ -176,7 +180,7 @@ async function deleteInstance() {
 }
 
 function openInstanceDetail(instance: GameInstance) {
-  router.push({ name: 'instance-detail', params: { name: instance.name } });
+  router.push({ name: 'instance-detail', params: { name: instance.name }, query: detailQuery.value });
 }
 
 function openExportDialog(instance: GameInstance) {
@@ -194,10 +198,6 @@ function handleWindowFocus() {
 }
 
 onMounted(() => {
-  const searchParam = route.query.search;
-  if (searchParam && typeof searchParam === 'string') {
-    searchQuery.value = searchParam;
-  }
   loadInstances();
   window.addEventListener('focus', handleWindowFocus);
 });
@@ -210,10 +210,11 @@ onUnmounted(() => {
 <template>
   <v-container fluid class="page-container">
     <v-alert v-if="loadFailed && instances.length" type="warning">{{ t('instanceManager.loadFailed') }}</v-alert>
-    <div class="instance-toolbar">
+    <div v-if="instances.length || loading" role="search" class="instance-toolbar">
       <v-text-field
+        ref="searchField"
         v-model="searchQuery"
-        :placeholder="t('instanceManager.searchLabel')"
+        :placeholder="t('instanceManager.searchHint')"
         :aria-label="t('instanceManager.searchLabel')"
         prepend-inner-icon="mdi-magnify"
         hide-details
@@ -229,11 +230,13 @@ onUnmounted(() => {
       />
 
       <v-btn-toggle v-model="viewMode" mandatory variant="text" color="primary" class="segmented-control">
-        <v-btn value="grid" icon :aria-label="t('instanceManager.gridView')">
+        <v-btn value="grid" icon :aria-label="t('instanceManager.gridView')" :aria-pressed="viewMode === 'grid'">
           <v-icon size="18">mdi-view-grid</v-icon>
+          <v-tooltip activator="parent" location="bottom">{{ t('instanceManager.gridView') }}</v-tooltip>
         </v-btn>
-        <v-btn value="list" icon :aria-label="t('instanceManager.listView')">
+        <v-btn value="list" icon :aria-label="t('instanceManager.listView')" :aria-pressed="viewMode === 'list'">
           <v-icon size="18">mdi-view-list</v-icon>
+          <v-tooltip activator="parent" location="bottom">{{ t('instanceManager.listView') }}</v-tooltip>
         </v-btn>
       </v-btn-toggle>
       <v-btn
@@ -241,8 +244,9 @@ onUnmounted(() => {
         variant="text"
         class="toolbar-refresh"
         :aria-label="t('instanceManager.refreshList')"
-        :loading="refreshing"
-        @click="loadInstances"
+        :loading="manualRefresh"
+        :disabled="launchBusy || refreshing"
+        @click="refreshList"
       >
         <v-icon size="20">mdi-refresh</v-icon>
         <v-tooltip activator="parent" location="bottom">{{ t('instanceManager.refreshList') }}</v-tooltip>
@@ -268,10 +272,15 @@ onUnmounted(() => {
       <BlockIcon type="release" class="mx-auto mb-4" width="64" />
       <div class="text-title-large font-weight-medium mb-2">{{ t('instanceManager.emptyTitle') }}</div>
       <div class="text-body-medium text-on-surface-variant mb-4">{{ t('instanceManager.emptyHint') }}</div>
-      <v-btn color="primary" to="/add-instance">
-        <v-icon start size="18">mdi-plus</v-icon>
-        {{ t('nav.addInstance') }}
-      </v-btn>
+      <div class="d-flex justify-center flex-wrap ga-2">
+        <v-btn color="primary" prepend-icon="mdi-plus" to="/add-instance">{{ t('nav.addInstance') }}</v-btn>
+        <v-btn variant="tonal" prepend-icon="mdi-file-import-outline" to="/add-instance?tab=local">{{
+          t('home.importModpack')
+        }}</v-btn>
+        <v-btn variant="text" prepend-icon="mdi-refresh" :loading="refreshing" @click="loadInstances">{{
+          t('common.refresh')
+        }}</v-btn>
+      </div>
     </div>
 
     <div v-else-if="filteredInstances.length === 0" class="text-center py-12">
@@ -280,6 +289,9 @@ onUnmounted(() => {
       </v-avatar>
       <div class="text-body-large font-weight-medium">{{ t('instanceManager.noMatchTitle') }}</div>
       <div class="text-body-medium text-on-surface-variant">{{ t('instanceManager.noMatchHint') }}</div>
+      <v-btn variant="tonal" color="primary" class="mt-4" @click="clearSearch">{{
+        t('instanceManager.clearSearch')
+      }}</v-btn>
     </div>
 
     <div v-else-if="viewMode === 'grid'" class="catalog-grid instances">
@@ -287,7 +299,9 @@ onUnmounted(() => {
         v-for="instance in filteredInstances"
         :key="instance.name"
         :instance="instance"
-        :launching="launchingInstanceId === instance.id"
+        :query="detailQuery"
+        :launching="activeInstance === instance.name"
+        :launch-disabled="launchBusy && activeInstance !== instance.name"
         @launch="launchInstance"
         @open-folder="openInstanceFolder"
         @open="openInstanceDetail"
@@ -299,54 +313,46 @@ onUnmounted(() => {
     </div>
 
     <v-card v-else color="surface-container" variant="flat">
-      <v-list lines="two" bg-color="transparent">
-        <v-list-item v-for="instance in filteredInstances" :key="instance.name" class="py-3">
-          <template #prepend>
-            <InstanceAvatar :instance="instance" :size="44" class="mr-3" />
-          </template>
-
-          <v-list-item-title class="font-weight-medium">
-            {{ instance.name }}
-          </v-list-item-title>
-          <v-list-item-subtitle>
+      <ul class="instance-list">
+        <li v-for="instance in filteredInstances" :key="instance.name" class="instance-row">
+          <InstanceLink :instance="instance" :size="40" :query="detailQuery">
             {{ instanceMeta(instance) }}
             <span class="ml-2 d-inline-flex align-center">
               <v-icon size="12" class="mr-1">mdi-clock-outline</v-icon>
               {{ formatLastPlayed(instance.lastPlayed) }}
             </span>
-          </v-list-item-subtitle>
+          </InstanceLink>
 
-          <template #append>
-            <v-btn
-              variant="tonal"
-              color="primary"
-              size="small"
-              class="mr-2"
-              :loading="launchingInstanceId === instance.id"
-              @click="launchInstance(instance)"
-            >
-              <v-icon start size="16">mdi-play</v-icon>
-              {{ t('instanceManager.launch') }}
-            </v-btn>
-            <InstanceMenu
-              :instance="instance"
-              @open-folder="openInstanceFolder"
-              @open="openInstanceDetail"
-              @export-diagnostics="exportDiagnostics"
-              @export-modpack="openExportDialog"
-              @rename="openRenameDialog"
-              @delete="openDeleteDialog"
-            />
-          </template>
-        </v-list-item>
-      </v-list>
+          <v-btn
+            variant="tonal"
+            color="primary"
+            size="small"
+            :disabled="launchBusy"
+            :aria-label="`${buttonLabel(instance.name, activeInstance === instance.name)} ${instance.name}`"
+            @click="launchInstance(instance)"
+          >
+            <v-icon start size="16">{{ buttonIcon(instance.name, activeInstance === instance.name) }}</v-icon>
+            {{ buttonLabel(instance.name, activeInstance === instance.name) }}
+          </v-btn>
+          <InstanceMenu
+            :instance="instance"
+            @open-folder="openInstanceFolder"
+            @open="openInstanceDetail"
+            @export-diagnostics="exportDiagnostics"
+            @export-modpack="openExportDialog"
+            @rename="openRenameDialog"
+            @delete="openDeleteDialog"
+          />
+        </li>
+      </ul>
     </v-card>
 
-    <div v-if="instances.length > 0" class="text-center text-body-small text-on-surface-variant mt-4">
-      {{ t('instanceManager.totalInstances', { count: instances.length }, instances.length) }}
-      <span v-if="searchQuery && filteredInstances.length !== instances.length">
-        {{ t('instanceManager.filteredInstances', { count: filteredInstances.length }) }}
-      </span>
+    <div v-if="instances.length > 0" role="status" class="text-center text-body-small text-on-surface-variant mt-4">
+      {{
+        filteredInstances.length === instances.length
+          ? t('instanceManager.totalInstances', { count: instances.length }, instances.length)
+          : t('instanceManager.filteredInstances', { count: filteredInstances.length, total: instances.length })
+      }}
     </div>
 
     <v-dialog v-model="renameDialog" max-width="360">
@@ -430,6 +436,21 @@ onUnmounted(() => {
   --item-width: 280px;
 }
 
+.instance-list {
+  margin: 0;
+  padding: 4px 16px;
+  list-style: none;
+}
+.instance-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 12px;
+}
+.instance-row + .instance-row {
+  border-block-start: 1px solid var(--app-line);
+}
+
 @container workspace (width < 720px) {
   .instance-toolbar {
     grid-template-columns: minmax(0, 1fr) 88px 40px auto;
@@ -437,6 +458,15 @@ onUnmounted(() => {
 
   .instance-toolbar > :first-child {
     grid-column: 1 / -1;
+  }
+}
+
+@container workspace (width < 540px) {
+  .instance-toolbar {
+    gap: 8px;
+  }
+  .instance-toolbar :deep(.v-select .v-field__prepend-inner) {
+    display: none;
   }
 }
 </style>

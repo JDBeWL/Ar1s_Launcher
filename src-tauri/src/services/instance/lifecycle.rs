@@ -304,7 +304,16 @@ pub async fn launch_instance(
         crate::models::AuthType::Offline => None,
     };
 
-    let instance_settings = crate::services::instance_settings::load(&instance_name).ok();
+    let instance_settings = Some(crate::services::instance_settings::load(&instance_name)?);
+
+    if auth_type.is_none()
+        && config
+            .username
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err(LauncherError::Custom("请先设置离线玩家名称".into()));
+    }
 
     let launch_options = LaunchOptions {
         version: instance_name,

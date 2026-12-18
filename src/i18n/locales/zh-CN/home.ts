@@ -2,7 +2,9 @@
 export default {
   home: {
     welcome: '开启你的冒险',
-    createHint: '选择游戏版本，创建第一个实例。',
+    createHint: '选择游戏版本和加载器，或导入本地整合包。',
+    addHint: '原版、模组或整合包',
+    selectionSaveFailed: '实例已切换，但未能保存这次选择。',
     autoMemory: '自动内存 ≈ {size} GB',
     modCount: '{count} 个模组',
     lastPlayed: '上次游玩 {time}',
@@ -20,8 +22,7 @@ export default {
     recentPlays: '最近游玩',
     instanceCount: '{count} 个实例',
     instanceListLink: '实例列表',
-    noRecentPlays: '还没有游玩记录',
-    recentHint: '启动游戏后，最近游玩的实例会显示在这里。',
+    myInstances: '我的实例',
     launch: '启动',
     details: '详情',
     quickActions: '快捷操作',

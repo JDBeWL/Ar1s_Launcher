@@ -56,6 +56,7 @@ pub async fn remove_custom_java_path(path: String) -> Result<(), LauncherError> 
 #[tauri::command]
 pub async fn check_java_compatibility(
     mc_version: String,
+    override_java_path: Option<String>,
 ) -> Result<JavaCompatibilityResult, LauncherError> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::utils::file_utils::validate_version_id_or_error(&mc_version)?;
@@ -63,34 +64,49 @@ pub async fn check_java_compatibility(
 
         // 传进来的可能是实例 ID，判据自己会沿 inheritsFrom 找到声明
         let game_dir = java::resolve_game_dir(&config.game_dir);
-        let profile = java::profile_for(&mc_version, &game_dir);
-        let req = &profile.requirement;
-        log::info!(
-            "检查 Java 兼容性: {} → {} 实例，要求 {}{}（优先 {}）",
-            mc_version,
-            profile.loader.label(),
-            req.min,
-            match req.hard_max {
-                Some(max) => format!("~{}", max),
-                None => "+".to_string(),
-            },
-            req.target
-        );
-
         let instance_settings =
             crate::services::instance_settings::load(&mc_version).unwrap_or_default();
         let instance_java_path = instance_settings.java_path.clone();
-        let current_java_path = instance_java_path
+        let current_java_path = override_java_path
             .clone()
+            .or_else(|| instance_java_path.clone())
             .or_else(|| config.java_path.clone());
         let auto_match_enabled = config.auto_match_java && instance_settings.java_path.is_none();
-        let current_java_version = current_java_path
-            .as_deref()
-            .and_then(java::detect_java_version);
+        // 首次探测可能要启动 JVM，和读取模组 JAR 互不依赖。
+        let started = std::time::Instant::now();
+        let (profile, current_java_version) = std::thread::scope(|scope| {
+            let probe = current_java_path.as_deref().map(|path| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || java::detect_java_version(path))
+            });
+            let profile = java::profile_for(&mc_version, &game_dir);
+            let version = match probe {
+                Some(Ok(task)) => task
+                    .join()
+                    .map_err(|_| LauncherError::Custom("Java 探测线程异常退出".into()))?,
+                Some(Err(_)) => current_java_path
+                    .as_deref()
+                    .and_then(java::detect_java_version),
+                None => None,
+            };
+            Ok::<_, LauncherError>((profile, version))
+        })?;
+        let req = &profile.requirement;
+        log::info!(
+            "[Launch] {} Java 兼容性分析耗时 {}ms，{} 要求 {}，上限 {:?}，优先 {}",
+            mc_version,
+            started.elapsed().as_millis(),
+            profile.loader.label(),
+            req.min,
+            req.hard_max,
+            req.target
+        );
 
         // 实例级固定 Java 是用户的明确选择，不再当作硬阻断；启动闸门也只警告不替换。
         // 探测不到版本时不放行，避免路径填错后连提示都没有
-        let explicit_java = instance_java_path.is_some() && current_java_version.is_some();
+        let explicit_java = override_java_path.is_none()
+            && instance_java_path.is_some()
+            && current_java_version.is_some();
         let allowed = current_java_version.is_some_and(|v| java_requirement::java_allowed(req, v));
         let compatible = !profile.resolved || allowed || explicit_java;
         let hard_block =
@@ -145,6 +161,7 @@ pub async fn check_java_compatibility(
             recommended_java_optimal,
             recommended_java_warning,
             auto_match_enabled,
+            instance_java_fixed: instance_java_path.is_some(),
         })
     })
     .await

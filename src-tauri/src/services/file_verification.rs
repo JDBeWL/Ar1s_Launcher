@@ -105,16 +105,53 @@ fn check_assets(
         return Ok(());
     };
     let objects_dir = assets.join("objects");
-    for (hash, size) in index {
-        if !checked.insert(hash.clone()) {
-            continue;
-        }
-        let path = objects_dir.join(&hash[..2]).join(&hash);
-        if !file_utils::verify_file(&path, Some(&hash), size)? {
-            missing.push(format!("资源缺失或损坏: {}", path.display()));
-        }
-    }
+    let jobs: Vec<_> = index
+        .into_iter()
+        .filter(|(hash, _)| checked.insert(hash.clone()))
+        .collect();
+    missing.extend(verify_objects(&objects_dir, &jobs)?);
     Ok(())
+}
+
+// 按哈希顺序分段，限制并行读盘量，并保持缺失列表和首个错误的顺序。
+fn verify_objects(dir: &Path, jobs: &[(String, u64)]) -> Result<Vec<String>, LauncherError> {
+    let verify = |batch: &[(String, u64)]| -> Result<Vec<String>, LauncherError> {
+        let mut missing = Vec::new();
+        for (hash, size) in batch {
+            let path = dir.join(&hash[..2]).join(hash);
+            if !file_utils::verify_file(&path, Some(hash), *size)? {
+                missing.push(format!("资源缺失或损坏: {}", path.display()));
+            }
+        }
+        Ok(missing)
+    };
+    if jobs.len() < 256 {
+        return verify(jobs);
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    std::thread::scope(|scope| {
+        let mut chunks = jobs.chunks(jobs.len().div_ceil(workers));
+        let first = chunks.next().unwrap();
+        let tasks: Vec<_> = chunks
+            .map(|batch| {
+                (
+                    batch,
+                    std::thread::Builder::new().spawn_scoped(scope, move || verify(batch)),
+                )
+            })
+            .collect();
+        let mut missing = verify(first)?;
+        for (batch, task) in tasks {
+            let result = match task {
+                Ok(handle) => handle
+                    .join()
+                    .map_err(|_| LauncherError::Custom("资源校验线程异常退出".into()))?,
+                Err(_) => verify(batch),
+            };
+            missing.extend(result?);
+        }
+        Ok(missing)
+    })
 }
 
 use crate::services::launcher::java::{self, JavaArch};
@@ -123,9 +160,19 @@ pub fn validate_version_files_sync(
     java_path: Option<String>,
 ) -> Result<Vec<String>, LauncherError> {
     let config = load_config()?;
+    let started = std::time::Instant::now();
     let arch = java::preflight_arch(&config, &version_id, java_path.as_deref())?;
+    let java_time = started.elapsed();
     let result = validate_for_arch(&java::resolve_game_dir(&config.game_dir), &version_id, arch);
+    let validation_time = started.elapsed() - java_time;
+    let flush = std::time::Instant::now();
     file_utils::flush_verify_cache();
+    log::info!(
+        "[Launch] 文件预检 Java 位数 {}ms，文件校验 {}ms，缓存落盘 {}ms",
+        java_time.as_millis(),
+        validation_time.as_millis(),
+        flush.elapsed().as_millis()
+    );
     result
 }
 
@@ -157,19 +204,19 @@ pub(crate) fn validate_for_arch(
         }
         let json: Value = serde_json::from_slice(&fs::read(path)?)?;
         let parent = json["inheritsFrom"].as_str().map(str::to_owned);
-        chain.push(json);
+        chain.push((id, json));
         let Some(parent) = parent else { break };
         id = parent;
     }
 
-    if let Some(version) = chain.first() {
+    if let Some((_, version)) = chain.first() {
         let jar = find_jar_version(version, game_dir)?;
         let path = file_utils::version_dir(&versions, &jar)?.join(format!("{jar}.jar"));
         // 子版本的客户端通常来自父版本，不能拿子版本的下载信息去校验父 JAR。
         let client = chain
             .iter()
-            .find(|v| v["id"].as_str() == Some(&jar))
-            .map(|v| &v["downloads"]["client"])
+            .find(|(_, v)| v["id"].as_str() == Some(&jar))
+            .map(|(_, v)| &v["downloads"]["client"])
             .unwrap_or(&Value::Null);
         if !file_utils::verify_file(
             &path,
@@ -183,12 +230,17 @@ pub(crate) fn validate_for_arch(
     let mut assets = HashSet::new();
     let mut libraries = HashSet::new();
     let library_dir = game_dir.join("libraries");
-    for version in &chain {
+    for (_, version) in &chain {
         check_assets(game_dir, &version["assetIndex"], &mut assets, &mut missing)?;
     }
-    if !chain.is_empty() {
-        let merged =
-            crate::services::launcher::version_json::load_for_java(game_dir, version_id, arch)?;
+    // 复用本轮读到的原始配置，先按 JVM 位数处理每一层，再进行子库覆盖。
+    let mut chain = chain.into_iter();
+    if let Some((_, mut merged)) = chain.next() {
+        crate::services::launcher::adapt_java_arch(&mut merged, arch);
+        for (parent_id, mut parent) in chain {
+            crate::services::launcher::adapt_java_arch(&mut parent, arch);
+            crate::services::launcher::version_json::merge_parent(&mut merged, &parent_id, &parent);
+        }
         if let Some(job) = log_config(game_dir, &merged)
             && job.path.exists()
             && !file_utils::verify_file(&job.path, job.hash.as_deref(), job.size)?
@@ -219,6 +271,59 @@ pub(crate) fn validate_for_arch(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parallel_asset_errors_keep_index_order_and_detect_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = file_utils::sha1_hex(b"data");
+        let path = dir.path().join(&hash[..2]).join(&hash);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"data").unwrap();
+        let mut jobs: Vec<_> = (0..512).map(|i| (format!("{i:040x}"), 4)).collect();
+        jobs.push((hash, 4));
+        let missing = verify_objects(dir.path(), &jobs).unwrap();
+        assert_eq!(missing.len(), 512);
+        for (message, (hash, _)) in missing.iter().zip(&jobs) {
+            assert!(message.ends_with(hash));
+        }
+        fs::write(path, b"changed").unwrap();
+        assert_eq!(verify_objects(dir.path(), &jobs).unwrap().len(), 513);
+    }
+
+    #[test]
+    #[ignore = "手动测量首次和重复校验耗时"]
+    fn measure_asset_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        fs::create_dir_all(assets.join("indexes")).unwrap();
+        let mut objects = serde_json::Map::new();
+        for i in 0..4096 {
+            let data = format!("{i:08}");
+            let hash = file_utils::sha1_hex(data.as_bytes());
+            let bucket = assets.join("objects").join(&hash[..2]);
+            fs::create_dir_all(&bucket).unwrap();
+            fs::write(bucket.join(&hash), data).unwrap();
+            objects.insert(i.to_string(), json!({"hash":hash,"size":8}));
+        }
+        fs::write(
+            assets.join("indexes/test.json"),
+            json!({"objects":objects}).to_string(),
+        )
+        .unwrap();
+        for _ in 0..6 {
+            let now = std::time::Instant::now();
+            let mut missing = Vec::new();
+            check_assets(
+                dir.path(),
+                &json!({"id":"test"}),
+                &mut HashSet::new(),
+                &mut missing,
+            )
+            .unwrap();
+            assert!(missing.is_empty());
+            eprintln!("assets {:?}", now.elapsed());
+        }
+    }
 
     #[test]
     fn checks_declared_index_only_and_rejects_corrupt_data() {

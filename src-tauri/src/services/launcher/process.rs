@@ -175,6 +175,12 @@ pub fn spawn_and_monitor_process(
         format!("游戏进程已启动，PID: {}", pid),
     );
 
+    emit_process(
+        &window,
+        pid,
+        &launch_ctx.version_id,
+        if cfg!(windows) { "waiting" } else { "running" },
+    );
     let started_at_ms = super::now_millis();
     let history = LaunchHistory {
         record_id: instance_logs::record_launch_started(&instance_dir, started_at_ms),
@@ -193,6 +199,41 @@ pub fn spawn_and_monitor_process(
     );
 
     Ok(())
+}
+
+fn emit_process(window: &tauri::Window, pid: u32, instance: &str, state: &str) {
+    let _ = window.emit(
+        "minecraft-process",
+        serde_json::json!({"pid":pid, "instance":instance, "state":state}),
+    );
+}
+
+#[cfg(windows)]
+fn has_game_window(pid: u32) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
+        },
+    };
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+        let mut owner = 0;
+        // SAFETY: EnumWindows calls synchronously with the address of our stack-local target.
+        unsafe {
+            let target = &mut *(data as *mut u32);
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            if owner == *target && IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+                *target = 0;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut target = pid;
+    unsafe {
+        EnumWindows(Some(visit), (&mut target as *mut u32) as LPARAM);
+    }
+    target == 0
 }
 
 fn spawn_monitor_thread(
@@ -225,15 +266,31 @@ fn spawn_monitor_thread(
 
     std::thread::spawn(move || {
         let start_time = Instant::now();
-        match wait_for_process_holding_lock(&mut child, MAX_GAME_RUNTIME, run_lock, || {
-            let _ = window.emit(
-                "log-warning",
-                format!(
-                    "游戏进程 (PID: {pid}) 运行超过 {} 小时，仍将监控至游戏退出",
-                    MAX_GAME_RUNTIME.as_secs() / 3600
-                ),
-            );
-        }) {
+        #[cfg(windows)]
+        let mut waiting = true;
+        let result = wait_for_process_holding_lock(
+            &mut child,
+            MAX_GAME_RUNTIME,
+            run_lock,
+            || {
+                #[cfg(windows)]
+                if waiting && has_game_window(pid) {
+                    waiting = false;
+                    emit_process(&window, pid, &launch_ctx.version_id, "running");
+                }
+            },
+            || {
+                let _ = window.emit(
+                    "log-warning",
+                    format!(
+                        "游戏进程 (PID: {pid}) 运行超过 {} 小时，仍将监控至游戏退出",
+                        MAX_GAME_RUNTIME.as_secs() / 3600
+                    ),
+                );
+            },
+        );
+        emit_process(&window, pid, &launch_ctx.version_id, "stopped");
+        match result {
             Ok(status) => {
                 wait_for_readers(&readers_remaining, READER_DRAIN_WAIT);
                 let lines = captured.lock().map(|buf| buf.finish()).unwrap_or_default();
@@ -300,6 +357,7 @@ fn wait_for_readers(remaining: &AtomicUsize, timeout: Duration) -> bool {
 fn wait_for_process_with_timeout(
     child: &mut Child,
     timeout: Duration,
+    mut tick: impl FnMut(),
 ) -> Result<Option<ExitStatus>, std::io::Error> {
     let start = Instant::now();
 
@@ -307,6 +365,7 @@ fn wait_for_process_with_timeout(
         match child.try_wait()? {
             Some(status) => return Ok(Some(status)),
             None => {
+                tick();
                 if start.elapsed() > timeout {
                     return Ok(None);
                 }
@@ -321,10 +380,11 @@ fn wait_for_process_holding_lock(
     child: &mut Child,
     timeout: Duration,
     run_lock: crate::services::instance::RunLocks,
+    tick: impl FnMut(),
     on_timeout: impl FnOnce(),
 ) -> Result<ExitStatus, std::io::Error> {
     let _run_lock = run_lock;
-    match wait_for_process_with_timeout(child, timeout)? {
+    match wait_for_process_with_timeout(child, timeout, tick)? {
         Some(status) => Ok(status),
         None => {
             on_timeout();
@@ -824,9 +884,14 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
             .spawn()
             .unwrap();
 
-        let status =
-            wait_for_process_holding_lock(&mut child, Duration::from_secs(10), (lock, None), || {})
-                .unwrap();
+        let status = wait_for_process_holding_lock(
+            &mut child,
+            Duration::from_secs(10),
+            (lock, None),
+            || {},
+            || {},
+        )
+        .unwrap();
         assert!(status.success());
 
         // 运行锁要在 flush 日志、join 超时线程之前释放，否则关掉游戏后短时间内无法重开
@@ -951,15 +1016,20 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
             .spawn()
             .unwrap();
         let mut warned = false;
-        let status =
-            wait_for_process_holding_lock(&mut child, Duration::ZERO, (lock, None), || {
+        let status = wait_for_process_holding_lock(
+            &mut child,
+            Duration::ZERO,
+            (lock, None),
+            || {},
+            || {
                 warned = true;
                 assert!(matches!(
                     crate::utils::file_lock::acquire(&path, wait),
                     Err(crate::errors::LauncherError::Busy(_))
                 ));
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert!(warned && status.success());
         assert!(crate::utils::file_lock::acquire(&path, wait).is_ok());
     }

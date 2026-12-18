@@ -83,7 +83,6 @@ pub fn init(game_dir: &Path) {
 ///
 /// 优先看上次真正算出的内容哈希：内容没变，换个期望值来问结论照样成立
 pub fn matches(path: &Path, meta: &std::fs::Metadata, expected_hash: Option<&str>) -> bool {
-    let expected = expected_hash.map(str::to_ascii_lowercase);
     let cache = read_lock();
     let Some(entry) = cache.entries.get(path) else {
         return false;
@@ -93,9 +92,13 @@ pub fn matches(path: &Path, meta: &std::fs::Metadata, expected_hash: Option<&str
         return false;
     }
 
-    match (expected.clone(), entry.actual.as_ref()) {
-        (Some(expected), Some(actual)) => *actual == expected,
-        _ => entry.hash == expected,
+    match expected_hash {
+        Some(expected) => entry
+            .actual
+            .as_ref()
+            .or(entry.hash.as_ref())
+            .is_some_and(|hash| hash.eq_ignore_ascii_case(expected)),
+        None => entry.hash.is_none(),
     }
 }
 

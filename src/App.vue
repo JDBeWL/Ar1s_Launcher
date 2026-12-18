@@ -15,6 +15,7 @@ import { useSettingsStore } from './stores/settings';
 import { useUiLanguageStore } from './stores/uiLanguage';
 import { useThemeStore } from './stores/theme';
 import GlobalDownloadStatus from './components/GlobalDownloadStatus.vue';
+import GlobalLaunchStatus from './components/GlobalLaunchStatus.vue';
 import GlobalNotification from './components/GlobalNotification.vue';
 import CrashReportDialog from './components/CrashReportDialog.vue';
 
@@ -155,7 +156,7 @@ const shortcuts = computed(() => [
 ]);
 
 onMounted(async () => {
-  await Promise.all([themeStore.load(), uiLanguageStore.load()]);
+  await Promise.all([launcherStore.subscribe(), downloadStore.init(), themeStore.load(), uiLanguageStore.load()]);
 
   void configApi
     .getRecoveryBackup()
@@ -163,8 +164,6 @@ onMounted(async () => {
     .catch((err) => {
       logError('Failed to check for configuration backup', err, 'App');
     });
-
-  await Promise.all([launcherStore.subscribe(), downloadStore.init()]);
 
   window.addEventListener('keydown', handleGlobalShortcut);
   window.addEventListener('focus', refreshCrossInstanceState);
@@ -257,6 +256,7 @@ onUnmounted(() => {
       />
       <h1 class="page-title">{{ pageTitle }}</h1>
       <v-spacer />
+      <GlobalLaunchStatus />
       <v-btn
         icon
         size="small"
@@ -381,6 +381,7 @@ onUnmounted(() => {
 }
 
 .page-title {
+  flex: none;
   font-size: var(--app-size-title);
   font-weight: 500;
   margin-inline-start: 10px;

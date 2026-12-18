@@ -1,6 +1,23 @@
 /** Game launch, crash diagnostics and global error reporting */
 export default {
   launch: {
+    nameSaveFailed: 'Could not save your player name. Enter it again in account settings.',
+    busy: 'Launching',
+    again: 'Launch again',
+    confirmAgain: 'A process for {name} is still active. Open another copy?',
+    waiting: 'Waiting for game window',
+    running: 'Game running',
+    installJava: 'Install Java and launch',
+    installConfirm: 'Download Java {version} ({size}) for this launch?',
+    noJavaDownload: 'No compatible download is available. Select Java manually.',
+    autoSaveFailed: 'Could not save automatic Java selection',
+    authFailed: 'Microsoft authentication failed. Check your connection or sign in again in account settings.',
+    cancelFailed: 'Could not cancel',
+    installing: 'Installing Java {version}',
+    account: 'Checking account',
+    checkingJava: 'Checking Java',
+    checkingFiles: 'Verifying files',
+    startingProcess: 'Starting game',
     selectInstanceFirst: 'Select an instance first',
     loginFirst: 'Set a player name or sign in with Microsoft first',
     missingFilesTitle: 'Missing or damaged files',

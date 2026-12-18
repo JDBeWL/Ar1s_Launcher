@@ -20,7 +20,13 @@ const { t } = useI18n();
 <template>
   <v-menu>
     <template v-slot:activator="{ props }">
-      <v-btn icon variant="text" size="small" :aria-label="t('instanceManager.instanceMenu')" v-bind="props">
+      <v-btn
+        icon
+        variant="text"
+        size="small"
+        :aria-label="`${t('instanceManager.instanceMenu')} ${instance.name}`"
+        v-bind="props"
+      >
         <v-icon size="20">mdi-dots-vertical</v-icon>
       </v-btn>
     </template>

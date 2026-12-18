@@ -62,9 +62,11 @@ describe('InstanceCard', () => {
       props: { instance: makeInstance(), launching: true },
     });
 
-    expect(wrapper.find('.launch-btn').classes()).toContain('v-btn--loading');
-    await wrapper.find('.launch-btn').trigger('click');
-    // 加载态下 Vuetify 仍会派发 click，但父级用 launching 自己拦；这里只锁定可见状态
-    expect(wrapper.find('.launch-btn').classes()).toContain('v-btn--loading');
+    const button = wrapper.get('.launch-btn');
+    expect(button.attributes('disabled')).toBeDefined();
+    expect(button.text()).toContain('启动中');
+    expect(button.find('.v-progress-circular').exists()).toBe(false);
+    await button.trigger('click');
+    expect(wrapper.emitted('launch')).toBeUndefined();
   });
 });

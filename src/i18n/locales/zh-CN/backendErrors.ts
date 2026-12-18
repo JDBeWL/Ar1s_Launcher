@@ -16,6 +16,7 @@ export default {
       custom: '{0}',
       // 细分业务错误
       disk_insufficient: '磁盘空间不足：需要约 {0}，当前可用 {1}（{2}）',
+      launch_auth_failed: 'Microsoft 认证失败，请检查网络或在账户设置中重新登录。',
       java_not_found: '没有找到可用的 Java。请在「设置 → Java」中选择或下载一个 Java 运行时。',
       java_path_invalid: '设置里的 Java 路径无效：{0}（解析后为 {1}）',
       version_not_found: '找不到版本 {0}，请刷新版本列表后重试。',

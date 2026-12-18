@@ -81,8 +81,10 @@ export const useSettingsStore = defineStore('settings', () => {
   async function saveAutoMatchJava() {
     try {
       await configApi.saveConfigKey('autoMatchJava', autoMatchJava.value.toString());
+      return true;
     } catch (err) {
       logError('Failed to save auto match java', err, 'SettingsStore');
+      return false;
     }
   }
 

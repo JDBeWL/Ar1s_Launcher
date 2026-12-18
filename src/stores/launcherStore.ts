@@ -3,6 +3,7 @@
  * exited / error 转成通知，minecraft-crash 转成崩溃诊断弹窗；
  * launched 只表示进程已派生，由启动入口提示“正在启动”，不再重复报成功
  */
+import { useGameProcesses, type GameProcess } from './gameProcesses';
 import { defineStore } from 'pinia';
 import { useMultiEventSubscription } from '../composables/useEventSubscription';
 import { translate } from '../i18n';
@@ -13,6 +14,8 @@ import { logError } from '../utils/logger';
 
 export const useLauncherStore = defineStore('launcher', () => {
   const eventSubs = useMultiEventSubscription();
+  const games = useGameProcesses();
+  eventSubs.add<GameProcess>('minecraft-process', (event) => games.update(event.payload));
 
   eventSubs.add<string>('minecraft-exited', (event) => {
     const msg = String(event.payload ?? translate('game.exitedHint'));

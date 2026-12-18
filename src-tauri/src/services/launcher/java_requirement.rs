@@ -691,14 +691,10 @@ pub fn list_mod_files(mods_dir: &Path) -> Vec<String> {
 }
 
 pub fn analyze(version_id: &str, game_dir: &Path) -> InstanceProfile {
-    let instance_json = read_version_json(game_dir, version_id);
-    let merged = super::version_json::load_and_merge_version_json(game_dir, version_id).ok();
-    analyze_profile(
-        version_id,
-        game_dir,
-        merged.as_ref().or(instance_json.as_ref()),
-        instance_json.is_some(),
-    )
+    let json = super::version_json::load_and_merge_version_json(game_dir, version_id)
+        .ok()
+        .or_else(|| read_version_json(game_dir, version_id));
+    analyze_profile(version_id, game_dir, json.as_ref(), json.is_some())
 }
 pub(super) fn analyze_profile(
     version_id: &str,

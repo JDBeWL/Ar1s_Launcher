@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
 import { useInstanceScope } from '../../composables/useInstanceScope';
-import { useDebounceFn, watchDebounced } from '../../composables/useDebounce';
+import { useInstanceWrites } from '../../stores/instanceWrites';
+import { watchDebounced } from '../../composables/useDebounce';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useSettingsStore } from '../../stores/settings';
 import { configApi, instanceApi, javaApi } from '../../services';
@@ -18,7 +19,7 @@ const settingsStore = useSettingsStore();
 const scope = useInstanceScope(() => props.instanceName);
 
 const loading = ref(true);
-const saving = ref(false);
+const writes = useInstanceWrites();
 const settings = ref<InstanceSettings>(emptySettings());
 const globalConfig = ref<GameConfig | null>(null);
 const javaPaths = ref<string[]>([]);
@@ -104,34 +105,20 @@ const globalJvmLabel = computed(() => {
   return extra || t('instanceDetail.instanceSettings.jvmEmpty');
 });
 
-const save = useDebounceFn(() => void persist(), 500);
-let pendingInstanceName = props.instanceName;
-
 function scheduleSave() {
-  pendingInstanceName = props.instanceName;
-  if (!loading.value) save.call();
+  if (!loading.value) writes.schedule(props.instanceName, settings.value);
 }
 
-async function persist() {
-  const instanceName = pendingInstanceName;
-  const snapshot = { ...settings.value };
-  saving.value = true;
-  try {
-    await instanceApi.setInstanceSettings(instanceName, snapshot);
-  } catch (e) {
-    logError('Failed to save instance settings', e, 'InstanceSettingsPanel');
-    if (instanceName === props.instanceName) {
-      notificationStore.error(t('instanceDetail.instanceSettings.saveFailed'), getErrorMessage(e));
-    }
-  } finally {
-    saving.value = false;
-  }
-}
+onBeforeUnmount(() => {
+  void writes.flush(props.instanceName);
+});
 
 async function load() {
   const task = scope.begin();
   loading.value = true;
   try {
+    await writes.flush(task.instanceName);
+    if (!scope.isCurrent(task)) return;
     const [stored, config, discovered] = await Promise.all([
       instanceApi.getInstanceSettings(task.instanceName),
       configApi.getConfig(),
@@ -200,8 +187,8 @@ async function browseJava() {
     javaVersions.value[selected] = await javaApi.getJavaVersion(selected).catch(() => '');
   }
   settings.value.javaPath = selected;
-  pendingInstanceName = props.instanceName;
-  await persist();
+  scheduleSave();
+  await writes.flush(props.instanceName);
 }
 
 function selectJava(path: string) {
@@ -258,9 +245,8 @@ function onJvmInput(value: string) {
 onMounted(load);
 watch(
   () => props.instanceName,
-  () => {
-    // 切换实例前先把旧实例的待保存改动落盘，避免改到新实例头上
-    save.flush();
+  (_, previous) => {
+    void writes.flush(previous);
     void load();
   },
 );
@@ -549,7 +535,6 @@ watch(
       <div class="text-body-small text-on-surface-variant">
         {{ t('instanceDetail.instanceSettings.effectiveNextLaunch') }}
       </div>
-      <v-progress-circular v-if="saving" indeterminate size="16" width="2" color="primary" />
     </div>
   </div>
 </template>

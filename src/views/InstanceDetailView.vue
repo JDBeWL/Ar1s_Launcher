@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLaunchButton } from '../composables/useLaunchButton';
 /**
  * 实例详情页
  * 从实例列表进入，按标签组织这个实例的模组、游戏设置、资源包与光影
@@ -27,8 +28,13 @@ import { logError } from '../utils/logger';
 const route = useRoute();
 const router = useRouter();
 const notificationStore = useNotificationStore();
-const { launchInstance: startInstance } = useGameLaunch(() => void router.push('/settings?section=auth'));
+const {
+  activeInstance,
+  loading: launchBusy,
+  launchInstance: startInstance,
+} = useGameLaunch(() => void router.push('/settings?section=auth'));
 const { t } = useI18n();
+const { buttonLabel, buttonIcon } = useLaunchButton();
 const { instanceMeta } = useInstanceInfo();
 
 const tab = ref<'mods' | 'settings' | 'resourcepacks' | 'shaderpacks' | 'saves' | 'screenshots' | 'logs'>('settings');
@@ -40,7 +46,6 @@ const cachedInstance = getInstanceListCache().find((item) => item.name === insta
 const instance = ref<GameInstance | null>(cachedInstance);
 const loading = ref(cachedInstance === null);
 const error = ref('');
-const launching = ref(false);
 const exportDialog = ref(false);
 
 /**
@@ -70,14 +75,7 @@ async function loadInstance(silent = false) {
 async function launch() {
   if (!instance.value) return;
 
-  launching.value = true;
-  try {
-    if (await startInstance(instance.value.name)) {
-      await loadInstance(true);
-    }
-  } finally {
-    launching.value = false;
-  }
+  if (await startInstance(instance.value.name)) await loadInstance(true);
 }
 
 async function openFolder() {
@@ -90,9 +88,13 @@ async function openFolder() {
   }
 }
 
-function goBack() {
-  router.push({ name: 'instance-manager' });
-}
+const fromHome = computed(() => route.query.from === 'home');
+const backLabel = computed(() => (fromHome.value ? t('instanceDetail.backHome') : t('instanceDetail.back')));
+const backRoute = computed(() => {
+  if (fromHome.value) return '/';
+  const search = route.query.search;
+  return { name: 'instance-manager', query: typeof search === 'string' ? { search } : {} };
+});
 
 watch(instanceName, () => {
   const cached = getInstanceListCache().find((item) => item.name === instanceName.value) ?? null;
@@ -109,7 +111,7 @@ onMounted(() => {
 <template>
   <v-container fluid class="page-container pa-4">
     <div class="d-flex align-center mb-3">
-      <v-btn variant="text" prepend-icon="mdi-arrow-left" @click="goBack">{{ t('instanceDetail.back') }}</v-btn>
+      <v-btn variant="text" prepend-icon="mdi-arrow-left" :to="backRoute">{{ backLabel }}</v-btn>
     </div>
 
     <v-card v-if="loading" variant="flat" color="surface-container" class="pa-8">
@@ -121,7 +123,7 @@ onMounted(() => {
     <v-card v-else-if="error" variant="flat" color="surface-container" class="pa-8 text-center">
       <v-icon size="40" class="mb-2" color="on-surface-variant">mdi-alert-circle-outline</v-icon>
       <div class="text-body-large mb-4">{{ error }}</div>
-      <v-btn color="primary" variant="tonal" @click="goBack">{{ t('instanceDetail.back') }}</v-btn>
+      <v-btn color="primary" variant="tonal" :to="backRoute">{{ backLabel }}</v-btn>
     </v-card>
 
     <template v-else-if="instance">
@@ -141,9 +143,9 @@ onMounted(() => {
             <v-btn variant="text" prepend-icon="mdi-folder-open-outline" @click="openFolder">
               {{ t('instanceDetail.openFolder') }}
             </v-btn>
-            <v-btn color="primary" :loading="launching" @click="launch">
-              <v-icon start>mdi-play</v-icon>
-              {{ t('instanceDetail.launch') }}
+            <v-btn color="primary" :disabled="launchBusy" @click="launch">
+              <v-icon start>{{ buttonIcon(instance.name, activeInstance === instance.name) }}</v-icon>
+              {{ buttonLabel(instance.name, activeInstance === instance.name, 'instanceDetail.launch') }}
             </v-btn>
           </div>
         </v-card-text>

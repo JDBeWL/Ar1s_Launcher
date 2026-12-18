@@ -44,8 +44,8 @@ export const javaApi = {
     return invokeCommand('remove_custom_java_path', { path });
   },
 
-  async checkJavaCompatibility(mcVersion: string): Promise<JavaCompatibilityResult> {
-    return invokeLong<JavaCompatibilityResult>('check_java_compatibility', { mcVersion });
+  async checkJavaCompatibility(mcVersion: string, overrideJavaPath?: string): Promise<JavaCompatibilityResult> {
+    return invokeLong<JavaCompatibilityResult>('check_java_compatibility', { mcVersion, overrideJavaPath });
   },
 
   async getJavaDownloadOptions(): Promise<JavaDownloadOption[]> {

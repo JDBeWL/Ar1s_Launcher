@@ -8,6 +8,7 @@ use crate::services::download;
 use crate::services::download::batch::CancelSlot;
 use tauri::{Listener, Window};
 static QUEUE: CancelSlot = CancelSlot::new();
+static REPAIR: CancelSlot = CancelSlot::new();
 static PACK: CancelSlot = CancelSlot::new();
 #[derive(serde::Deserialize, Default, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -45,7 +46,8 @@ pub async fn download_version(
             (flag, Some(id))
         }
         DownloadOwner::Pack => (PACK.start()?, None),
-        DownloadOwner::Background | DownloadOwner::Creation => (Default::default(), None),
+        DownloadOwner::Background => (REPAIR.start()?, None),
+        DownloadOwner::Creation => (Default::default(), None),
     };
     let source = match owner.unwrap_or_default() {
         DownloadOwner::Queue => "queue",
@@ -71,7 +73,8 @@ pub async fn cancel_download(owner: Option<DownloadOwner>) -> Result<(), Launche
     match owner.unwrap_or_default() {
         DownloadOwner::Queue => QUEUE.cancel(),
         DownloadOwner::Pack => PACK.cancel(),
-        DownloadOwner::Background | DownloadOwner::Creation => {}
+        DownloadOwner::Background => REPAIR.cancel(),
+        DownloadOwner::Creation => {}
     }
     Ok(())
 }

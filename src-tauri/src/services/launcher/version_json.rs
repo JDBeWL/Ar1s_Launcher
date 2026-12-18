@@ -62,15 +62,7 @@ pub(crate) fn load_for_java(
             let mut parent_json: serde_json::Value = serde_json::from_str(&parent_str)?;
             super::adapt_java_arch(&mut parent_json, arch);
 
-            if parent_json["inheritsFrom"].is_null()
-                && parent_json["jar"].is_null()
-                && version_json["jar"].is_null()
-            {
-                version_json["jar"] = serde_json::json!(parent_id);
-            }
-            merge_libraries(&mut version_json, &parent_json);
-            merge_arguments(&mut version_json, &parent_json);
-            merge_other_fields(&mut version_json, &parent_json);
+            merge_parent(&mut version_json, &parent_id, &parent_json);
 
             if let Some(next_parent) = parent_json.get("inheritsFrom").and_then(|v| v.as_str()) {
                 parent_id = next_parent.to_string();
@@ -80,6 +72,19 @@ pub(crate) fn load_for_java(
         }
     }
     Ok(version_json)
+}
+
+pub(crate) fn merge_parent(
+    child: &mut serde_json::Value,
+    parent_id: &str,
+    parent: &serde_json::Value,
+) {
+    if parent["inheritsFrom"].is_null() && parent["jar"].is_null() && child["jar"].is_null() {
+        child["jar"] = serde_json::json!(parent_id);
+    }
+    merge_libraries(child, parent);
+    merge_arguments(child, parent);
+    merge_other_fields(child, parent);
 }
 
 fn library_key(name: &str) -> String {

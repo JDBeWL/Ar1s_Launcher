@@ -15,9 +15,7 @@ pub(crate) mod version_json;
 
 use crate::errors::LauncherError;
 use crate::models::LaunchOptions;
-use crate::services::config::{
-    acquire_auth_lock, load_config, reload_config_from_disk, update_config_async,
-};
+use crate::services::config::{load_config, reload_config_from_disk, update_config_async};
 use crate::services::memory::{is_memory_setting_safe, plan_auto_memory, runtime_args};
 use crate::utils::file_utils;
 use log::{info, warn};
@@ -131,104 +129,37 @@ pub async fn launch_minecraft(
     file_utils::validate_version_id_or_error(&options.version)?;
 
     if options.auth_type.as_deref() == Some("microsoft") {
-        // token 刷新只走这一个入口：调用方手里的 token 可能早于别的进程刚完成的轮换
-        options.access_token = None;
-
-        // 多实例同时启动时只允许一个刷新，后到的实例直接复用轮换后的 token
-        let auth_lock = match acquire_auth_lock().await {
-            Ok(lock) => Some(lock),
-            Err(e) => {
-                warn!("获取 token 刷新锁失败: {}", e);
-                None
-            }
-        };
+        // 与账户设置共用认证锁和刷新逻辑，禁止用过期凭据静默启动。
+        crate::controllers::auth_controller::refresh_microsoft_auth()
+            .await
+            .map_err(|_| {
+                LauncherError::localized(
+                    "launch_auth_failed",
+                    "Microsoft 认证失败，请检查网络或重新登录。",
+                    Vec::new(),
+                )
+            })?;
         let cfg = reload_config_from_disk()?;
-
-        if cfg.auth_type == crate::models::AuthType::Microsoft {
-            let expires_at = cfg.ms_expires_at.unwrap_or(0);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let needs_refresh = now >= expires_at - 60;
-
-            options.access_token = cfg.ms_access_token.clone();
-            if options.uuid.is_none() {
-                options.uuid = cfg.uuid.clone();
-            }
-            if let Some(username) = cfg.username.clone().filter(|name| !name.trim().is_empty()) {
-                options.username = username;
-            }
-
-            if needs_refresh && auth_lock.is_some() {
-                if let Some(refresh_token) = cfg.ms_refresh_token.clone() {
-                    match crate::services::microsoft_auth::refresh_and_authenticate(&refresh_token)
-                        .await
-                    {
-                        Ok(auth_result) => {
-                            // 网络请求期间另一个实例可能已经刷新过；token 变了就不要覆盖
-                            let applied = update_config_async({
-                                let auth = auth_result.clone();
-                                move |save_cfg| {
-                                    if save_cfg.ms_refresh_token.as_deref()
-                                        != Some(refresh_token.as_str())
-                                    {
-                                        return Ok(false);
-                                    }
-                                    save_cfg.ms_access_token = Some(auth.access_token.clone());
-                                    save_cfg.ms_refresh_token = Some(auth.refresh_token.clone());
-                                    save_cfg.ms_expires_at = Some(auth.expires_at);
-                                    save_cfg.username = Some(auth.username.clone());
-                                    save_cfg.uuid = Some(auth.uuid.clone());
-                                    save_cfg.skin_url = auth.skin_url.clone();
-                                    Ok(true)
-                                }
-                            })
-                            .await?;
-
-                            if applied {
-                                options.access_token = Some(auth_result.access_token);
-                                options.username = auth_result.username;
-                                if options.uuid.is_none() {
-                                    options.uuid = Some(auth_result.uuid);
-                                }
-                                info!("Microsoft token 刷新成功");
-                            } else {
-                                let current = reload_config_from_disk()?;
-                                options.access_token = current.ms_access_token.clone();
-                                if options.uuid.is_none() {
-                                    options.uuid = current.uuid.clone();
-                                }
-                                if let Some(username) = current
-                                    .username
-                                    .clone()
-                                    .filter(|name| !name.trim().is_empty())
-                                {
-                                    options.username = username;
-                                }
-                                info!("另一个实例已完成 Microsoft token 刷新");
-                            }
-                        }
-                        Err(e) => {
-                            warn!("Microsoft token 刷新失败: {}, 将使用旧 token", e);
-                        }
-                    }
-                } else {
-                    warn!("未找到 refresh_token，无法刷新 Microsoft token");
-                }
-            } else if needs_refresh {
-                warn!("token 已过期，但刷新锁被占用，沿用旧 token 启动");
-            }
-        } else {
-            warn!("配置中的登录方式不是 Microsoft，跳过 token 刷新");
+        if !matches!(cfg.auth_type, crate::models::AuthType::Microsoft)
+            || cfg.ms_access_token.is_none()
+            || cfg.ms_expires_at.unwrap_or_default() <= chrono::Utc::now().timestamp()
+        {
+            return Err(LauncherError::Custom(
+                "Microsoft 登录状态已更改，请重新登录".into(),
+            ));
         }
+        options.username = cfg
+            .ms_username
+            .clone()
+            .ok_or_else(|| LauncherError::Custom("缺少 Microsoft 玩家名".into()))?;
+        options.uuid = cfg.ms_uuid.clone();
+        options.access_token = cfg.ms_access_token.clone();
     }
-
     let uuid = if options.auth_type.as_deref() == Some("microsoft") {
         options
             .uuid
             .clone()
-            .unwrap_or_else(|| java::generate_offline_uuid(&options.username))
+            .ok_or_else(|| LauncherError::Custom("缺少 Microsoft UUID".into()))?
     } else {
         java::generate_offline_uuid(&options.username)
     };
@@ -345,18 +276,17 @@ pub async fn launch_minecraft(
 
     info!("[Launch] 版本配置完成 +{}ms", started.elapsed().as_millis());
     // 判据要打开 mods 下每个 jar 抽样读 class 版本，大型实例是秒级纯同步读盘
-    let prepare_profile = async {
+    let (profile, version_json) = {
         let version = options.version.clone();
         let game_dir = game_dir.clone();
-        let merged = version_json.clone();
         tokio::task::spawn_blocking(move || {
-            java_requirement::analyze_profile(&version, &game_dir, Some(&merged), true)
+            let profile =
+                java_requirement::analyze_profile(&version, &game_dir, Some(&version_json), true);
+            (profile, version_json)
         })
         .await
-        .map_err(|e| LauncherError::Custom(format!("模组扫描任务异常终止: {}", e)))
+        .map_err(|e| LauncherError::Custom(format!("模组扫描任务异常终止: {}", e)))?
     };
-
-    let profile = prepare_profile.await?;
     let mut java_path = if let Some(ref override_path) = effective.java_path {
         if options.override_java_path.is_some() {
             emit(
@@ -494,7 +424,12 @@ pub async fn launch_minecraft(
     let version_json = tokio::task::spawn_blocking(move || {
         let json = if java_arch == java::JavaArch::Unknown {
             version_json
+        } else if version_json["inheritsFrom"].as_str().is_none() {
+            let mut json = version_json;
+            adapt_java_arch(&mut json, java_arch);
+            json
         } else {
+            // 继承链必须在合并前应用架构规则。
             version_json::load_for_java(&root, &id, java_arch)?
         };
         let broken = crate::services::loaders::artifacts::check_profile(&root, &json);
@@ -504,7 +439,7 @@ pub async fn launch_minecraft(
                 broken.join(", ")
             )));
         }
-        Ok(json)
+        Ok(std::sync::Arc::new(json))
     })
     .await??;
     if java_arch != java::JavaArch::Unknown
@@ -788,15 +723,10 @@ pub async fn launch_minecraft(
         run_lock,
     )?;
     info!("[Launch] 进程创建成功 +{}ms", started.elapsed().as_millis());
-    // 用户名、UUID、上次启动时间与「上次选择的版本」都在同一个配置文件里，
-    // 合成一次读改写：分三次 update_config 就是三次整文件读盘 + 三次全量写 + 三次 icacls 派生
+    // 启动记录不回写身份，避免覆盖期间发生的账户切换。
     let launch_stamp = now_millis();
     let launch_version = options.version.clone();
-    let launch_username = options.username.clone();
-    let launch_uuid = uuid.clone();
     if let Err(error) = update_config_async(move |config| {
-        config.username = Some(launch_username);
-        config.uuid = Some(launch_uuid);
         config
             .instance_last_played
             .insert(launch_version.clone(), launch_stamp);

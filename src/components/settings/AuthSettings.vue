@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue';
+import { ref, onBeforeUnmount, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import PlayerHead from '../../components/PlayerHead.vue';
+import { useNotificationStore } from '../../stores/notificationStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useDebounceFn } from '../../composables/useDebounce';
 import { logError } from '../../utils/logger';
 import { getErrorMessage, getErrorCode } from '../../utils/format';
 
+const notices = useNotificationStore();
 const authStore = useAuthStore();
 const { t } = useI18n();
 const loginLoading = ref(false);
@@ -22,14 +24,16 @@ const debouncedSaveUsername = useDebounceFn((name: string) => {
   authStore.saveUsername(name);
 }, 500);
 
-watch(
-  () => authStore.username,
-  (newName) => {
-    if (newName !== null && newName !== undefined) {
-      debouncedSaveUsername.call(newName);
-    }
-  },
-);
+function editUsername(value: string | null) {
+  authStore.username = value ?? '';
+  debouncedSaveUsername.call(authStore.username);
+}
+
+function flushUsername() {
+  if (debouncedSaveUsername.isPending) debouncedSaveUsername.flush(authStore.username);
+}
+
+onBeforeUnmount(flushUsername);
 
 async function switchAuthType(type: 'offline' | 'microsoft') {
   await authStore.switchAuthType(type);
@@ -122,7 +126,7 @@ async function logoutMicrosoft() {
 async function refreshMicrosoftAuth() {
   refreshLoading.value = true;
   try {
-    await authStore.tryRefreshMicrosoftToken();
+    if (!(await authStore.tryRefreshMicrosoftToken())) notices.error(t('launch.authFailed'));
   } finally {
     refreshLoading.value = false;
   }
@@ -183,7 +187,9 @@ onMounted(async () => {
           <span class="text-title-medium">{{ t('settings.auth.playerNameTitle') }}</span>
         </div>
         <v-text-field
-          v-model="authStore.username"
+          :model-value="authStore.username"
+          @update:model-value="editUsername"
+          @blur="flushUsername"
           :label="t('settings.auth.playerNameLabel')"
           density="comfortable"
           variant="outlined"

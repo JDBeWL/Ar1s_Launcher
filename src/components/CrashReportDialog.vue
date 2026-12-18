@@ -9,7 +9,7 @@ import type { CrashFinding } from '../types/events';
 
 const crash = useCrashStore();
 const notifications = useNotificationStore();
-const { relaunchWithJava } = useGameLaunch();
+const { relaunchWithJava, loading: launchBusy } = useGameLaunch();
 const { t } = useI18n();
 
 const showExcerpt = ref(false);
@@ -52,7 +52,7 @@ async function copyReport() {
 /** 诊断里点名了 Java，且本机确有一份能用的：直接用它重启，别让人自己去设置页翻 */
 async function relaunch() {
   const current = diagnosis.value;
-  if (!current?.suggestedJava) return;
+  if (!current?.suggestedJava || launchBusy.value) return;
 
   relaunching.value = true;
   crash.close();
@@ -159,6 +159,7 @@ async function relaunch() {
           variant="flat"
           prepend-icon="mdi-restart"
           :loading="relaunching"
+          :disabled="launchBusy"
           @click="relaunch"
         >
           {{

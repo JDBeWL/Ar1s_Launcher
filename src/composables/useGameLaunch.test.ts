@@ -1,8 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useInstanceWrites } from '../stores/instanceWrites';
+import { useGameProcesses } from '../stores/gameProcesses';
 import { effectScope } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
 
 const mocks = vi.hoisted(() => ({
   isLoggedIn: true,
+  init: vi.fn(),
+  authType: 'offline',
+  refresh: vi.fn(),
+  saveAutoMatchJava: vi.fn(),
+  cancelDownload: vi.fn(),
+  catalog: vi.fn(),
+  downloadJava: vi.fn(),
   listen: vi.fn(),
   downloadVersion: vi.fn(),
   validateVersionFiles: vi.fn(),
@@ -22,6 +32,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }));
 vi.mock('../services', () => ({
   versionApi: {
     downloadVersion: mocks.downloadVersion,
+    cancelDownload: mocks.cancelDownload,
     validateVersionFiles: mocks.validateVersionFiles,
   },
   instanceApi: {
@@ -29,7 +40,11 @@ vi.mock('../services', () => ({
     getInstanceSettings: mocks.getInstanceSettings,
     setInstanceSettings: mocks.setInstanceSettings,
   },
-  javaApi: { checkJavaCompatibility: mocks.checkJavaCompatibility },
+  javaApi: {
+    getJavaDownloadOptions: mocks.catalog,
+    downloadJavaRuntime: mocks.downloadJava,
+    checkJavaCompatibility: mocks.checkJavaCompatibility,
+  },
 }));
 vi.mock('../i18n', () => ({ translate: (key: string) => key }));
 vi.mock('../utils/logger', () => ({ logError: vi.fn() }));
@@ -44,15 +59,19 @@ vi.mock('../stores/notificationStore', () => ({
   }),
 }));
 vi.mock('../stores/settings', () => ({
-  useSettingsStore: () => ({ downloadMirror: 'auto' }),
+  useSettingsStore: () => ({ downloadMirror: 'auto', saveAutoMatchJava: mocks.saveAutoMatchJava }),
 }));
 vi.mock('../stores/authStore', () => ({
   useAuthStore: () => ({
-    isLoggedIn: mocks.isLoggedIn,
-    authType: 'offline',
-    msLoggedIn: false,
-    isTokenExpired: false,
-    tryRefreshMicrosoftToken: vi.fn(),
+    get isLoggedIn() {
+      return mocks.isLoggedIn;
+    },
+    init: mocks.init,
+    waitForUsername: async () => true,
+    get authType() {
+      return mocks.authType;
+    },
+    tryRefreshMicrosoftToken: mocks.refresh,
   }),
 }));
 
@@ -66,13 +85,117 @@ function setup() {
 
 describe('useGameLaunch 文件修复', () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     vi.clearAllMocks();
+    mocks.authType = 'offline';
     mocks.isLoggedIn = true;
     mocks.listen.mockResolvedValue(vi.fn());
     mocks.downloadVersion.mockResolvedValue(undefined);
     mocks.checkJavaCompatibility.mockResolvedValue({ compatible: true });
     mocks.validateVersionFiles.mockResolvedValue(['missing.jar']);
     mocks.confirm.mockResolvedValue(true);
+  });
+
+  it('立即启动先等待最后一次设置落盘，写失败后可以再试', async () => {
+    const { launchInstance } = setup();
+    const writes = useInstanceWrites();
+    const snapshot = { javaPath: 'jdk17', memoryMb: null, jvmExtraArgs: null, windowWidth: null, windowHeight: null };
+    writes.schedule('A', snapshot);
+    writes.schedule('A', { ...snapshot, javaPath: 'jdk21' });
+    const saving = Promise.withResolvers<void>();
+    mocks.setInstanceSettings.mockReturnValueOnce(saving.promise);
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    const pending = launchInstance('A');
+    await vi.waitFor(() =>
+      expect(mocks.setInstanceSettings).toHaveBeenCalledWith('A', { ...snapshot, javaPath: 'jdk21' }),
+    );
+    expect(mocks.checkJavaCompatibility).not.toHaveBeenCalled();
+    saving.reject(new Error('disk full'));
+    expect(await pending).toBe(false);
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    expect(await launchInstance('A')).toBe(true);
+    expect(mocks.setInstanceSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('自动匹配保存后继续启动，保存失败停止', async () => {
+    mocks.checkJavaCompatibility.mockResolvedValue({
+      compatible: false,
+      recommendedJavaPath: 'jdk21',
+      recommendedJavaVersion: 21,
+    });
+    mocks.choice.mockResolvedValue('auto');
+    mocks.saveAutoMatchJava.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    const { launchInstance } = setup();
+    expect(await launchInstance('A')).toBe(false);
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    expect(await launchInstance('A')).toBe(true);
+    expect(mocks.validateVersionFiles).toHaveBeenCalledWith('A', 'jdk21');
+    expect(mocks.launchInstance).toHaveBeenCalledWith('A', 'jdk21', undefined);
+  });
+
+  it('没有兼容 Java 时按允许范围下载，复查文件后继续启动', async () => {
+    mocks.checkJavaCompatibility.mockResolvedValue({
+      compatible: false,
+      requiredJavaVersion: 18,
+      recommendedMaxJavaVersion: 22,
+    });
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    mocks.choice.mockResolvedValue('download');
+    mocks.catalog
+      .mockResolvedValueOnce([17, 25, 21].map((feature) => ({ feature, state: 'notInstalled', size: 100 })))
+      .mockResolvedValueOnce([{ feature: 21, state: 'installed', installedPath: 'jdk21' }]);
+    expect(await setup().launchInstance('A')).toBe(true);
+    expect(mocks.downloadJava).toHaveBeenCalledWith(21);
+    expect(mocks.validateVersionFiles).toHaveBeenLastCalledWith('A', 'jdk21');
+    expect(mocks.launchInstance).toHaveBeenCalledWith('A', 'jdk21', undefined);
+  });
+
+  it('认证刷新失败时正常启动和崩溃重试都停止', async () => {
+    mocks.authType = 'microsoft';
+    mocks.refresh.mockResolvedValue(false);
+    const launch = setup();
+    expect(await launch.launchInstance('A')).toBe(false);
+    expect(await launch.relaunchWithJava('A', 'jdk21')).toBe(false);
+    expect(mocks.validateVersionFiles).not.toHaveBeenCalled();
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    expect(launch.loading.value).toBe(false);
+  });
+
+  it('取消修复不会继续启动或误报修复失败', async () => {
+    const repair = Promise.withResolvers<void>();
+    mocks.downloadVersion.mockReturnValueOnce(repair.promise);
+    const launch = setup();
+    const pending = launch.launchInstance('A');
+    await vi.waitFor(() => expect(mocks.downloadVersion).toHaveBeenCalledOnce());
+    await launch.cancelRepair();
+    expect(mocks.cancelDownload).toHaveBeenCalledWith('background');
+    repair.reject(new Error('cancelled'));
+    expect(await pending).toBe(false);
+    expect(launch.isRepairing.value).toBe(false);
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+  });
+
+  it('按进程跟踪窗口与退出，多开同一实例需要确认', async () => {
+    const games = useGameProcesses();
+    const { launchInstance } = setup();
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    games.update({ pid: 1, instance: 'A', state: 'waiting' });
+    expect(games.waiting).toBe('A');
+    mocks.confirm.mockResolvedValueOnce(false);
+    expect(await launchInstance('A')).toBe(false);
+    expect(await launchInstance('B')).toBe(true);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    games.update({ pid: 1, instance: 'A', state: 'running' });
+    expect(games.waiting).toBeUndefined();
+    expect(await launchInstance('A')).toBe(true);
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
+    games.update({ pid: 2, instance: 'A', state: 'running' });
+    games.update({ pid: 1, instance: 'A', state: 'stopped' });
+    expect(games.has('A')).toBe(true);
+    games.update({ pid: 2, instance: 'A', state: 'stopped' });
+    expect(games.has('A')).toBe(false);
   });
 
   it('未登录时引导账户设置并跳过启动预检', async () => {
@@ -82,7 +205,23 @@ describe('useGameLaunch 文件修复', () => {
     const launch = scope.run(() => useGameLaunch(redirect))!;
     expect(await launch.launchInstance('A')).toBe(false);
     expect(redirect).toHaveBeenCalledOnce();
+    expect(launch.loading.value).toBe(false);
     expect(mocks.validateVersionFiles).not.toHaveBeenCalled();
+    scope.stop();
+  });
+
+  it('直接从实例页启动时先恢复本地账户，已配置的玩家不跳转设置', async () => {
+    mocks.isLoggedIn = false;
+    mocks.init.mockImplementationOnce(() => {
+      mocks.isLoggedIn = true;
+    });
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    const redirect = vi.fn();
+    const scope = effectScope();
+    const launch = scope.run(() => useGameLaunch(redirect))!;
+    expect(await launch.launchInstance('A')).toBe(true);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(mocks.launchInstance).toHaveBeenCalledOnce();
     scope.stop();
   });
   it('修复后重新检查文件和 Java，自动启动一次', async () => {
@@ -142,6 +281,54 @@ describe('useGameLaunch 文件修复', () => {
     expect(loading.value).toBe(false);
     expect(await launchInstance('A')).toBe(true);
     expect(mocks.launchInstance).toHaveBeenCalledTimes(2);
+  });
+
+  it('切换页面时继续显示当前实例和启动阶段，进程派生后解除启动限制', async () => {
+    const files = Promise.withResolvers<string[]>();
+    const processStarted = Promise.withResolvers<void>();
+    mocks.validateVersionFiles.mockReturnValueOnce(files.promise);
+    mocks.launchInstance.mockReturnValueOnce(processStarted.promise);
+    const home = setup();
+    const pending = home.launchInstance('A');
+    expect(home.phase.value).toBe('java');
+    home.scope.stop();
+
+    const manager = setup();
+    await vi.waitFor(() => expect(manager.phase.value).toBe('files'));
+    expect(manager.activeInstance.value).toBe('A');
+    expect(await manager.launchInstance('B')).toBe(false);
+    expect(await manager.relaunchWithJava('B', 'java')).toBe(false);
+    files.resolve([]);
+    await vi.waitFor(() => expect(manager.phase.value).toBe('starting'));
+    processStarted.resolve();
+    expect(await pending).toBe(true);
+    expect(manager.activeInstance.value).toBeNull();
+    expect(manager.loading.value).toBe(false);
+    expect(mocks.launchInstance).toHaveBeenCalledOnce();
+    manager.scope.stop();
+  });
+
+  it('跨页面修复进度只接收本次操作的下载事件', async () => {
+    const repair = Promise.withResolvers<void>();
+    mocks.downloadVersion.mockReturnValueOnce(repair.promise);
+    mocks.validateVersionFiles.mockResolvedValueOnce(['missing.jar']).mockResolvedValue([]);
+    const home = setup();
+    const pending = home.launchInstance('A');
+    await vi.waitFor(() => expect(mocks.downloadVersion).toHaveBeenCalledOnce());
+    home.scope.stop();
+    const manager = setup();
+    const operation_id = mocks.downloadVersion.mock.calls[0][3];
+    const handler = mocks.listen.mock.calls[0][1];
+    handler({ payload: { owner: 'background', operation_id: 'other', percent: 25 } });
+    handler({ payload: { owner: 'queue', operation_id, percent: 50 } });
+    expect(manager.repairProgress.value?.percent).toBe(0);
+    handler({ payload: { owner: 'background', operation_id, percent: 75 } });
+    expect(manager.repairProgress.value?.percent).toBe(75);
+    repair.resolve();
+    expect(await pending).toBe(true);
+    expect(manager.isRepairing.value).toBe(false);
+    expect(manager.repairProgress.value).toBeNull();
+    manager.scope.stop();
   });
 
   it('事件订阅失败时不留下修复中状态', async () => {

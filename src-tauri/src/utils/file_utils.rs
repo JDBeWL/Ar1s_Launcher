@@ -4,7 +4,7 @@
 
 use crate::errors::LauncherError;
 use crate::utils::verify_cache;
-use log::{debug, warn};
+use log::warn;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fs;
@@ -526,7 +526,7 @@ pub fn verify_file(
         return Ok(intact_jar(path));
     }
     if verify_cache::matches(path, &metadata, expected_hash) {
-        debug!("文件指纹未变，跳过哈希计算: {}", path.display());
+        log::trace!("文件指纹未变，跳过哈希计算: {}", path.display());
         return Ok(true);
     }
 

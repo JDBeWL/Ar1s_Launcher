@@ -1,6 +1,6 @@
 /**
  * 已安装版本管理
- * 读取游戏目录里的已安装版本，未选中时优先恢复上次选择
+ * 为下载页读取游戏目录里的已安装版本
  */
 import { ref, onScopeDispose } from 'vue';
 import { useEventSubscription } from './useEventSubscription';
@@ -9,10 +9,9 @@ import { logError } from '../utils/logger';
 
 export function useVersionManager() {
   const installedVersions = ref<string[]>([]);
-  const selectedVersion = ref('');
   const loading = ref(false);
   const gameDir = ref('');
-  // initListeners 是幂等的：HomeView 与 DownloadView 都会调用，重复挂载会叠加监听
+  // 避免重复注册窗口监听
   let focusListening = false;
 
   const eventSub = useEventSubscription<string>('game-dir-changed', (event) => {
@@ -35,15 +34,6 @@ export function useVersionManager() {
       const dirInfo = await configApi.getGameDirInfo();
       if (dirInfo?.versions) {
         installedVersions.value = dirInfo.versions;
-
-        if (!selectedVersion.value) {
-          const lastVersion = await configApi.getLastSelectedVersion();
-          if (lastVersion && installedVersions.value.includes(lastVersion)) {
-            selectedVersion.value = lastVersion;
-          } else if (installedVersions.value.length > 0) {
-            selectedVersion.value = installedVersions.value[0];
-          }
-        }
       }
     } catch (err) {
       logError('Failed to get installed versions', err, 'useVersionManager');
@@ -79,7 +69,6 @@ export function useVersionManager() {
 
   return {
     installedVersions,
-    selectedVersion,
     loading,
     gameDir,
     loadGameDir,

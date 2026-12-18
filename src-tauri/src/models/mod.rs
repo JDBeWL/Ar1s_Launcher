@@ -128,6 +128,8 @@ pub struct GameConfig {
     #[serde(default = "default_download_threads")]
     pub download_threads: u16,
     pub language: Option<String>,
+    pub ms_username: Option<String>,
+    pub ms_uuid: Option<String>,
     pub username: Option<String>,
     pub uuid: Option<String>,
     /// 正版皮肤原图地址，登录/刷新 token 时从 Mojang 个人资料接口取
@@ -191,6 +193,8 @@ impl Default for GameConfig {
             auto_match_java: true,
             download_threads: default_download_threads(),
             language: None,
+            ms_username: None,
+            ms_uuid: None,
             username: None,
             uuid: None,
             skin_url: None,
@@ -289,6 +293,7 @@ pub struct JavaCompatibilityResult {
     pub recommended_java_optimal: bool,
     pub recommended_java_warning: Option<String>,
     pub auto_match_enabled: bool,
+    pub instance_java_fixed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
