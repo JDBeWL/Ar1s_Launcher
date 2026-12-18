@@ -53,10 +53,32 @@ const MODS: ModInfo[] = [
   { fileName: 'iris.jar', displayName: 'Iris Shaders', version: null, enabled: false, size: 2048 },
 ];
 
+const SODIUM_REPORT = {
+  total: 2,
+  matched: 1,
+  updates: [
+    {
+      fileName: 'sodium.jar',
+      versionId: 'sodium-new',
+      expectedSha1: 'source-hash',
+      projectId: 'sodium',
+      versionNumber: '0.6.0',
+    },
+  ],
+};
+
 function mountPanel() {
   return mountComponent(ModsPanel, {
     props: { instanceName: 'Test Instance', gameVersion: '1.20.1', loader: 'fabric' },
-    global: { stubs: { 'v-virtual-scroll': VirtualScrollStub } },
+    global: {
+      stubs: {
+        'v-virtual-scroll': VirtualScrollStub,
+        'v-dialog': {
+          props: ['modelValue'],
+          template: '<section v-if="modelValue" class="dialog"><slot /></section>',
+        },
+      },
+    },
   });
 }
 
@@ -138,29 +160,58 @@ describe('ModsPanel', () => {
     expect(wrapper.emitted('changed')).toBeUndefined();
   });
 
-  it('启停后仍保留更新标记，全部更新使用改名后的文件', async () => {
-    services.modApi.checkModUpdates.mockResolvedValue({
-      total: 2,
-      matched: 1,
-      updates: [
-        {
-          fileName: 'sodium.jar',
-          versionId: 'sodium-new',
-          expectedSha1: 'source-hash',
-          projectId: 'sodium',
-          versionNumber: '0.6.0',
-        },
-      ],
-    });
+  it('检查结果先于初始列表返回时，加载完成后仍可更新', async () => {
+    const loading = Promise.withResolvers<ModInfo[]>();
+    services.instanceApi.getMods.mockReturnValueOnce(loading.promise);
+    services.modApi.checkModUpdates.mockResolvedValue(SODIUM_REPORT);
+    const wrapper = mountPanel();
+    await settle();
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('检查更新'))!
+      .trigger('click');
+    await settle();
+    loading.resolve(MODS.map((mod) => ({ ...mod })));
+    await settle();
+    expect(services.instanceApi.getMods).toHaveBeenCalledOnce();
+    expect(wrapper.text()).toContain('全部更新');
+    expect(wrapper.find('button[aria-label="更新 Sodium"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('手动添加文件后检查更新会刷新列表并保留新模组的更新', async () => {
+    services.instanceApi.getMods.mockResolvedValueOnce([MODS[1]]);
+    services.modApi.checkModUpdates.mockResolvedValue(SODIUM_REPORT);
+    const wrapper = mountPanel();
+    await settle();
+    expect(wrapper.text()).not.toContain('Sodium');
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('检查更新'))!
+      .trigger('click');
+    await settle();
+    expect(services.instanceApi.getMods).toHaveBeenCalledTimes(2);
+    await wrapper.get('button[aria-label="更新 Sodium"]').trigger('click');
+    await settle();
+    expect(services.modApi.updateMod).toHaveBeenCalledWith('Test Instance', 'sodium.jar', 'sodium-new', 'source-hash');
+    wrapper.unmount();
+  });
+
+  it.each(['检查中', '检查后'])('%s启停仍保留更新标记，全部更新使用改名后的文件', async (timing) => {
+    const check = Promise.withResolvers<typeof SODIUM_REPORT>();
+    services.modApi.checkModUpdates.mockReturnValueOnce(check.promise);
     const wrapper = mountPanel();
     await settle();
 
     const checkButton = wrapper.findAll('button').find((button) => button.text().includes('检查更新'))!;
     await checkButton.trigger('click');
+    if (timing === '检查后') check.resolve(SODIUM_REPORT);
     await settle();
 
     let sodiumRow = wrapper.findAll('.v-list-item').find((row) => row.text().includes('Sodium'))!;
     await sodiumRow.find('input[type="checkbox"]').setValue(false);
+    await settle();
+    if (timing === '检查中') check.resolve(SODIUM_REPORT);
     await settle();
 
     sodiumRow = wrapper.findAll('.v-list-item').find((row) => row.text().includes('Sodium'))!;
@@ -175,7 +226,70 @@ describe('ModsPanel', () => {
       'sodium.jar.disabled',
       'sodium-new',
       'source-hash',
+      expect.any(String),
     );
+    wrapper.unmount();
+  });
+
+  it('同一轮全部更新共享备份标识，再次点击使用新的标识', async () => {
+    services.modApi.checkModUpdates.mockResolvedValue({
+      total: 2,
+      matched: 2,
+      updates: MODS.map(({ fileName }) => ({ fileName, versionId: 'new', expectedSha1: 'old', versionNumber: '2' })),
+    });
+    const wrapper = mountPanel();
+    await settle();
+    for (let round = 0; round < 2; round++) {
+      for (const label of ['检查更新', '全部更新']) {
+        await wrapper
+          .findAll('button')
+          .find((button) => button.text().includes(label))!
+          .trigger('click');
+        await settle();
+      }
+    }
+    const ids = services.modApi.updateMod.mock.calls.map((call) => call[4]);
+    expect(ids).toEqual([expect.any(String), ids[0], expect.any(String), ids[2]]);
+    expect(ids[0]).not.toBe(ids[2]);
+    wrapper.unmount();
+  });
+
+  it('删除最后一个待更新的模组后移除全部更新按钮', async () => {
+    const report = {
+      total: 2,
+      matched: 1,
+      updates: [{ fileName: 'sodium.jar', versionId: 'new', versionNumber: '2' }],
+    };
+    services.modApi.checkModUpdates.mockResolvedValue(report);
+    const wrapper = mountPanel();
+    await settle();
+    const check = wrapper.findAll('button').find((button) => button.text().includes('检查更新'))!;
+    await check.trigger('click');
+    await settle();
+    expect(wrapper.text()).toContain('全部更新');
+
+    // 再次检查的旧结果在删除成功后、列表刷新前返回。
+    const checking = Promise.withResolvers<typeof report>();
+    const refreshing = Promise.withResolvers<ModInfo[]>();
+    services.modApi.checkModUpdates.mockReturnValueOnce(checking.promise);
+    await check.trigger('click');
+    await wrapper.get('button[aria-label="删除 Sodium"]').trigger('click');
+    services.instanceApi.getMods.mockReturnValueOnce(refreshing.promise);
+    await wrapper
+      .findAll('.dialog button')
+      .find((button) => button.text().includes('删除'))!
+      .trigger('click');
+    await settle();
+    expect(services.instanceApi.deleteMod).toHaveBeenCalledWith('Test Instance', 'sodium.jar');
+    expect(wrapper.text()).not.toContain('全部更新');
+    checking.resolve(report);
+    await settle();
+    refreshing.resolve([MODS[1]]);
+    await settle();
+    expect(wrapper.text()).not.toContain('全部更新');
+    expect(wrapper.text()).toContain('Iris Shaders');
+    expect(useNotificationStore().notifications.at(-1)?.message).toContain('可更新 0 个');
+    wrapper.unmount();
   });
 
   it('更新单个模组期间禁用该模组的启停和删除', async () => {

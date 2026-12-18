@@ -163,22 +163,10 @@ pub(super) fn parse_loader_from_libraries(json_value: &Value) -> (Option<String>
         let artifact = parts[1];
         let version = parts[2];
 
-        if group == "net.minecraftforge" && artifact == "forge" {
-            let loader_ver = version
-                .split('-')
-                .next_back()
-                .unwrap_or(version)
-                .to_string();
-            return (Some("Forge".to_string()), Some(loader_ver));
-        }
-
-        if group == "net.minecraftforge" && artifact == "fmlloader" {
-            let loader_ver = version
-                .split('-')
-                .next_back()
-                .unwrap_or(version)
-                .to_string();
-            return (Some("Forge".to_string()), Some(loader_ver));
+        if group == "net.minecraftforge" && matches!(artifact, "forge" | "fmlloader") {
+            // 旧版坐标可能是 MC-Forge-MC，末段是分支名。
+            let loader_ver = version.split('-').nth(1).unwrap_or(version);
+            return (Some("Forge".to_string()), Some(loader_ver.to_string()));
         }
 
         if group == "net.fabricmc" && artifact == "fabric-loader" {

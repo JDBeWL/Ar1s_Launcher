@@ -61,9 +61,16 @@ pub async fn update_modrinth_mod(
     file_name: String,
     version_id: String,
     expected_sha1: String,
+    batch_id: Option<String>,
 ) -> Result<ModInstallResult, LauncherError> {
     let installed = mod_installer::get_installer()
-        .update_mod(instance_name, file_name, version_id, expected_sha1)
+        .update_mod(
+            instance_name,
+            file_name,
+            version_id,
+            expected_sha1,
+            batch_id,
+        )
         .await?;
     Ok(ModInstallResult {
         installed: vec![installed],

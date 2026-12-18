@@ -60,36 +60,30 @@ pub(super) async fn resolve(
     .await
 }
 
-// 未固定版本的依赖优先复用本地兼容版本。一次安装只枚举一次目录，
-// 只对文件名命中的候选算哈希，提交时还会在锁内重新检查。
+// 未固定版本时优先复用本地兼容版本，包括改过文件名的依赖。
 fn select_dependency(
     mods_dir: &Path,
-    local: &OnceLock<HashSet<String>>,
+    local: &OnceLock<files::EnabledMods>,
     mut versions: Vec<Version>,
 ) -> Result<Version, LauncherError> {
-    let names = local.get_or_init(|| {
-        std::fs::read_dir(mods_dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .collect()
-    });
-    if !names.is_empty() {
-        for (index, version) in versions.iter().enumerate() {
-            let Some(file) = files::primary_file(version) else {
-                continue;
-            };
-            if !names.contains(&file.filename) || file.hashes.sha1.trim().is_empty() {
-                continue;
-            }
+    let local = local.get_or_init(|| files::EnabledMods::scan(mods_dir));
+    for (index, version) in versions.iter().enumerate() {
+        let Some(file) = files::primary_file(version) else {
+            continue;
+        };
+        let hash = file.hashes.sha1.trim();
+        if hash.is_empty() {
+            continue;
+        }
+        let present = if file.size > 0 {
+            local.contains(file.size, hash)
+        } else {
+            // 缺少大小时沿用同名文件校验，避免为一个候选遍历所有 JAR 的内容。
             files::validate_jar_name(&file.filename)?;
-            if file_utils::verify_file(
-                &mods_dir.join(&file.filename),
-                Some(file.hashes.sha1.trim()),
-                file.size,
-            )? {
-                return Ok(versions.swap_remove(index));
-            }
+            file_utils::verify_file(&mods_dir.join(&file.filename), Some(hash), 0)?
+        };
+        if present {
+            return Ok(versions.swap_remove(index));
         }
     }
     versions.into_iter().next().ok_or_else(no_compatible_file)
@@ -340,6 +334,26 @@ mod tests {
             select_dependency(dir.path(), &local, versions).unwrap().id,
             "new"
         );
+    }
+
+    #[test]
+    fn unpinned_dependency_identifies_a_renamed_compatible_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = version("lib", "old", vec![]);
+        old.files[0].filename = "lib-old.jar".into();
+        old.files[0].hashes.sha1 = file_utils::sha1_hex(b"jar");
+        old.files[0].size = 3;
+        let versions = vec![version("lib", "new", vec![]), old];
+        let renamed = dir.path().join("My Library.jar");
+        std::fs::write(&renamed, b"jar").unwrap();
+        let selected = || {
+            select_dependency(dir.path(), &OnceLock::new(), versions.clone())
+                .unwrap()
+                .id
+        };
+        assert_eq!(selected(), "old");
+        std::fs::rename(&renamed, renamed.with_extension("jar.disabled")).unwrap();
+        assert_eq!(selected(), "new");
     }
 
     #[test]

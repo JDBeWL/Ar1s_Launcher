@@ -60,10 +60,10 @@ pub(super) fn resolve_mod_path(
 /// 从 jar 里读模组名和版本。Fabric / Quilt 走 JSON，Forge / NeoForge 走 mods.toml
 ///
 /// 每次读都要打开 jar 解析中央目录；元数据只跟文件内容有关，「长度 + 修改时间」没变就返回上次结果
-pub(super) fn read_mod_metadata(path: &Path) -> (Option<String>, Option<String>) {
+pub(crate) fn read_mod_metadata(path: &Path) -> ModMetadata {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
-        Err(_) => return (None, None),
+        Err(_) => return ModMetadata::default(),
     };
     let modified = meta.modified().ok();
     let len = meta.len();
@@ -77,15 +77,19 @@ pub(super) fn read_mod_metadata(path: &Path) -> (Option<String>, Option<String>)
     resolved
 }
 
-/// 一个模组的展示名与版本
-type ModMetadata = (Option<String>, Option<String>);
+#[derive(Clone, Default)]
+pub(crate) struct ModMetadata {
+    pub(super) name: Option<String>,
+    version: Option<String>,
+    /// 同一个 Forge JAR 可以声明多个模组。
+    pub(crate) ids: Vec<String>,
+}
 
 /// 缓存条目：文件指纹（长度 + 修改时间）与当时读到的元数据
 struct CachedModMetadata {
     len: u64,
     modified: Option<std::time::SystemTime>,
-    name: Option<String>,
-    version: Option<String>,
+    metadata: ModMetadata,
 }
 
 /// 模组元数据缓存：路径 -> 指纹与元数据
@@ -105,8 +109,7 @@ pub(super) fn cached_mod_metadata(
 ) -> Option<ModMetadata> {
     let cache = MOD_METADATA_CACHE.lock().ok()?;
     let entry = cache.get(path)?;
-    (entry.len == len && entry.modified == modified)
-        .then(|| (entry.name.clone(), entry.version.clone()))
+    (entry.len == len && entry.modified == modified).then(|| entry.metadata.clone())
 }
 
 pub(super) fn remember_mod_metadata(
@@ -126,8 +129,7 @@ pub(super) fn remember_mod_metadata(
         CachedModMetadata {
             len,
             modified,
-            name: value.0.clone(),
-            version: value.1.clone(),
+            metadata: value.clone(),
         },
     );
 }
@@ -135,11 +137,11 @@ pub(super) fn remember_mod_metadata(
 pub(super) fn read_mod_metadata_uncached(path: &Path) -> ModMetadata {
     let file = match fs::File::open(path) {
         Ok(f) => f,
-        Err(_) => return (None, None),
+        Err(_) => return ModMetadata::default(),
     };
     let mut archive = match zip::ZipArchive::new(file) {
         Ok(a) => a,
-        Err(_) => return (None, None),
+        Err(_) => return ModMetadata::default(),
     };
 
     let mut best: Option<(u8, ModMetadata)> = None;
@@ -162,12 +164,14 @@ pub(super) fn read_mod_metadata_uncached(path: &Path) -> ModMetadata {
         }
 
         let parsed = parse_mod_metadata_file(&name, &text);
-        if parsed.0.is_some() && best.as_ref().is_none_or(|(p, _)| priority < *p) {
+        if (parsed.name.is_some() || !parsed.ids.is_empty())
+            && best.as_ref().is_none_or(|(p, _)| priority < *p)
+        {
             best = Some((priority, parsed));
         }
     }
 
-    best.map(|(_, meta)| meta).unwrap_or((None, None))
+    best.map(|(_, meta)| meta).unwrap_or_default()
 }
 
 /// NeoForge 1.21+ 只读 neoforge.mods.toml；同包残留的 META-INF/mods.toml
@@ -179,33 +183,121 @@ pub(super) fn mod_metadata_priority(name: &str) -> Option<u8> {
         Some(1)
     } else if name.ends_with("mods.toml") {
         Some(2)
+    } else if name == "mcmod.info" {
+        Some(3)
     } else {
         None
     }
 }
 
-pub(super) fn parse_mod_metadata_file(name: &str, text: &str) -> ModMetadata {
-    if name.ends_with(".json") {
-        let Ok(json) = serde_json::from_str::<Value>(text) else {
-            return (None, None);
+#[test]
+fn identifies_mods_without_treating_dependencies_as_provided_ids() {
+    let toml = r#"
+        [[mods]] #mandatory
+        modId = "one"
+        displayName = "Example"
+        [[mods]]
+        modId = "two"
+        [[dependencies.one]]
+        modId = "minecraft"
+    "#;
+    assert_eq!(parse_mods_toml(toml).ids, ["one", "two"]);
+    let quilt = r#"{"quilt_loader":{"id":"one","metadata":{"name":"Example"}}}"#;
+    assert_eq!(
+        parse_mod_metadata_file("quilt.mod.json", quilt).ids,
+        ["one"]
+    );
+    let legacy = r#"[{"modid":"one"},{"modid":"two"}]"#;
+    assert_eq!(
+        parse_mod_metadata_file("mcmod.info", legacy).ids,
+        ["one", "two"]
+    );
+}
+
+#[test]
+fn multiline_mod_descriptions_preserve_escapes_and_require_valid_structure() {
+    let manifest = r#"{
+        "description":"First \"quoted\" line
+Second line with \\ and \n",
+        "name":"Sample \"Mod\"",
+        "id":"sample",
+        "version":"1.2"
+    }"#;
+    let parsed = parse_mod_metadata_file("fabric.mod.json", manifest);
+    assert_eq!(parsed.ids, ["sample"]);
+    assert_eq!(parsed.name.as_deref(), Some("Sample \"Mod\""));
+    assert_eq!(parsed.version.as_deref(), Some("1.2"));
+    assert_eq!(
+        parse_mod_json("{\"text\":\"a\r\nb\tc\"}").unwrap()["text"],
+        "a\r\nb\tc"
+    );
+    assert!(parse_mod_json(r#"{"id":"broken",}"#).is_none());
+    assert!(parse_mod_json(r#"{"id":"broken"#).is_none());
+}
+
+/// 部分模组直接把多行描述写入 JSON。仅在严格解析失败后转义字符串中的
+/// 换行和制表符，保留原有转义序列，并让 JSON 解析器重新校验整个文档。
+fn parse_mod_json(text: &str) -> Option<Value> {
+    if let Ok(json) = serde_json::from_str(text) {
+        return Some(json);
+    }
+    let mut fixed = String::with_capacity(text.len());
+    let mut quoted = false;
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                fixed.push(ch);
+            }
+            '\\' if quoted => {
+                fixed.push(ch);
+                fixed.push(chars.next()?);
+            }
+            '\n' if quoted => fixed.push_str("\\n"),
+            '\r' if quoted => fixed.push_str("\\r"),
+            '\t' if quoted => fixed.push_str("\\t"),
+            _ => fixed.push(ch),
+        }
+    }
+    serde_json::from_str(&fixed).ok()
+}
+
+fn parse_mod_metadata_file(name: &str, text: &str) -> ModMetadata {
+    if name.ends_with(".toml") {
+        return parse_mods_toml(text);
+    }
+    let Some(json) = parse_mod_json(text) else {
+        return ModMetadata::default();
+    };
+    let field = |value: &Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_unresolved_placeholder(s))
+            .map(str::to_owned)
+    };
+    if name == "mcmod.info" {
+        let mods = json
+            .get("modList")
+            .unwrap_or(&json)
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        return ModMetadata {
+            name: mods.first().and_then(|m| field(&m["name"])),
+            version: mods.first().and_then(|m| field(&m["version"])),
+            ids: mods.iter().filter_map(|m| field(&m["modid"])).collect(),
         };
-        // quilt.mod.json 把字段嵌在 quilt_metadata.mod_metadata 下
-        let meta = json
-            .get("quilt_metadata")
-            .and_then(|m| m.get("mod_metadata"))
-            .unwrap_or(&json);
-        let display_name = meta
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|value| !is_unresolved_placeholder(value))
-            .map(str::to_string);
-        let version = meta
-            .get("version")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        (display_name, version)
-    } else {
-        (parse_mods_toml_name(text), None)
+    }
+    let meta = json
+        .get("quilt_loader")
+        .or_else(|| json.pointer("/quilt_metadata/mod_metadata"))
+        .unwrap_or(&json);
+    ModMetadata {
+        name: field(&meta["metadata"]["name"]).or_else(|| field(&meta["name"])),
+        version: field(&meta["version"]),
+        ids: field(&meta["id"]).into_iter().collect(),
     }
 }
 
@@ -214,9 +306,10 @@ pub(super) fn is_unresolved_placeholder(value: &str) -> bool {
     value.contains("${")
 }
 
-/// 取 mods.toml 里第一条 displayName，缺省退化到 modId
-pub(super) fn parse_mods_toml_name(text: &str) -> Option<String> {
-    let mut mod_id = None;
+/// 只收集模组本身的 ID，不能把 [[dependencies.*]] 里的 modId 也算进去。
+pub(super) fn parse_mods_toml(text: &str) -> ModMetadata {
+    let mut metadata = ModMetadata::default();
+    let mut in_mods = true;
     // description 这类多行字符串的正文里可能正好有 `modId = "..."` 这样的行，
     // 所以整块正文要跳过，不能逐行当键值对解析
     let mut in_multiline: Option<char> = None;
@@ -229,6 +322,14 @@ pub(super) fn parse_mods_toml_name(text: &str) -> Option<String> {
             continue;
         }
         if line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_mods = strip_toml_comment(line)
+                .trim()
+                .trim_matches(['[', ']'])
+                .trim()
+                == "mods";
             continue;
         }
         // mods.toml 里满是 [mods] 这类没有 '=' 的表头行，不能用 ? 退出整个函数
@@ -252,10 +353,10 @@ pub(super) fn parse_mods_toml_name(text: &str) -> Option<String> {
                 Some(end) => &body[..end],
                 None => body,
             };
-            if key == "displayName" {
+            if in_mods && key == "displayName" && metadata.name.is_none() {
                 let value = body.lines().next().unwrap_or_default().trim();
                 if !value.is_empty() && !is_unresolved_placeholder(value) {
-                    return Some(value.to_string());
+                    metadata.name = Some(value.to_string());
                 }
             }
             continue;
@@ -264,19 +365,19 @@ pub(super) fn parse_mods_toml_name(text: &str) -> Option<String> {
         let Some(value) = toml_string_value(rest) else {
             continue;
         };
+        if !in_mods || is_unresolved_placeholder(&value) {
+            continue;
+        }
         match key {
-            "displayName" => {
-                if !is_unresolved_placeholder(&value) {
-                    return Some(value);
-                }
-            }
-            "modId" if mod_id.is_none() && !is_unresolved_placeholder(&value) => {
-                mod_id = Some(value);
-            }
+            "displayName" if metadata.name.is_none() => metadata.name = Some(value),
+            "modId" => metadata.ids.push(value),
             _ => {}
         }
     }
-    mod_id
+    if metadata.name.is_none() {
+        metadata.name = metadata.ids.first().cloned();
+    }
+    metadata
 }
 
 /// 多行字符串的定界符：三个双引号或三个单引号
@@ -395,12 +496,12 @@ pub fn get_instance_mods(instance_name: String) -> Result<Vec<ModInfo>, Launcher
             .unwrap_or(&file_name)
             .strip_suffix(".jar")
             .unwrap_or(&file_name);
-        let (meta_name, version) = read_mod_metadata(&path);
-        let display_name = meta_name.unwrap_or_else(|| stem.to_string());
+        let metadata = read_mod_metadata(&path);
+        let display_name = metadata.name.unwrap_or_else(|| stem.to_string());
         mods.push(ModInfo {
             file_name,
             display_name,
-            version,
+            version: metadata.version,
             enabled,
             size: path.metadata().map(|m| m.len()).unwrap_or(0),
         });

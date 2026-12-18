@@ -17,6 +17,7 @@ mod maintenance;
 mod manual;
 pub use manual::check_manual_downloads;
 mod mods;
+pub(crate) use mods::read_mod_metadata;
 mod scan;
 pub(crate) mod sessions;
 pub(crate) use scan::{client_version, find_real_minecraft_version};

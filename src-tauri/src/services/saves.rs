@@ -984,7 +984,10 @@ fn sanitize_world_folder(name: &str) -> String {
     }
 }
 
-pub async fn auto_backup_before_update(instance_name: &str) -> Result<(), LauncherError> {
+pub async fn auto_backup_before_update(
+    instance_name: &str,
+    batch_id: Option<String>,
+) -> Result<(), LauncherError> {
     let config = config::load_config()?;
     if !config.save_auto_backup {
         return Ok(());
@@ -1002,15 +1005,38 @@ pub async fn auto_backup_before_update(instance_name: &str) -> Result<(), Launch
         })?;
 
     tokio::task::spawn_blocking(move || {
-        backup_worlds(
-            &context.saves_dir,
-            &context.backups_dir,
-            now_ms(),
-            retention,
-        )
+        backup_update_batch(&context, batch_id, now_ms(), retention)
     })
     .await
     .map_err(|error| LauncherError::Custom(format!("自动备份任务异常终止: {}", error)))?
+}
+
+#[derive(PartialEq)]
+struct BackupBatch {
+    id: String,
+    saves: PathBuf,
+    backups: PathBuf,
+}
+
+// 调用方已持有存档锁。只记住最近一次成功的批量备份，单独更新始终备份。
+fn backup_update_batch(
+    context: &SaveContext,
+    batch_id: Option<String>,
+    now: i64,
+    retention: u32,
+) -> Result<(), LauncherError> {
+    static LAST_BATCH: std::sync::Mutex<Option<BackupBatch>> = std::sync::Mutex::new(None);
+    let batch = batch_id.filter(|id| !id.is_empty()).map(|id| BackupBatch {
+        id,
+        saves: context.saves_dir.clone(),
+        backups: context.backups_dir.clone(),
+    });
+    if batch.is_some() && *LAST_BATCH.lock().unwrap() == batch {
+        return Ok(());
+    }
+    backup_worlds(&context.saves_dir, &context.backups_dir, now, retention)?;
+    *LAST_BATCH.lock().unwrap() = batch;
+    Ok(())
 }
 
 fn list_world_folders(saves_dir: &Path) -> Result<Vec<String>, LauncherError> {
@@ -1526,6 +1552,42 @@ fn separate_backup_scopes_and_recover_partial_world() {
             .flatten()
             .any(|e| e.path().join("level.dat_old").exists())
     );
+}
+
+#[test]
+fn batch_updates_keep_the_previous_snapshot_and_retry_failed_backups() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = SaveContext {
+        isolated: true,
+        game_dir: temp.path().into(),
+        saves_dir: temp.path().join("saves"),
+        backups_dir: temp.path().join("backups"),
+    };
+    let world = context.saves_dir.join("World");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), "old").unwrap();
+    fs::write(&context.backups_dir, "blocked").unwrap();
+    let batch = |id: &str, now| backup_update_batch(&context, Some(id.into()), now, 3);
+    assert!(batch("first", 1000).is_err());
+    fs::remove_file(&context.backups_dir).unwrap();
+    batch("first", 2000).unwrap();
+    fs::write(world.join("level.dat"), "current").unwrap();
+    for now in [3000, 4000, 5000] {
+        batch("second", now).unwrap();
+    }
+    let items = list_backups_in(&context.backups_dir).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|item| item.created_at == 2000));
+    assert!(items.iter().any(|item| item.created_at == 3000));
+    for now in [6000, 7000] {
+        backup_update_batch(&context, None, now, 3).unwrap();
+        assert!(
+            list_backups_in(&context.backups_dir)
+                .unwrap()
+                .iter()
+                .any(|item| item.created_at == now)
+        );
+    }
 }
 
 #[test]

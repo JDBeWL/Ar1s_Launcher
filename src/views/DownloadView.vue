@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, onUnmounted, watch, nextTick } from 'vue';
+import { ref, onMounted, computed, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useGameLaunch } from '../composables/useGameLaunch';
 import { useLaunchButton } from '../composables/useLaunchButton';
@@ -38,7 +38,6 @@ const sortOrder = ref('newest');
 const batchSize = 24;
 const displayedCount = ref(batchSize);
 const sentinelRef = ref<HTMLElement | null>(null);
-let observer: IntersectionObserver | null = null;
 
 const formatDateTime = (value: string) => {
   const date = new Date(value);
@@ -130,36 +129,29 @@ function loadMore() {
   }
 }
 
-function setupObserver() {
-  if (observer) observer.disconnect();
-  observer = new IntersectionObserver(
-    (entries) => {
-      if (entries[0]?.isIntersecting && hasMore.value) {
-        loadMore();
-      }
-    },
-    { rootMargin: '200px' },
-  );
-  if (sentinelRef.value) {
-    observer.observe(sentinelRef.value);
-  }
-}
-
 watch([searchQuery, versionType, sortOrder], () => {
   displayedCount.value = batchSize;
-  nextTick(() => setupObserver());
 });
+
+// 加载失败或结果为空时列表会卸载，重试成功后要观察新生成的节点。
+watch(
+  [sentinelRef, searchQuery, versionType, sortOrder],
+  ([sentinel], _, onCleanup) => {
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) loadMore();
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(sentinel);
+    onCleanup(() => observer.disconnect());
+  },
+  { flush: 'post' },
+);
 
 onMounted(async () => {
   await Promise.all([settingsStore.loadSettings(), fetchVersions(), loadGameDir(), initListeners()]);
-  nextTick(() => setupObserver());
-});
-
-onUnmounted(() => {
-  if (observer) {
-    observer.disconnect();
-    observer = null;
-  }
 });
 </script>
 

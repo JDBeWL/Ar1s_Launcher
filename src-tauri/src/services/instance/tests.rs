@@ -1,9 +1,13 @@
 use super::lock_dir;
 use super::maintenance::prune_stale_run_locks;
-use super::mods::{parse_mods_toml_name, read_mod_metadata};
+use super::mods::{parse_mods_toml, read_mod_metadata};
 use super::scan::get_instances_sync;
 use std::fs;
 use std::io::Write;
+
+fn parse_mods_toml_name(text: &str) -> Option<String> {
+    parse_mods_toml(text).name
+}
 
 /// 锁必须放在实例目录之外，否则 Windows 上目录内有打开的文件就无法重命名/删除实例
 #[test]
@@ -153,6 +157,23 @@ fn test_base_and_loader_versions_are_both_listed() {
 }
 
 #[test]
+fn forge_library_uses_loader_version_even_with_a_branch_suffix() {
+    for (coordinate, expected) in [
+        ("forge:1.7.10-10.13.4.1614-1.7.10", "10.13.4.1614"),
+        ("forge:1.8.9-11.15.1.2318-1.8.9", "11.15.1.2318"),
+        ("forge:1.12.2-14.23.5.2847", "14.23.5.2847"),
+        ("fmlloader:1.20.1-47.4.0", "47.4.0"),
+    ] {
+        let json = serde_json::json!({
+            "libraries": [{"name": format!("net.minecraftforge:{coordinate}")}]
+        });
+        let (loader, version) = super::descriptor::parse_loader_from_libraries(&json);
+        assert_eq!(loader.as_deref(), Some("Forge"));
+        assert_eq!(version.as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn test_mods_toml_name_survives_table_headers() {
     let text = "modLoader=\"javafml\"\nloaderVersion=\"[47,)\"\nlicense=\"MIT\"\n\n[[mods]]\nmodId=\"examplemod\"\nversion=\"1.0\"\ndisplayName=\"示例模组\"\n";
     assert_eq!(parse_mods_toml_name(text).as_deref(), Some("示例模组"));
@@ -257,7 +278,7 @@ fn test_mod_metadata_prefers_neoforge_manifest() {
     );
 
     assert_eq!(
-        read_mod_metadata(&path).0.as_deref(),
+        read_mod_metadata(&path).name.as_deref(),
         Some("Compact Mekanism Machines")
     );
 }
@@ -272,7 +293,8 @@ fn test_mod_metadata_ignores_placeholder_only_metadata() {
         None,
     );
 
-    assert_eq!(read_mod_metadata(&path), (None, None));
+    let metadata = read_mod_metadata(&path);
+    assert!(metadata.name.is_none() && metadata.ids.is_empty());
 }
 
 #[tokio::test]

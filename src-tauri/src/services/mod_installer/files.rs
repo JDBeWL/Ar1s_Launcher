@@ -8,7 +8,7 @@ use crate::models::{
 };
 use crate::services::{download, instance};
 use crate::utils::{disk_space, file_utils, verify_cache};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,11 +73,45 @@ pub(super) fn file_conflict(path: &Path) -> LauncherError {
     )
 }
 
+/// 依赖可能已被改名。只对同大小的已启用 JAR 校验内容，避免每次安装都读完整个模组目录。
+#[derive(Default)]
+pub(super) struct EnabledMods {
+    by_size: HashMap<u64, Vec<PathBuf>>,
+}
+
+impl EnabledMods {
+    pub(super) fn scan(dir: &Path) -> Self {
+        let mut mods = Self::default();
+        let Ok(entries) = fs::read_dir(dir) else {
+            return mods;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "jar")
+                && let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                mods.by_size.entry(meta.len()).or_default().push(path);
+            }
+        }
+        mods
+    }
+
+    pub(super) fn contains(&self, size: u64, sha1: &str) -> bool {
+        self.by_size.get(&size).is_some_and(|paths| {
+            paths
+                .iter()
+                .any(|path| file_utils::verify_file(path, Some(sha1), size).unwrap_or(false))
+        })
+    }
+}
+
 /// 安装不覆盖不同内容的文件，也不旁路用户的禁用设置。更新另走备份与替换流程。
 fn missing_jobs(jobs: &[DownloadJob], staging: &Path) -> Result<Vec<DownloadJob>, LauncherError> {
     let mut names = HashSet::new();
     let mut missing = Vec::new();
-    for job in jobs {
+    let mut local = None;
+    for (index, job) in jobs.iter().enumerate() {
         let name = job
             .path
             .file_name()
@@ -99,8 +133,28 @@ fn missing_jobs(jobs: &[DownloadJob], staging: &Path) -> Result<Vec<DownloadJob>
             }
             return Err(file_conflict(&job.path));
         }
+        let staged = staging.join(name);
+        // 首项是用户选择的主模组。只复用依赖，保留主模组原有的冲突提示。
+        // 下载前与提交时各建一次索引，防止下载期间被删除或禁用的依赖仍被复用。
+        if index > 0
+            && let Some(hash) = job.hash.as_deref()
+            && let Some(mods_dir) = job.path.parent()
+        {
+            let size = if job.size > 0 {
+                job.size
+            } else {
+                staged.metadata().map(|meta| meta.len()).unwrap_or(0)
+            };
+            if size > 0
+                && local
+                    .get_or_insert_with(|| EnabledMods::scan(mods_dir))
+                    .contains(size, hash)
+            {
+                continue;
+            }
+        }
         missing.push(DownloadJob {
-            path: staging.join(name),
+            path: staged,
             ..job.clone()
         });
     }
@@ -145,7 +199,43 @@ pub(super) fn publish(staged: &Path, target: &Path) -> std::io::Result<()> {
         .map_err(|err| err.error)
 }
 
+fn mod_id_conflict(id: &str, first: &str, second: &str) -> LauncherError {
+    LauncherError::localized(
+        "mod_id_conflict",
+        format!(
+            "模组 {id} 同时出现在 {first} 和 {second} 中，已取消安装。请检查模组列表或使用检查更新。"
+        ),
+        vec![id.into(), first.into(), second.into()],
+    )
+}
+
+/// 在实例锁内、发布第一个文件前同时检查本批次和本地（含禁用）的模组。
+fn check_mod_ids(mods_dir: &Path, pending: &[DownloadJob]) -> Result<(), LauncherError> {
+    let mut incoming = HashMap::new();
+    for job in pending {
+        let name = job.path.file_name().unwrap_or_default().to_string_lossy();
+        for id in instance::read_mod_metadata(&job.path).ids {
+            if let Some(previous) = incoming.insert(id.clone(), name.clone())
+                && previous != name
+            {
+                return Err(mod_id_conflict(&id, &previous, &name));
+            }
+        }
+    }
+    if !incoming.is_empty() {
+        for (path, name) in super::list_local_mods(mods_dir)? {
+            for id in instance::read_mod_metadata(&path).ids {
+                if let Some(new_name) = incoming.get(&id) {
+                    return Err(mod_id_conflict(&id, &name, new_name));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn commit(mods_dir: &Path, pending: &[DownloadJob]) -> Result<(), LauncherError> {
+    check_mod_ids(mods_dir, pending)?;
     fs::create_dir_all(mods_dir)?;
     let mut added: Vec<PathBuf> = Vec::new();
     for job in pending {
@@ -237,11 +327,22 @@ mod tests {
         )
     }
 
+    fn write_jar(path: &Path, id: &str, version: &str) {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let manifest = serde_json::json!({"id": id, "name": "Sample", "version": version});
+        zip.write_all(manifest.to_string().as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+
     #[test]
     fn skips_verified_files_and_refuses_name_or_disabled_conflicts() {
         let dir = tempfile::tempdir().unwrap();
         let staging = staging_dir(dir.path()).unwrap();
-        let jobs = [job(dir.path(), "a.jar"), job(dir.path(), "b.jar")];
+        let mut jobs = [job(dir.path(), "a.jar"), job(dir.path(), "b.jar")];
+        jobs[1].hash = Some(file_utils::sha1_hex(b"zip"));
         fs::write(&jobs[0].path, b"jar").unwrap();
         let missing = missing_jobs(&jobs, staging.path()).unwrap();
         assert_eq!(missing.len(), 1);
@@ -256,6 +357,107 @@ mod tests {
         assert_eq!(fs::read(&jobs[0].path).unwrap(), b"other");
         assert!(validate_jar_name("bad.exe").is_err());
         assert!(validate_jar_name("../outside.jar").is_err());
+    }
+
+    #[test]
+    fn renamed_dependency_is_reused_only_while_enabled_and_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let staging = staging_dir(dir.path()).unwrap();
+        let local = mods.join("My API.jar");
+        let disabled = mods.join("My API.jar.disabled");
+        write_jar(&local, "api", "1");
+        let original = fs::read(&local).unwrap();
+        let mut dependency = job(&mods, "api-1.jar");
+        dependency.size = original.len() as u64;
+        dependency.hash = Some(file_utils::sha1_hex(&original));
+        let mut jobs = [job(&mods, "main.jar"), dependency];
+        let missing = missing_jobs(&jobs, staging.path()).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].path, staging.path().join("main.jar"));
+        write_jar(&missing[0].path, "main", "1");
+
+        // 即使改名后的文件大小相同，也必须匹配 SHA-1。
+        jobs[1].hash = Some(file_utils::sha1_hex(b"other"));
+        assert_eq!(missing_jobs(&jobs, staging.path()).unwrap().len(), 2);
+        jobs[1].hash = Some(file_utils::sha1_hex(&original));
+        fs::rename(&local, &disabled).unwrap();
+        let pending = missing_jobs(&jobs, staging.path()).unwrap();
+        assert_eq!(pending.len(), 2);
+        fs::write(&pending[1].path, &original).unwrap();
+        assert_eq!(
+            commit(&mods, &pending).unwrap_err().code(),
+            "mod_id_conflict"
+        );
+        assert!(!mods.join("main.jar").exists());
+
+        fs::rename(&disabled, &local).unwrap();
+        let pending = missing_jobs(&jobs, staging.path()).unwrap();
+        commit(&mods, &pending).unwrap();
+        assert!(mods.join("main.jar").is_file());
+        assert!(!mods.join("api-1.jar").exists());
+        assert_eq!(fs::read(&local).unwrap(), original);
+    }
+
+    #[test]
+    fn multiline_fabric_manifest_cannot_bypass_id_check() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let staging = staging_dir(dir.path()).unwrap();
+        let renamed = dir.path().join("My Mod.jar");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&renamed).unwrap());
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(
+            br#"{"id":"sample","description":"Line one
+Line two"}"#,
+        )
+        .unwrap();
+        drop(zip.finish().unwrap());
+        let new = job(staging.path(), "sample-2.jar");
+        write_jar(&new.path, "sample", "2");
+        assert_eq!(
+            commit(dir.path(), &[new]).unwrap_err().code(),
+            "mod_id_conflict"
+        );
+        assert!(!dir.path().join("sample-2.jar").exists());
+    }
+
+    #[test]
+    fn refuses_duplicate_ids_before_publishing_any_mod() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let staging = staging_dir(dir.path()).unwrap();
+        let first = job(staging.path(), "dependency.jar");
+        let second = job(staging.path(), "sample-2.jar");
+        write_jar(&first.path, "dependency", "1");
+        write_jar(&second.path, "sample", "2");
+        let old = mods.join("renamed.jar");
+        write_jar(&old, "sample", "1");
+        let original = fs::read(&old).unwrap();
+        let jobs = [first, second];
+        for path in [&old, &mods.join("renamed.jar.disabled")] {
+            if *path != old {
+                fs::rename(&old, path).unwrap();
+            }
+            assert_eq!(commit(&mods, &jobs).unwrap_err().code(), "mod_id_conflict");
+            assert_eq!(fs::read(path).unwrap(), original);
+            assert_eq!(fs::read_dir(&mods).unwrap().count(), 1);
+        }
+        let other = dir.path().join("other");
+        let third = job(staging.path(), "duplicate.jar");
+        write_jar(&third.path, "sample", "3");
+        assert_eq!(
+            commit(&other, &[jobs[1].clone(), third])
+                .unwrap_err()
+                .code(),
+            "mod_id_conflict"
+        );
+        // 展示名相同但 ID 不同可以共存。
+        commit(&other, &jobs).unwrap();
+        assert_eq!(fs::read_dir(other).unwrap().count(), 2);
     }
 
     #[test]

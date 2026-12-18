@@ -50,6 +50,24 @@ const versionIsolation = ref(true);
 
 let loadSeq = 0;
 
+// 检查更新扫描的是磁盘，面板列表可能还在加载。只重放本轮检查期间已成功的操作。
+interface FileChange {
+  from: string;
+  to?: string;
+}
+const changesDuringCheck: FileChange[] = [];
+
+function applyFileChange(list: ModUpdate[], { from, to }: FileChange): ModUpdate[] {
+  if (!to) return list.filter((item) => item.fileName !== from);
+  return list.map((item) => (item.fileName === from ? { ...item, fileName: to } : item));
+}
+
+function syncUpdateFile(from: string, to?: string) {
+  const change = { from, to };
+  updates.value = applyFileChange(updates.value, change);
+  if (checking.value) changesDuringCheck.push(change);
+}
+
 const updateMap = computed(() => {
   const map = new Map<string, ModUpdate>();
   for (const update of updates.value) {
@@ -130,9 +148,7 @@ async function toggleMod(mod: ModInfo) {
     await instanceApi.setModEnabled(task.instanceName, mod.fileName, enabled);
     if (!scope.isCurrent(task)) return;
     setModEnabledInList(mods.value, mod.fileName, enabled);
-    updates.value = updates.value.map((update) =>
-      update.fileName === oldFileName ? { ...update, fileName: mod.fileName } : update,
-    );
+    syncUpdateFile(oldFileName, mod.fileName);
     emit('changed');
   } catch (e) {
     if (!scope.isCurrent(task)) return;
@@ -161,6 +177,8 @@ async function deleteMod() {
     if (!scope.isCurrent(task)) return;
     deleteDialog.value = false;
     modToDelete.value = null;
+    mods.value = mods.value.filter((mod) => mod.fileName !== fileName);
+    syncUpdateFile(fileName);
     await loadMods();
     emit('changed');
   } catch (e) {
@@ -187,17 +205,24 @@ async function checkUpdates() {
   if (checking.value || !supported.value) return;
 
   const task = scope.begin();
+  changesDuringCheck.length = 0;
   checking.value = true;
   try {
     const { updates: found, total, matched } = await modApi.checkModUpdates(task.instanceName);
     if (!scope.isCurrent(task)) return;
-    updates.value = found;
+    updates.value = changesDuringCheck.reduce(applyFileChange, found);
+    // 用户可能直接向 mods 目录添加了文件，补齐列表后即可单独更新。
+    if (!loading.value && updates.value.length > 0) {
+      const installed = new Set(mods.value.map((mod) => mod.fileName));
+      if (updates.value.some((update) => !installed.has(update.fileName))) void loadMods();
+    }
+    const removed = found.length - updates.value.length;
     notificationStore.info(
       t('launch.updateResults'),
       t('launch.updateStats', {
-        total,
+        total: total - removed,
         current: matched - found.length,
-        available: found.length,
+        available: updates.value.length,
         unknown: total - matched,
       }),
     );
@@ -208,6 +233,7 @@ async function checkUpdates() {
   } finally {
     if (scope.isCurrent(task)) {
       checking.value = false;
+      changesDuringCheck.length = 0;
     }
   }
 }
@@ -221,7 +247,7 @@ async function updateMod(mod: ModInfo) {
   try {
     await modApi.updateMod(task.instanceName, mod.fileName, update.versionId, update.expectedSha1);
     if (!scope.isCurrent(task)) return;
-    updates.value = updates.value.filter((item) => item.fileName !== mod.fileName);
+    syncUpdateFile(update.fileName);
     await loadMods();
     emit('changed');
     notificationStore.success(
@@ -232,7 +258,7 @@ async function updateMod(mod: ModInfo) {
     if (!scope.isCurrent(task)) return;
     logError('Failed to update mod', e, 'ModsPanel');
     if (getErrorCode(e) === 'update_source_changed') {
-      updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
+      syncUpdateFile(update.fileName);
       await loadMods();
     }
     notificationStore.error(t('mods.updateFailed'), getErrorMessage(e), true);
@@ -244,7 +270,7 @@ async function updateMod(mod: ModInfo) {
 }
 
 async function updateAll() {
-  if (updatingAll.value || busyFile.value) return;
+  if (updatingAll.value || updatingFile.value || busyFile.value) return;
 
   const pending = [...updates.value];
   if (pending.length === 0) return;
@@ -267,19 +293,19 @@ async function updateAll() {
       if (selected === 'backup') emit('backup');
       if (selected !== 'update') return;
     }
+    const batchId = crypto.randomUUID();
     for (const update of pending) {
       // 切换实例后立刻停手，别把剩余更新写进另一个实例
       if (!scope.isCurrent(task)) break;
       try {
-        await modApi.updateMod(task.instanceName, update.fileName, update.versionId, update.expectedSha1);
+        await modApi.updateMod(task.instanceName, update.fileName, update.versionId, update.expectedSha1, batchId);
         if (!scope.isCurrent(task)) break;
         succeeded += 1;
-        updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
+        syncUpdateFile(update.fileName);
       } catch (e) {
         if (!scope.isCurrent(task)) break;
         failed += 1;
-        if (getErrorCode(e) === 'update_source_changed')
-          updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
+        if (getErrorCode(e) === 'update_source_changed') syncUpdateFile(update.fileName);
         logError(`Failed to update ${update.fileName}`, e, 'ModsPanel');
       }
     }
@@ -314,6 +340,7 @@ onMounted(() => {
 watch(
   () => props.instanceName,
   () => {
+    changesDuringCheck.length = 0;
     updates.value = [];
     checking.value = false;
     updatingFile.value = null;
@@ -365,7 +392,7 @@ watch(
         variant="tonal"
         size="small"
         :loading="updatingAll"
-        :disabled="busyFile !== null"
+        :disabled="busyFile !== null || updatingFile !== null"
         @click="updateAll"
       >
         {{ t('mods.updateAll', { count: updatableCount }) }}

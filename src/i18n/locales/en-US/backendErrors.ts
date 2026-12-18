@@ -31,6 +31,8 @@ export default {
       mod_file_not_found: 'The selected mod file was not found.',
       update_source_changed: 'The local file changed. Replacement was cancelled. Check for updates again.',
       mod_file_conflict: 'A file named {0} already exists or is disabled. Check the mod list and try again.',
+      mod_id_conflict:
+        'Both {1} and {2} contain mod {0}. Installation stopped. Review the mod list or use “Check for updates” to upgrade.',
       mod_dependency_limit: 'Installation stopped because the limit is {0} mods including dependencies.',
       mod_version_conflict: 'Installation stopped because mod {0} requires conflicting versions {1} and {2}.',
       mod_no_compatible_file: 'This mod has no file for the instance game version and loader.',

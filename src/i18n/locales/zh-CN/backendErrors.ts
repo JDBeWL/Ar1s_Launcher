@@ -30,6 +30,7 @@ export default {
       mod_file_not_found: '未找到指定的模组文件。',
       update_source_changed: '本地文件已改变，已取消替换。请重新检查更新。',
       mod_file_conflict: '已存在同名或已禁用的文件「{0}」。请在模组列表中检查后重试。',
+      mod_id_conflict: '「{1}」和「{2}」都包含模组 {0}，已取消安装。请查看模组列表，如需升级请用「检查更新」。',
       mod_dependency_limit: '一次最多安装 {0} 个模组（含依赖），本次安装已取消。',
       mod_version_conflict: '模组 {0} 的依赖版本冲突（{1} 和 {2}），本次安装已取消。',
       mod_no_compatible_file: '该模组没有适配此实例版本与加载器的文件。',

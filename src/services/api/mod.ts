@@ -49,12 +49,14 @@ export const modApi = {
     fileName: string,
     versionId: string,
     expectedSha1: string,
+    batchId?: string,
   ): Promise<ModInstallResult> {
     return invokeLong<ModInstallResult>('update_modrinth_mod', {
       instanceName,
       fileName,
       versionId,
       expectedSha1,
+      batchId,
     });
   },
 };

@@ -361,6 +361,7 @@ impl ModInstaller {
         file_name: String,
         version_id: String,
         expected_sha1: String,
+        batch_id: Option<String>,
     ) -> Result<InstalledMod, LauncherError> {
         let context = resolve_context(&instance_name).await?;
         files::validate_jar_name(file_name.strip_suffix(".disabled").unwrap_or(&file_name))?;
@@ -389,7 +390,7 @@ impl ModInstaller {
         let final_path = context.mods_dir.join(&final_name);
 
         // 自动备份失败会中止更新，不能出现“文件换了但存档没备份”的情况
-        crate::services::saves::auto_backup_before_update(&instance_name).await?;
+        crate::services::saves::auto_backup_before_update(&instance_name, batch_id).await?;
 
         // 下载期间不占实例锁；替换时重新检查并串行化启停/删除，避免复活已删文件
         let _instance_lock = instance::acquire_instance_lock(&context.game_dir).await?;
