@@ -100,7 +100,7 @@ pub struct ModProbe {
     pub sampled: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct JarJavaProfile {
     /// 用于下限判定的版本：忽略只出现一两次的孤立高版本类
     pub floor: u32,
@@ -109,6 +109,7 @@ pub struct JarJavaProfile {
     pub sampled: usize,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct CachedJarJava {
     len: u64,
     modified: Option<SystemTime>,
@@ -149,7 +150,12 @@ pub fn infer_java_for_version(version_id: &str) -> Option<u32> {
     let base = version_id.split('-').next()?.trim();
     let mut parts = base.split('.');
 
-    if parts.next()?.parse::<u32>().ok()? != 1 {
+    let major = parts.next()?.parse::<u32>().ok()?;
+    if major == 26 {
+        parts.next()?.parse::<u32>().ok()?;
+        return Some(25);
+    }
+    if major != 1 {
         return None;
     }
 
@@ -218,6 +224,9 @@ pub fn detect_loader(json: &Value, version_id: &str) -> LoaderKind {
         return LoaderKind::Fabric;
     }
 
+    if json["mainClass"] == "net.minecraft.client.main.Main" {
+        return LoaderKind::Vanilla;
+    }
     let id = version_id.to_lowercase();
     if id.contains("neoforge") {
         LoaderKind::NeoForge
@@ -442,7 +451,45 @@ fn scan_mods(mods_dir: &Path) -> (Vec<String>, Vec<ModProbe>) {
     {
         return (names, scan.probes.clone());
     }
+    let disk = mods_dir
+        .parent()
+        .map(|p| p.join(".ar1s/mod-java-v1.json"))
+        .filter(|_| files.len() >= 16);
+    if let Some(path) = &disk
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(saved) = serde_json::from_slice::<HashMap<PathBuf, CachedJarJava>>(&bytes)
+        && let Ok(mut cache) = JAR_JAVA_CACHE.lock()
+    {
+        for (p, v) in saved {
+            if p.parent() == Some(mods_dir)
+                && v.modified.is_some()
+                && cache.len() < JAR_JAVA_CACHE_MAX
+            {
+                cache.entry(p).or_insert(v);
+            }
+        }
+    }
     let mut probes = scan_mod_files(&files);
+    if let Some(path) = disk
+        && let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+        && let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent)
+    {
+        let bytes = JAR_JAVA_CACHE.lock().ok().and_then(|cache| {
+            serde_json::to_vec(
+                &cache
+                    .iter()
+                    .filter(|(p, _)| p.parent() == Some(mods_dir))
+                    .collect::<HashMap<_, _>>(),
+            )
+            .ok()
+        });
+        if let Some(bytes) = bytes
+            && std::io::Write::write_all(&mut tmp, &bytes).is_ok()
+        {
+            let _ = tmp.persist(path);
+        }
+    }
     probes.sort_by(|a, b| b.java.cmp(&a.java).then_with(|| a.file.cmp(&b.file)));
     if reusable
         && probes.len() == files.len()
@@ -607,60 +654,15 @@ fn resolve_declaration(game_dir: &Path, version_id: &str) -> (Option<u32>, Strin
     (None, base)
 }
 
-/// 沿继承链收集实际会作为客户端 jar 的文件；实例目录里可能有整包复制过来的 jar，
-/// 加载器实例则通常只有父版本那一份
-fn collect_client_jars(game_dir: &Path, version_id: &str) -> Vec<PathBuf> {
-    let versions_dir = game_dir.join("versions");
-    let mut jars = Vec::new();
-    let mut current = version_id.to_string();
-    let mut seen = std::collections::HashSet::new();
-
-    for _ in 0..=INHERITS_DEPTH {
-        if !seen.insert(current.clone()) {
-            break;
-        }
-
-        let Ok(dir) = crate::utils::file_utils::version_dir(&versions_dir, &current) else {
-            break;
-        };
-        let own = dir.join(format!("{}.jar", current));
-        if own.is_file() {
-            jars.push(own);
-        }
-
-        let Some(json) = read_version_json(game_dir, &current) else {
-            break;
-        };
-
-        if let Some(jar_id) = json["jar"].as_str()
-            && let Ok(jar_dir) = crate::utils::file_utils::version_dir(&versions_dir, jar_id)
-        {
-            let jar = jar_dir.join(format!("{}.jar", jar_id));
-            if jar.is_file() {
-                jars.push(jar);
-            }
-        }
-
-        match json["inheritsFrom"].as_str() {
-            Some(parent) => current = parent.to_string(),
-            None => break,
-        }
-    }
-
-    jars.sort();
-    jars.dedup();
-    jars
-}
-
+/// 只测量实际进入 classpath 的客户端，忽略目录里遗留的其他 JAR。
 fn measure_client_java(game_dir: &Path, version_id: &str) -> Option<u32> {
-    collect_client_jars(game_dir, version_id)
-        .into_iter()
-        .filter_map(|jar| {
-            let metadata = fs::metadata(&jar).ok()?;
-            cached_jar_java(&jar, metadata.len(), metadata.modified().ok())
-                .map(|profile| profile.floor)
-        })
-        .max()
+    let json = read_version_json(game_dir, version_id)?;
+    let id = crate::utils::minecraft::find_jar_version(&json, game_dir).ok()?;
+    let jar = crate::utils::file_utils::version_dir(&game_dir.join("versions"), &id)
+        .ok()?
+        .join(format!("{id}.jar"));
+    let meta = fs::metadata(&jar).ok()?;
+    cached_jar_java(&jar, meta.len(), meta.modified().ok()).map(|p| p.floor)
 }
 
 /// 模组目录跟着版本隔离走：开启时在实例目录，关闭时是共享的根目录。
@@ -690,8 +692,21 @@ pub fn list_mod_files(mods_dir: &Path) -> Vec<String> {
 
 pub fn analyze(version_id: &str, game_dir: &Path) -> InstanceProfile {
     let instance_json = read_version_json(game_dir, version_id);
-    let loader = instance_json
-        .as_ref()
+    let merged = super::version_json::load_and_merge_version_json(game_dir, version_id).ok();
+    analyze_profile(
+        version_id,
+        game_dir,
+        merged.as_ref().or(instance_json.as_ref()),
+        instance_json.is_some(),
+    )
+}
+pub(super) fn analyze_profile(
+    version_id: &str,
+    game_dir: &Path,
+    merged: Option<&Value>,
+    resolved: bool,
+) -> InstanceProfile {
+    let loader = merged
         .map(|json| detect_loader(json, version_id))
         .unwrap_or(LoaderKind::Vanilla);
 
@@ -700,11 +715,19 @@ pub fn analyze(version_id: &str, game_dir: &Path) -> InstanceProfile {
     // 兼容上限按这一代加载器算：1.13 的 Forge 换到 Java 25 是必崩，不是“不推荐”
     let mc = crate::utils::minecraft::parse_mc_version(&base_version_id);
 
-    let (mod_files, mods) = scan_mods(&mods_dir(
-        game_dir,
-        version_id,
-        crate::services::config::is_version_isolated(),
-    ));
+    let (mod_files, mods) = if loader == LoaderKind::Vanilla
+        && merged
+            .as_ref()
+            .is_some_and(|j| j["mainClass"] == "net.minecraft.client.main.Main")
+    {
+        (vec![], vec![])
+    } else {
+        scan_mods(&mods_dir(
+            game_dir,
+            version_id,
+            crate::services::config::is_version_isolated(),
+        ))
+    };
     let client_java = measure_client_java(game_dir, version_id);
 
     InstanceProfile {
@@ -719,7 +742,7 @@ pub fn analyze(version_id: &str, game_dir: &Path) -> InstanceProfile {
         loader,
         mods,
         declared_java: declared,
-        resolved: instance_json.is_some(),
+        resolved,
         version_id: version_id.to_string(),
         base_version_id,
         mod_files,
@@ -942,6 +965,7 @@ mod tests {
         assert_eq!(infer_java_for_version("1.20.1-forge-47.2.0"), Some(17));
         // 快照认不出来就交给兜底，不能乱猜
         assert_eq!(infer_java_for_version("24w14a"), None);
+        assert_eq!(infer_java_for_version("26.4"), Some(25));
     }
 
     #[test]
@@ -1159,9 +1183,9 @@ mod tests {
 
         assert_eq!(measure_client_java(&game, pack_id), Some(17));
 
-        // 实例目录自己带 jar 时与父版本取更高者，防止漏掉加载器自带的客户端
+        // 继承父版本时，目录里未引用的残留 JAR 不参与判定
         write_jar(&pack_dir.join(format!("{}.jar", pack_id)), 65);
-        assert_eq!(measure_client_java(&game, pack_id), Some(21));
+        assert_eq!(measure_client_java(&game, pack_id), Some(17));
     }
 
     #[test]
@@ -1570,5 +1594,77 @@ mod tests {
         assert!(profile.resolved);
         assert_eq!(profile.requirement.target, 8);
         assert_eq!(profile.requirement.hard_max, Some(8));
+    }
+
+    #[test]
+    fn launch_audit_vanilla_mods() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = dir.path().join("versions/1.20.1");
+        fs::create_dir_all(v.join("mods")).unwrap();
+        fs::write(v.join("1.20.1.json"),r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main","javaVersion":{"majorVersion":17}}"#).unwrap();
+        write_jar(&v.join("mods/ignored.jar"), 65);
+        fs::create_dir_all(dir.path().join("mods")).unwrap();
+        write_jar(&dir.path().join("mods/ignored.jar"), 65);
+        let p = analyze("1.20.1", dir.path());
+        println!(
+            "{:?} min {}: {:?}",
+            p.loader, p.requirement.min, p.requirement.reasons
+        );
+        assert_eq!(p.requirement.min, 17);
+    }
+
+    #[test]
+    fn launch_audit_fabric_nested() {
+        let dir = tempfile::tempdir().unwrap();
+        for (id, s) in [
+            ("Sky", r#"{"id":"Sky","inheritsFrom":"FabricBase"}"#),
+            (
+                "FabricBase",
+                r#"{"id":"FabricBase","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","inheritsFrom":"1.20.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.16.0"}]}"#,
+            ),
+            (
+                "1.20.1",
+                r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main","javaVersion":{"majorVersion":17}}"#,
+            ),
+        ] {
+            let d = dir.path().join("versions").join(id);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(format!("{id}.json")), s).unwrap();
+        }
+        let m =
+            crate::services::launcher::version_json::load_and_merge_version_json(dir.path(), "Sky")
+                .unwrap();
+        let p = analyze("Sky", dir.path());
+        println!("inherited main={} loader={:?}", m["mainClass"], p.loader);
+        assert_eq!(p.loader, LoaderKind::Fabric);
+    }
+
+    #[test]
+    fn launch_audit_jar_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        for (id, s) in [
+            (
+                "Sky",
+                r#"{"id":"Sky","jar":"1.20.1","inheritsFrom":"1.20.1"}"#,
+            ),
+            (
+                "1.20.1",
+                r#"{"id":"1.20.1","javaVersion":{"majorVersion":17}}"#,
+            ),
+        ] {
+            let d = dir.path().join("versions").join(id);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(format!("{id}.json")), s).unwrap();
+        }
+        write_jar(&dir.path().join("versions/1.20.1/1.20.1.jar"), 61);
+        write_jar(&dir.path().join("versions/Sky/Sky.jar"), 69);
+        let launch_jar = crate::utils::minecraft::find_jar_version(
+            &read_version_json(dir.path(), "Sky").unwrap(),
+            dir.path(),
+        )
+        .unwrap();
+        let p = analyze("Sky", dir.path());
+        println!("chosen jar={launch_jar} min={}", p.requirement.min);
+        assert_eq!(p.requirement.min, 17);
     }
 }

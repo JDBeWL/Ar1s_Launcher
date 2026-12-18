@@ -852,6 +852,16 @@ async fn verify_downloaded(
         )));
     }
 
+    if job.hash.is_none() && file_utils::jar_path(&job.path) {
+        let path = tmp_path.to_owned();
+        if !tokio::task::spawn_blocking(move || file_utils::check_zip(&path)).await? {
+            let _ = tokio::fs::remove_file(tmp_path).await;
+            return Err(LauncherError::Custom(format!(
+                "下载的 JAR 损坏: {}",
+                job.path.display()
+            )));
+        }
+    }
     let actual = hasher.finish_hex();
 
     if let Some(expected) = job.hash.as_deref()
@@ -984,12 +994,36 @@ fn forget_prefix(path: &Path) {
     }
 }
 
+fn xml_response(url: &str, ct: &str) -> bool {
+    ct.split(';')
+        .next()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/xml"))
+        && url
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|p| p.ends_with(".xml"))
+}
+#[test]
+fn accepts_xml_only_for_xml_downloads() {
+    assert!(xml_response(
+        "https://example.invalid/client.xml",
+        "text/xml; charset=utf-8"
+    ));
+    assert!(!xml_response("https://example.invalid/lib.jar", "text/xml"));
+    assert!(!xml_response(
+        "https://example.invalid/client.xml",
+        "text/html"
+    ));
+}
 fn validate_content_type(response: &reqwest::Response, url: &str) -> Result<(), LauncherError> {
     if let Some(ct) = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
     {
+        if xml_response(url, ct) {
+            return Ok(());
+        }
         let ct_lower = ct.to_ascii_lowercase();
         if ct_lower.starts_with("text/") || ct_lower.contains("json") || ct_lower.contains("html") {
             return Err(LauncherError::Custom(format!(
@@ -1049,6 +1083,21 @@ mod tests {
     use crate::models::DownloadJob;
     use crate::utils::file_utils::FileHasher;
     use std::path::{Path, PathBuf};
+
+    #[tokio::test]
+    async fn invalid_hashless_jar_is_rejected_before_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut j = job(0);
+        j.path = dir.path().join("quilt.jar");
+        let part = part_path(&j.path);
+        std::fs::write(&part, b"invalid").unwrap();
+        assert!(
+            super::verify_downloaded(&part, &j, FileHasher::new())
+                .await
+                .is_err()
+        );
+        assert!(!part.exists());
+    }
 
     fn job(size: u64) -> DownloadJob {
         DownloadJob {

@@ -134,6 +134,52 @@ pub fn list_resource_packs(instance_name: &str) -> Result<Vec<ResourcePackInfo>,
     Ok(packs)
 }
 
+pub(super) fn rename_selection(root: &Path, old: &str, new: &str) -> Result<(), LauncherError> {
+    let path = root.join("options.txt");
+    let (mut lines, crlf) = read_options(&path)?;
+    let mut changed = false;
+    for key in ["resourcePacks", "incompatibleResourcePacks"] {
+        if let Some(raw) = find_option(&lines, key) {
+            let mut ids = parse_pack_list(&raw);
+            let mut updated = false;
+            for id in &mut ids {
+                if pack_key(id) == pack_key(old) {
+                    *id = if id.starts_with("file/") {
+                        format!("file/{new}")
+                    } else {
+                        new.to_owned()
+                    };
+                    updated = true;
+                }
+            }
+            if updated {
+                set_option(&mut lines, key, &serde_json::to_string(&ids)?);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        write_options(&path, &lines, crlf)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn update_preserves_pack_order() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("options.txt");
+    fs::write(
+        &path,
+        "resourcePacks:[\"vanilla\",\"file/old.zip\",\"file/end.zip\"]\r\nlang:zh_cn\r\n",
+    )
+    .unwrap();
+    rename_selection(root.path(), "old.zip", "new.zip").unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "resourcePacks:[\"vanilla\",\"file/new.zip\",\"file/end.zip\"]\r\nlang:zh_cn\r\n"
+    );
+}
+
 pub async fn set_resource_pack_enabled(
     instance_name: String,
     file_name: String,

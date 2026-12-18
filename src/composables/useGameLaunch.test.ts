@@ -99,6 +99,7 @@ describe('useGameLaunch 文件修复', () => {
     const { launchInstance } = setup();
     expect(await launchInstance('A')).toBe(false);
     expect(mocks.downloadVersion).toHaveBeenCalledOnce();
+    expect(mocks.downloadVersion).toHaveBeenCalledWith('A', 'auto', 'background');
     expect(mocks.validateVersionFiles).toHaveBeenCalledTimes(2);
     expect(mocks.launchInstance).not.toHaveBeenCalled();
     expect(mocks.error).toHaveBeenCalledOnce();

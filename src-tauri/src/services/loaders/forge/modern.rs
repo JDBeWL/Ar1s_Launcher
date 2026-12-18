@@ -36,17 +36,13 @@ pub(crate) async fn manual_install_new_forge(
         serde_json::from_str(&content)?
     };
 
-    let version_json: Value = {
-        let mut content = String::new();
-        if let Ok(mut f) = archive.by_name("version.json") {
-            f.read_to_string(&mut content).ok();
-        }
-        if content.is_empty() {
-            serde_json::json!({})
-        } else {
-            serde_json::from_str(&content).unwrap_or(serde_json::json!({}))
-        }
-    };
+    let version_json: Value = serde_json::from_reader(archive.by_name("version.json")?)?;
+    if version_json["mainClass"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(LauncherError::Custom("Forge 缺少启动主类".into()));
+    }
 
     let libraries_dir = game_dir.join("libraries");
     let client = http_client::get_client();

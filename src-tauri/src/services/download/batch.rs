@@ -14,37 +14,33 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::async_runtime;
-use tauri::{Emitter, Listener, Window};
+use tauri::{Emitter, Window};
 use tokio::sync::Mutex;
 
-// 新操作只能替换已取消的标志，不能让旧任务恢复运行。
-static CANCEL_FLAG: std::sync::LazyLock<std::sync::Mutex<Arc<AtomicBool>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(Arc::new(AtomicBool::new(false))));
-
-pub(super) fn nested_cancel_flag() -> Arc<AtomicBool> {
-    CANCEL_FLAG
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone()
-}
-
-pub fn reset_cancel_flag() {
-    let mut flag = CANCEL_FLAG.lock().unwrap_or_else(|err| err.into_inner());
-    if flag.load(Ordering::Acquire) {
-        *flag = Arc::new(AtomicBool::new(false));
+// 每个取消入口只持有当前任务的弱引用，旧任务退出后取消状态随之失效。
+#[derive(Default)]
+pub(crate) struct CancelSlot(std::sync::Mutex<std::sync::Weak<AtomicBool>>);
+impl CancelSlot {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::Mutex::new(std::sync::Weak::new()))
     }
-}
-
-pub fn set_cancel_flag() {
-    nested_cancel_flag().store(true, Ordering::Release);
-}
-
-/// 批量下载执行层；调用方必须在新操作入口重置取消标志
-pub async fn download_all_files(
-    jobs: Vec<DownloadJob>,
-    window: &Window,
-) -> Result<(), LauncherError> {
-    download_batch(jobs, window, nested_cancel_flag(), None).await
+    pub(crate) fn start(&self) -> Result<Arc<AtomicBool>, LauncherError> {
+        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if current.upgrade().is_some() {
+            return Err(LauncherError::Busy("已有同类下载任务正在运行".into()));
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        *current = Arc::downgrade(&flag);
+        Ok(flag)
+    }
+    pub(crate) fn current(&self) -> Option<Arc<AtomicBool>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
+    pub(crate) fn cancel(&self) {
+        if let Some(flag) = self.current() {
+            flag.store(true, Ordering::Release);
+        }
+    }
 }
 
 pub(super) fn check_cancelled(cancel: &AtomicBool) -> Result<(), LauncherError> {
@@ -98,20 +94,10 @@ pub(super) async fn download_batch(
     let state = Arc::new(AtomicBool::new(true));
     let error_occurred = Arc::new(tokio::sync::Mutex::new(None::<String>));
 
-    // 监听必须在预校验之前就位：预校验要读几百个文件，这段时间也得能取消
-    let state_clone = state.clone();
-    let cancel = global_cancel.clone();
-    let listener_id = window.listen("cancel-download", move |_| {
-        // 只有调度器在退出前统一写状态，避免异步回调在重试成功后重建旧清单。
-        cancel.store(true, Ordering::Release);
-        state_clone.store(false, Ordering::Release);
-    });
-
     // 已在盘上的文件先单独核一遍，不占下载槽位
     let verified = preverify_existing(&filtered_jobs, &state, &global_cancel).await;
 
     if !state.load(Ordering::Acquire) || global_cancel.load(Ordering::Acquire) {
-        window.unlisten(listener_id);
         crate::utils::file_utils::flush_verify_cache();
         emit_cancelled_progress(window, 0, total_size);
         return Err(LauncherError::Cancelled);
@@ -128,7 +114,6 @@ pub(super) async fn download_batch(
     if filtered_jobs.is_empty() {
         let _ = std::fs::remove_file(&state_file);
         // 全都已经在盘上且校验通过，没有要下的
-        window.unlisten(listener_id);
         check_cancelled(&global_cancel)?;
         emit_completed_progress(window, total_size, total_size);
         return Ok(());
@@ -209,9 +194,6 @@ pub(super) async fn download_batch(
     saver_done.notify_one();
     let reporter_result = reporter_handle.await;
     let saver_result = state_saver_handle.await;
-
-    // 取消监听必须无条件执行，否则每失败一次就多留一个 cancel-download 监听
-    window.unlisten(listener_id);
 
     // 序列化在锁内完成，落盘放到锁外 + 阻塞线程：`fs::write` 可能卡在磁盘上，
     // 攥着 tokio 锁写文件会把所有等着 mark_completed 的下载任务一起拖住
@@ -716,18 +698,10 @@ fn emit_completed_progress(window: &Window, bytes: u64, total: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{nested_cancel_flag, order_jobs_for_dispatch, reset_cancel_flag, set_cancel_flag};
+    use super::{CancelSlot, order_jobs_for_dispatch};
     use crate::models::DownloadJob;
     use std::path::PathBuf;
-    use std::sync::Mutex;
     use std::sync::atomic::Ordering;
-
-    static CANCEL_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn cancel_is_set() -> bool {
-        nested_cancel_flag().load(Ordering::Acquire)
-    }
-
     fn job(size: u64) -> DownloadJob {
         DownloadJob {
             url: format!("https://example.com/{size}"),
@@ -818,26 +792,20 @@ mod tests {
     }
 
     #[test]
-    fn test_new_session_resets_previous_cancellation() {
-        let _guard = CANCEL_TEST_LOCK.lock().unwrap();
-        let old = nested_cancel_flag();
-        set_cancel_flag();
-        reset_cancel_flag();
-        assert!(old.load(Ordering::Acquire));
-
-        assert!(!cancel_is_set());
+    fn cancellation_is_scoped_to_one_operation() {
+        let a = CancelSlot::new();
+        let b = CancelSlot::new();
+        let active = a.start().unwrap();
+        let other = b.start().unwrap();
+        let nested = a.current().unwrap();
+        a.cancel();
+        assert!(a.start().is_err());
+        assert!(nested.load(Ordering::Acquire));
+        assert!(!other.load(Ordering::Acquire));
+        drop(active);
+        drop(nested);
+        assert!(!a.start().unwrap().load(Ordering::Acquire));
     }
-
-    #[test]
-    fn test_nested_download_preserves_existing_cancellation() {
-        let _guard = CANCEL_TEST_LOCK.lock().unwrap();
-        set_cancel_flag();
-
-        let flag = nested_cancel_flag();
-
-        assert!(flag.load(Ordering::Acquire));
-    }
-
     #[test]
     fn test_order_jobs_dispatches_largest_first() {
         let mut jobs = vec![job(10), job(500), job(0), job(100)];

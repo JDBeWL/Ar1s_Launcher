@@ -335,7 +335,7 @@ export function useInstanceCreation() {
         try {
           await downloadProgressSub.subscribe();
           const mirror = settingsStore.downloadMirror || undefined;
-          await api.version.downloadVersion(finalInstanceName, mirror);
+          await api.version.downloadVersion(finalInstanceName, mirror, 'background');
           progressText.value = translate('customInstall.validatingFiles');
           const remaining = await api.version.validateVersionFiles(finalInstanceName);
           if (remaining.length) {

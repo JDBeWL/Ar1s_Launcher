@@ -400,6 +400,12 @@ fn write_backup_at(
     })
 }
 
+fn valid_world_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains(':')
+        && !path.split('/').any(|part| part == "..")
+}
 fn write_backup_zip(
     world_dir: &Path,
     zip_path: &Path,
@@ -411,7 +417,8 @@ fn write_backup_zip(
 
     zip.start_file(BACKUP_MANIFEST, options)?;
     zip.write_all(serde_json::to_string_pretty(manifest)?.as_bytes())?;
-    append_dir_to_zip(&mut zip, world_dir, world_dir, options)?;
+    let mut remaining = MAX_EXTRACT_BYTES;
+    append_dir_to_zip(&mut zip, world_dir, world_dir, options, &mut remaining)?;
     zip.finish()?.sync_all()?;
     Ok(())
 }
@@ -421,6 +428,7 @@ fn append_dir_to_zip(
     root: &Path,
     current: &Path,
     options: SimpleFileOptions,
+    remaining: &mut u64,
 ) -> Result<(), LauncherError> {
     for entry in fs::read_dir(current)? {
         let entry = entry?;
@@ -434,16 +442,21 @@ fn append_dir_to_zip(
             .map_err(|error| LauncherError::Custom(format!("计算备份相对路径失败: {}", error)))?
             .to_string_lossy()
             .replace('\\', "/");
-        if relative.is_empty() || !file_utils::is_safe_relative_path(&relative) {
-            continue;
+        if !valid_world_path(&relative) {
+            return Err(LauncherError::Custom(format!(
+                "无法完整备份存档路径: {relative}"
+            )));
         }
 
         if file_type.is_dir() {
-            append_dir_to_zip(zip, root, &path, options)?;
+            append_dir_to_zip(zip, root, &path, options, remaining)?;
         } else if file_type.is_file() {
             zip.start_file(relative, options)?;
-            let mut input = io::BufReader::with_capacity(1024 * 1024, File::open(&path)?);
-            io::copy(&mut input, zip)?;
+            let input = io::BufReader::with_capacity(1024 * 1024, File::open(&path)?);
+            let copied = io::copy(&mut input.take(*remaining + 1), zip)?;
+            *remaining = remaining.checked_sub(copied).ok_or_else(|| {
+                LauncherError::Custom("存档超过可恢复的 16 GiB 上限，未替换原存档或轮换备份".into())
+            })?;
         }
     }
     Ok(())
@@ -632,7 +645,7 @@ pub(crate) fn extract_world_zip(zip_path: &Path, target_dir: &Path) -> Result<()
         if relative.is_empty() {
             continue;
         }
-        if !file_utils::is_safe_relative_path(&relative) {
+        if !valid_world_path(&relative) {
             return Err(LauncherError::Custom(format!(
                 "备份包含不安全的路径: {}",
                 relative
@@ -660,7 +673,7 @@ pub(crate) fn extract_world_zip(zip_path: &Path, target_dir: &Path) -> Result<()
             continue;
         };
         let relative = relative.to_string_lossy().replace('\\', "/");
-        if relative.is_empty() || !file_utils::is_safe_relative_path(&relative) {
+        if relative.is_empty() || !valid_world_path(&relative) {
             continue;
         }
         let out_path = target_dir.join(relative);
@@ -999,6 +1012,24 @@ fn should_skip_auto_backup(latest_auto_at: Option<i64>, now_ms: i64) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn backup_enforces_restore_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = tempfile::NamedTempFile::new().unwrap();
+        fs::write(dir.path().join("level.dat"), b"1234").unwrap();
+        let mut zip = ZipWriter::new(output.reopen().unwrap());
+        assert!(
+            append_dir_to_zip(
+                &mut zip,
+                dir.path(),
+                dir.path(),
+                SimpleFileOptions::default(),
+                &mut 3
+            )
+            .is_err()
+        );
+        assert!(!valid_world_path("a/../b"));
+    }
     fn write_level_dat(path: &Path, name: &str, last_played: i64) {
         let mut nbt = Vec::new();
         nbt.push(10);
@@ -1390,6 +1421,46 @@ mod tests {
             backups
                 .iter()
                 .all(|backup| backup.kind == SaveBackupKind::Auto)
+        );
+    }
+
+    #[test]
+    fn review_pre_restore_snapshot_preserves_all_world_data() {
+        let root = tempfile::tempdir().unwrap();
+        let saves = root.path().join("saves");
+        let backups = root.path().join("backups");
+        let world = saves.join("world");
+        fs::create_dir_all(world.join("datapacks")).unwrap();
+        fs::write(world.join("level.dat"), b"original").unwrap();
+        let a =
+            create_backup_at(&saves, &backups, "world", SaveBackupKind::Manual, 100, 2).unwrap();
+        fs::write(world.join("level.dat"), b"current").unwrap();
+        fs::write(world.join("datapacks/v1..v2.zip"), b"content").unwrap();
+        restore_world(
+            &saves,
+            &backups,
+            "world",
+            &backups.join("world").join(a.file_name),
+            2,
+        )
+        .unwrap();
+        let pre = list_backups_in(&backups)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.kind == SaveBackupKind::PreRestore)
+            .unwrap();
+        restore_world(
+            &saves,
+            &backups,
+            "world",
+            &backups.join("world").join(pre.file_name),
+            2,
+        )
+        .unwrap();
+        assert_eq!(fs::read(world.join("level.dat")).unwrap(), b"current");
+        assert!(
+            world.join("datapacks/v1..v2.zip").exists(),
+            "两次恢复都返回成功，但存档中的文件丢失"
         );
     }
 }

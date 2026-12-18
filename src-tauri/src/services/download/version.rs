@@ -4,7 +4,7 @@
 //! 元数据（清单 / 版本 JSON）按「所选源 → 其他国内镜像 → 官方」依次尝试，
 //! 每个文件的下载任务也带上整条镜像链，单源失败时由下载器直接换源。
 
-use super::batch::{check_cancelled, download_all_files, download_batch, nested_cancel_flag};
+use super::batch::{check_cancelled, download_batch};
 use super::http::get_http_client;
 use super::source::{self as download_sources, DownloadSource};
 use crate::errors::LauncherError;
@@ -25,6 +25,7 @@ use tauri::{Emitter, Window};
 pub async fn ensure_declared_libraries(
     version_json: &serde_json::Value,
     window: &Window,
+    cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
     let config = load_config()?;
     let libraries_base_dir = PathBuf::from(&config.game_dir).join("libraries");
@@ -38,7 +39,7 @@ pub async fn ensure_declared_libraries(
     }
 
     info!("补下载加载器库文件: {} 个", downloads.len());
-    download_all_files(downloads, window).await
+    download_batch(downloads, window, cancel, None).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,8 +52,16 @@ pub async fn process_and_download_version(
     version_id: String,
     mirror: Option<String>,
     window: &Window,
+    cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
-    download_version(version_id, mirror, window, VersionDownloadScope::Full).await
+    download_version(
+        version_id,
+        mirror,
+        window,
+        VersionDownloadScope::Full,
+        cancel,
+    )
+    .await
 }
 
 /// 只准备加载器安装和启动校验需要的原版核心：版本 JSON + client jar
@@ -60,8 +69,16 @@ pub async fn ensure_version_core(
     version_id: String,
     mirror: Option<String>,
     window: &Window,
+    cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
-    download_version(version_id, mirror, window, VersionDownloadScope::Core).await
+    download_version(
+        version_id,
+        mirror,
+        window,
+        VersionDownloadScope::Core,
+        cancel,
+    )
+    .await
 }
 
 async fn download_version(
@@ -69,9 +86,10 @@ async fn download_version(
     mirror: Option<String>,
     window: &Window,
     scope: VersionDownloadScope,
+    cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
     let mut visited = std::collections::HashSet::new();
-    let cancel = nested_cancel_flag();
+
     let game_dir = PathBuf::from(&load_config()?.game_dir);
     download_version_inner(
         version_id.clone(),
@@ -84,8 +102,11 @@ async fn download_version(
     )
     .await?;
     check_cancelled(&cancel)?;
+    if scope == VersionDownloadScope::Full {
+        crate::services::loaders::artifacts::repair(&game_dir, &version_id, &cancel).await?;
+    }
     // 父子层可能引用相同路径。所有层落盘后再确认最终的继承链。
-    if scope == VersionDownloadScope::Full && visited.len() > 1 {
+    if scope == VersionDownloadScope::Full {
         tokio::task::spawn_blocking(move || confirm_inherited_files(&game_dir, &version_id))
             .await??;
     }
@@ -364,6 +385,9 @@ async fn collect_dependencies(
     source: DownloadSource,
 ) -> Result<Vec<DownloadJob>, LauncherError> {
     let mut downloads = Vec::new();
+    if let Some(job) = crate::services::file_verification::log_config(game_dir, version_json) {
+        downloads.push(job);
+    }
     collect_assets(
         client,
         version_json,
@@ -552,6 +576,10 @@ fn collect_libraries(
             continue;
         }
 
+        if crate::services::loaders::artifacts::generated(&file.relative_path, file.url.as_deref())
+        {
+            continue;
+        }
         let target_path = libraries_base_dir.join(&file.relative_path);
 
         // maven 回退路径才按“文件已在位”跳过；官方 artifact 的续传/校验交给下载状态
@@ -678,7 +706,11 @@ mod tests {
             r#"{"id":"base","assetIndex":{"id":"parent"}}"#,
         )
         .unwrap();
-        fs::write(root.join("versions/base/base.jar"), b"base").unwrap();
+        fs::write(
+            root.join("versions/base/base.jar"),
+            crate::utils::file_utils::test_jar_bytes(),
+        )
+        .unwrap();
         fs::write(root.join("assets/indexes/parent.json"), r#"{"objects":{}}"#).unwrap();
         let hash = crate::utils::file_utils::sha1_hex(b"data");
         let index = json!({"objects":{"sound":{"hash":hash,"size":4}}}).to_string();

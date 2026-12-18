@@ -78,7 +78,7 @@ pub(crate) fn find_installed_loader_dir(
 
 pub(crate) fn is_new_forge(mc_version: &str) -> bool {
     crate::utils::minecraft::parse_mc_version(mc_version)
-        .is_some_and(|(major, minor)| major == 1 && minor >= 13)
+        .is_some_and(|(major, minor)| major > 1 || (major == 1 && minor >= 13))
 }
 
 /// 安装器写入 versions 目录的 id，后续目录重命名依赖它

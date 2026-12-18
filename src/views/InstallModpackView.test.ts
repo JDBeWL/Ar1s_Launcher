@@ -111,6 +111,17 @@ describe('InstallModpackView', () => {
     expect(router.push).toHaveBeenCalledWith('/instance-manager');
   });
 
+  it('整合包补全使用独立的取消通道', async () => {
+    route.query = { projectId: 'proj-1', title: 'Integrated Pack' };
+    services.modpackApi.getModrinthModpackVersions.mockResolvedValue(VERSIONS);
+    services.versionApi.validateVersionFiles.mockResolvedValueOnce(['client.jar']);
+    const wrapper = mountComponent(InstallModpackView);
+    await settle();
+    await wrapper.find('.install-btn').trigger('click');
+    await settle();
+    expect(services.versionApi.downloadVersion.mock.calls[0]?.[2]).toBe('pack');
+  });
+
   it('安装失败时提示错误，停留在当前页面', async () => {
     route.query = { projectId: 'proj-1', title: 'Integrated Pack' };
     services.modpackApi.getModrinthModpackVersions.mockResolvedValue(VERSIONS);

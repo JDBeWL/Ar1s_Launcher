@@ -164,7 +164,7 @@ export function useGameLaunch(onLoginRequired?: () => void) {
       await repairEventSub.subscribe();
       const mirror = settingsStore.downloadMirror || undefined;
 
-      await versionApi.downloadVersion(instanceName, mirror);
+      await versionApi.downloadVersion(instanceName, mirror, 'background');
       return true;
     } catch (err) {
       logError('Repair failed', err, 'useGameLaunch');
@@ -175,6 +175,29 @@ export function useGameLaunch(onLoginRequired?: () => void) {
       isRepairing.value = false;
       repairProgress.value = null;
     }
+  }
+
+  async function ensureFiles(instanceName: string, missingFiles: string[]) {
+    if (missingFiles.length > 0) {
+      const shouldRepair = await notificationStore.confirm(
+        translate('launch.missingFilesTitle'),
+        translate('launch.missingFilesContent', { count: missingFiles.length }, missingFiles.length),
+        'warning',
+      );
+
+      if (!shouldRepair || !(await repairInstance(instanceName))) return false;
+      missingFiles = await versionApi.validateVersionFiles(instanceName);
+      if (missingFiles.length > 0) {
+        notificationStore.error(
+          translate('launch.repairFailed'),
+          translate('launch.stillMissing', { count: missingFiles.length }),
+          true,
+        );
+        return false;
+      }
+      notificationStore.success(translate('launch.repairDone'), translate('launch.repairDoneHint'));
+    }
+    return true;
   }
 
   async function launchInstance(instanceName: string): Promise<boolean> {
@@ -205,25 +228,8 @@ export function useGameLaunch(onLoginRequired?: () => void) {
           : undefined;
       const [initial] = await Promise.all([preflight(), refresh]);
       let [missingFiles, compatibility] = initial;
-      if (missingFiles.length > 0) {
-        const shouldRepair = await notificationStore.confirm(
-          translate('launch.missingFilesTitle'),
-          translate('launch.missingFilesContent', { count: missingFiles.length }, missingFiles.length),
-          'warning',
-        );
-
-        if (!shouldRepair || !(await repairInstance(instanceName))) return false;
-        [missingFiles, compatibility] = await preflight();
-        if (missingFiles.length > 0) {
-          notificationStore.error(
-            translate('launch.repairFailed'),
-            translate('launch.stillMissing', { count: missingFiles.length }),
-            true,
-          );
-          return false;
-        }
-        notificationStore.success(translate('launch.repairDone'), translate('launch.repairDoneHint'));
-      }
+      if (!(await ensureFiles(instanceName, missingFiles))) return false;
+      if (missingFiles.length) compatibility = await javaApi.checkJavaCompatibility(instanceName).catch(() => null);
 
       const javaResolve = await resolveJava(instanceName, compatibility);
       if (!javaResolve.shouldLaunch) return false;
@@ -248,6 +254,7 @@ export function useGameLaunch(onLoginRequired?: () => void) {
   async function relaunchWithJava(instanceName: string, javaPath: string): Promise<boolean> {
     try {
       loading.value = true;
+      if (!(await ensureFiles(instanceName, await versionApi.validateVersionFiles(instanceName)))) return false;
       await instanceApi.launchInstance(instanceName, javaPath, false);
       notificationStore.info(
         translate('launch.relaunching'),

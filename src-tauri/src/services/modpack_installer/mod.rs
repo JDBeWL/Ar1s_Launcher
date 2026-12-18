@@ -42,7 +42,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static MODPACK_CANCEL_FLAG: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+use crate::services::download::batch::CancelSlot;
+static INSTALL: CancelSlot = CancelSlot::new();
 
 pub(super) const MAX_EXTRACTED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
@@ -50,20 +51,11 @@ pub(super) const MAX_EXTRACTED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub(super) const MAX_MODPACK_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 pub(super) fn get_cancel_flag() -> Arc<AtomicBool> {
-    MODPACK_CANCEL_FLAG
-        .get_or_init(|| Arc::new(AtomicBool::new(false)))
-        .clone()
-}
-
-pub fn reset_modpack_cancel_flag() {
-    get_cancel_flag().store(false, Ordering::SeqCst);
-    crate::services::download::batch::reset_cancel_flag();
+    INSTALL.current().unwrap_or_default()
 }
 
 pub fn set_modpack_cancel_flag() {
-    get_cancel_flag().store(true, Ordering::SeqCst);
-    // 原版下载走独立的取消标志；不联动的话取消要等整轮下载跑完才生效
-    crate::services::download::batch::set_cancel_flag();
+    INSTALL.cancel();
 }
 
 pub(super) fn is_cancelled() -> bool {
@@ -122,7 +114,7 @@ impl ModpackInstaller {
         options: ModpackInstallOptions,
         window: &tauri::Window,
     ) -> Result<(), LauncherError> {
-        reset_modpack_cancel_flag();
+        let _session = INSTALL.start()?;
         validate_new_instance_name(&options.instance_name)?;
 
         let config = config::load_config()?;
@@ -155,7 +147,7 @@ impl ModpackInstaller {
         options: ModpackInstallOptions,
         window: &tauri::Window,
     ) -> Result<Vec<CfManualFile>, LauncherError> {
-        reset_modpack_cancel_flag();
+        let _session = INSTALL.start()?;
         validate_new_instance_name(&options.instance_name)?;
 
         let config = config::load_config()?;
@@ -194,7 +186,7 @@ impl ModpackInstaller {
         options: LocalModpackInstallOptions,
         window: &tauri::Window,
     ) -> Result<Vec<CfManualFile>, LauncherError> {
-        reset_modpack_cancel_flag();
+        let _session = INSTALL.start()?;
         validate_new_instance_name(&options.instance_name)?;
 
         let archive_path = PathBuf::from(&options.file_path);

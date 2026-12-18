@@ -417,6 +417,43 @@ pub fn replace_file_atomically(staged: &Path, target: &Path) -> Result<(), Launc
     Ok(())
 }
 
+/// 配置写入失败时保留旧包，撤销新文件。
+pub(crate) fn commit_pack_update(
+    old: &Path,
+    staged: &Path,
+    target: &Path,
+    select: impl FnOnce() -> Result<(), LauncherError>,
+) -> Result<(), LauncherError> {
+    if !old.is_file() {
+        return Err(LauncherError::Custom("原文件已删除，更新已取消".into()));
+    }
+    if old == target {
+        return replace_file_atomically(staged, target);
+    }
+    tempfile::TempPath::try_from_path(staged)?
+        .persist_noclobber(target)
+        .map_err(|e| e.error)?;
+    if let Err(error) = select() {
+        fs::remove_file(target)?;
+        return Err(error);
+    }
+    fs::remove_file(old)?;
+    Ok(())
+}
+
+#[test]
+fn pack_update_rolls_back_on_config_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.zip");
+    let new = dir.path().join("new.zip");
+    let staged = dir.path().join("stage");
+    fs::write(&old, "old").unwrap();
+    fs::write(&staged, "new").unwrap();
+    assert!(commit_pack_update(&old, &staged, &new, || Err(LauncherError::Cancelled)).is_err());
+    assert!(!new.exists());
+    assert_eq!(fs::read(old).unwrap(), b"old");
+}
+
 /// `.bak` 与目标同目录，保证 rename 落在同一个卷上（同卷 rename 才是原子的）
 fn backup_path_for(target: &Path) -> PathBuf {
     let mut name = target
@@ -452,6 +489,9 @@ pub fn verify_file(
         return Ok(false);
     }
 
+    if expected_hash.is_none() && jar_path(path) {
+        return Ok(intact_jar(path));
+    }
     if verify_cache::matches(path, &metadata, expected_hash) {
         debug!("文件指纹未变，跳过哈希计算: {}", path.display());
         return Ok(true);
@@ -493,9 +533,97 @@ impl Drop for TempPathGuard {
     }
 }
 
+pub(crate) fn jar_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".jar") || name.ends_with(".jar.part")
+        })
+}
+pub(crate) fn intact_jar(path: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::SystemTime;
+    type Cache = HashMap<std::path::PathBuf, (u64, SystemTime)>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(time) = meta.modified() else {
+        return check_zip(path);
+    };
+    let key = (meta.len(), time);
+    if CACHE
+        .lock()
+        .is_ok_and(|cache| cache.get(path) == Some(&key))
+    {
+        return true;
+    }
+    if !check_zip(path) {
+        return false;
+    }
+    if let Ok(mut cache) = CACHE.lock() {
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(path.to_owned(), key);
+    }
+    true
+}
+pub(crate) fn check_zip(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    !zip.is_empty()
+        && (0..zip.len()).all(|i| {
+            zip.by_index(i)
+                .is_ok_and(|mut entry| std::io::copy(&mut entry, &mut std::io::sink()).is_ok())
+        })
+}
+
+#[cfg(test)]
+pub(crate) fn test_jar_bytes() -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file(
+        "META-INF/MANIFEST.MF",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(b"Manifest-Version: 1.0\r\n\r\n").unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashless_jar_requires_readable_contents_and_crc_even_for_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loader.jar");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        zip.start_file(
+            "Main.class",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        zip.write_all(b"payload").unwrap();
+        zip.finish().unwrap();
+        assert!(verify_file(&path, None, 0).unwrap());
+        let mut bytes = fs::read(&path).unwrap();
+        let pos = bytes.windows(7).position(|w| w == b"payload").unwrap();
+        bytes[pos] ^= 1;
+        let part = dir.path().join("loader.jar.part");
+        fs::write(&part, &bytes).unwrap();
+        assert!(!verify_file(&part, None, bytes.len() as u64).unwrap());
+        fs::write(&path, b"bad").unwrap();
+        assert!(!verify_file(&path, None, 0).unwrap());
+    }
 
     #[test]
     fn copying_a_directory_to_itself_cannot_truncate_files() {

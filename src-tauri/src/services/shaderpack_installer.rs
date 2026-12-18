@@ -240,11 +240,18 @@ impl ShaderPackInstaller {
         let staged_path = staging.join(&staged_name);
         let final_path = context.packs_dir.join(&staged_name);
 
-        file_utils::replace_file_atomically(&staged_path, &final_path)?;
-        // 新旧文件名不同时，残留的旧文件单独删
-        if old_path != final_path {
-            let _ = fs::remove_file(&old_path);
+        let _lock = crate::services::instance::acquire_instance_lock(&context.game_dir).await?;
+        let root = launcher::isolation::content_root_for(&context.game_dir, &instance_name);
+        if root.join("shaderpacks") != context.packs_dir
+            || Path::new(&config::load_config()?.game_dir) != context.game_dir
+        {
+            return Err(LauncherError::Custom(
+                "下载期间游戏目录或隔离设置已变更".into(),
+            ));
         }
+        file_utils::commit_pack_update(&old_path, &staged_path, &final_path, || {
+            crate::services::shaderpack::rename_selection(&root, &file_name, &staged_name)
+        })?;
 
         info!("光影包更新: {} -> {}", file_name, staged_name);
 

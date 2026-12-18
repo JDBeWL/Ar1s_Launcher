@@ -100,8 +100,27 @@ pub async fn install_forge(
     let installer_temp = download_forge_installer(&forge_ver).await?;
     let installer_path = installer_temp.as_ref();
 
+    // 以安装器的实际清单布局为准，只有读不到清单时才按版本推断。
+    let modern = fs::File::open(installer_path)
+        .ok()
+        .and_then(|f| zip::ZipArchive::new(f).ok())
+        .and_then(|mut archive| {
+            if archive.index_for_name("version.json").is_some() {
+                return Some(true);
+            }
+            let profile: Value =
+                serde_json::from_reader(archive.by_name("install_profile.json").ok()?).ok()?;
+            if profile["processors"].is_array() {
+                Some(true)
+            } else if profile["versionInfo"].is_object() {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| is_new_forge(mc_version));
     // 旧版安装器不会自动取这三个库，需预先落入 libraries
-    if !is_new_forge(mc_version) {
+    if !modern {
         let libs_dir = game_dir.join("libraries");
         for result in [
             download_launchwrapper_library(&libs_dir, mc_version).await,
@@ -162,7 +181,7 @@ pub async fn install_forge(
             check_cancelled(cancel)?;
             warn!("Forge: 官方安装器失败: {}, 尝试手动安装", e);
 
-            if is_new_forge(mc_version) {
+            if modern {
                 manual_install_new_forge(
                     installer_path,
                     game_dir,
@@ -178,11 +197,20 @@ pub async fn install_forge(
                 manual_install_old_forge(installer_path, game_dir, &forge_ver, instance_name)
                     .await?;
             }
+            if modern {
+                super::artifacts::record(
+                    game_dir,
+                    instance_name,
+                    installer_path,
+                    super::LoaderType::Forge {
+                        mc_version: mc_version.into(),
+                        loader_version: forge_version.into(),
+                    },
+                )?;
+            }
             return Ok(());
         }
     }
-
-    drop(installer_temp);
 
     // 装完必须能在 versions 里找到加载器 JSON，否则实例会安静地退化成原版
     let installed_id = find_installed_loader_dir(
@@ -199,6 +227,17 @@ pub async fn install_forge(
     })?;
 
     publish_loader_profile(&versions_dir, &installed_id, instance_name)?;
+    if modern {
+        super::artifacts::record(
+            game_dir,
+            instance_name,
+            installer_path,
+            super::LoaderType::Forge {
+                mc_version: mc_version.into(),
+                loader_version: forge_version.into(),
+            },
+        )?;
+    }
     info!("Forge: 安装完成");
     Ok(())
 }

@@ -5,7 +5,7 @@
 use crate::errors::LauncherError;
 use crate::models::InstanceInfo;
 use crate::models::InstanceSettings;
-use crate::services::download::batch::reset_cancel_flag;
+
 use crate::services::instance::{self, ModInfo};
 use crate::services::instance_settings;
 use crate::services::loaders::LoaderType;
@@ -31,7 +31,6 @@ pub async fn create_instance(
     loader: Option<LoaderType>,
     window: tauri::Window,
 ) -> Result<(), LauncherError> {
-    reset_cancel_flag();
     instance::create_instance(new_instance_name, base_version_id, loader, &window).await
 }
 

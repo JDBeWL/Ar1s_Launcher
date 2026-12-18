@@ -163,6 +163,7 @@ describe('useInstanceCreation 安装流程', () => {
     mocks.downloadVersion.mockRejectedValueOnce(new Error('网络断开'));
     const form = setup();
     expect(await form.createInstance()).toBe(false);
+    expect(mocks.downloadVersion).toHaveBeenCalledWith(expect.any(String), 'auto', 'background');
     expect(form.installing.value).toBe(false);
     expect(form.showProgress.value).toBe(false);
     expect(mocks.warning).toHaveBeenCalledWith(

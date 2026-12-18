@@ -50,6 +50,26 @@ pub(crate) async fn run_processors(
             continue;
         }
 
+        // 仅当所有声明输出都能按安装器摘要核实时跳过。
+        if let Some(outputs) = processor["outputs"].as_object()
+            && !outputs.is_empty()
+            && outputs.iter().all(|(key, value)| {
+                let path = PathBuf::from(resolve_processor_arg(key, data, vars));
+                let Some(raw) = value.as_str() else {
+                    return false;
+                };
+                let expected = resolve_processor_arg(raw, data, vars);
+                path.starts_with(libraries_dir)
+                    && crate::utils::file_utils::parse_sha1(expected.trim_matches('\''))
+                        .is_some_and(|hash| {
+                            crate::utils::file_utils::sha1_file(&path)
+                                .is_ok_and(|actual| actual == hash)
+                        })
+            })
+        {
+            debug!("处理器 {} 的全部输出已校验，跳过", idx + 1);
+            continue;
+        }
         let jar_name = match processor.get("jar").and_then(|j| j.as_str()) {
             Some(j) => j,
             None => continue,

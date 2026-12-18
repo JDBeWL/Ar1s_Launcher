@@ -78,6 +78,7 @@ pub async fn delete_instance(instance_name: String) -> Result<(), LauncherError>
         })?;
 
     // 整个实例目录可能上 GB，删除会长时间占住线程，不能放在 async worker 上
+    ensure_unreferenced(&versions_dir, &instance_name)?;
     let dir_to_delete = instance_dir.clone();
     tokio::task::spawn_blocking(move || fs::remove_dir_all(&dir_to_delete))
         .await
@@ -136,11 +137,42 @@ fn write_new_json(dir: &Path, path: &Path, json: &Value) -> Result<(), LauncherE
     Ok(())
 }
 
+fn ensure_unreferenced(versions: &Path, id: &str) -> Result<(), LauncherError> {
+    for entry in fs::read_dir(versions)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == id {
+            continue;
+        }
+        let path = entry.path().join(format!("{name}.json"));
+        if !path.try_exists()? {
+            continue;
+        }
+        let Ok(profile) = serde_json::from_slice::<Value>(&fs::read(path)?) else {
+            continue;
+        };
+        if ["inheritsFrom", "jar"].iter().any(|key| {
+            profile[*key]
+                .as_str()
+                .is_some_and(|parent| parent.eq_ignore_ascii_case(id))
+        }) {
+            return Err(LauncherError::Custom(format!(
+                "实例 {name} 依赖 {id}，无法重命名或删除该基础版本"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn rename_instance_files(
     versions: &Path,
     old: &str,
     new: &str,
 ) -> Result<(), LauncherError> {
+    ensure_unreferenced(versions, old)?;
     let dir = versions.join(old);
     let dest = versions.join(new);
     let old_json = dir.join(format!("{old}.json"));
@@ -156,6 +188,9 @@ pub(super) fn rename_instance_files(
         .ok_or_else(|| LauncherError::Custom("版本 JSON 格式无效".into()))?;
     object.insert("id".into(), Value::String(new.into()));
     let has_jar = old_jar.try_exists()?;
+    if has_jar && object.get("jar").and_then(Value::as_str) == Some(old) {
+        object.insert("jar".into(), Value::String(new.into()));
+    }
     if new_jar.try_exists()? {
         return Err(LauncherError::Custom("目标 JAR 文件已存在".into()));
     }

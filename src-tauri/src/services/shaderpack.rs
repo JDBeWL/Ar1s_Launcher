@@ -155,6 +155,33 @@ fn detect_backend(root: &Path) -> Backend {
     Backend::Unknown
 }
 
+pub(super) fn rename_selection(root: &Path, old: &str, new: &str) -> Result<(), LauncherError> {
+    let Some(path) = detect_backend(root).config_path(root) else {
+        return Ok(());
+    };
+    let mut properties = PropertiesFile::load(&path)?;
+    if properties
+        .get("shaderPack")
+        .is_some_and(|v| v.eq_ignore_ascii_case(old))
+    {
+        properties.set("shaderPack", new);
+        properties.save()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn update_preserves_disabled_shader() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("config")).unwrap();
+    let path = root.path().join("config/iris.properties");
+    fs::write(&path, "shaderPack=old.zip\nenableShaders=false\n").unwrap();
+    rename_selection(root.path(), "old.zip", "new.zip").unwrap();
+    let props = PropertiesFile::load(&path).unwrap();
+    assert_eq!(props.get("shaderPack").as_deref(), Some("new.zip"));
+    assert_eq!(props.get("enableShaders").as_deref(), Some("false"));
+}
+
 pub fn list_shader_packs(instance_name: &str) -> Result<ShaderPackList, LauncherError> {
     let context = resolve_context(instance_name)?;
     let state = read_state(&context);

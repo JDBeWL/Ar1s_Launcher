@@ -70,6 +70,7 @@ pub async fn create_instance(
         base_version_id.clone(),
         config.download_mirror.clone(),
         window,
+        Default::default(),
     )
     .await?;
 
@@ -108,7 +109,9 @@ pub async fn create_instance(
             .and_then(|content| serde_json::from_str::<Value>(&content).ok())
         {
             Some(json) => {
-                if let Err(e) = download::ensure_declared_libraries(&json, window).await {
+                if let Err(e) =
+                    download::ensure_declared_libraries(&json, window, Default::default()).await
+                {
                     warn!("加载器库文件没补全，首次启动前可能需要「修复实例」: {}", e);
                 }
             }

@@ -17,6 +17,19 @@ use std::fs;
 use std::path::Path;
 use tauri::Emitter;
 
+fn validate_pack_name(name: &str, mc: &str) -> Result<(), LauncherError> {
+    if name.eq_ignore_ascii_case(mc) {
+        return Err(LauncherError::Custom("整合包实例不能与基础版本同名".into()));
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_self_inheriting_pack() {
+    assert!(validate_pack_name("24W10A", "24w10a").is_err());
+    assert!(validate_pack_name("Sky", "1.20.1").is_ok());
+}
+
 /// 解压 → 复制 overrides → 下载清单文件 → 装游戏与加载器 → 写 instance.json
 impl ModpackInstaller {
     pub(super) async fn install_plan(
@@ -26,6 +39,7 @@ impl ModpackInstaller {
         targets: &InstallTargets,
         window: &tauri::Window,
     ) -> Result<(), LauncherError> {
+        validate_pack_name(instance_name, &plan.index.dependencies.minecraft)?;
         let send_progress = progress_emitter(window);
 
         // 解压 overrides 和下载清单文件都要写盘；先按「还缺多少」预检一次，
@@ -174,6 +188,7 @@ impl ModpackInstaller {
             mc_version.clone(),
             config.download_mirror.clone(),
             window,
+            cancel.clone(),
         )
         .await;
         // 下载被取消时错误文案来自下载模块，这里统一成安装取消
@@ -220,7 +235,7 @@ impl ModpackInstaller {
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
         if let Some(json) = instance_json
-            && let Err(e) = download::ensure_declared_libraries(&json, window).await
+            && let Err(e) = download::ensure_declared_libraries(&json, window, cancel.clone()).await
         {
             if e.is_cancelled() {
                 return Err(e);

@@ -413,3 +413,54 @@ fn scan_follows_numeric_loader_parent_and_recovers_metadata_on_parse_failure() {
         assert_eq!(instance.game_version.as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn review_rename_preserves_child_instance() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("versions");
+    fs::create_dir_all(dir.join("1.20.1")).unwrap();
+    fs::create_dir_all(dir.join("Fabric")).unwrap();
+    fs::write(
+        dir.join("1.20.1/1.20.1.json"),
+        r#"{"id":"1.20.1","mainClass":"Main"}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("1.20.1/1.20.1.jar"),
+        crate::utils::file_utils::test_jar_bytes(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("Fabric/Fabric.json"),
+        r#"{"id":"Fabric","inheritsFrom":"1.20.1"}"#,
+    )
+    .unwrap();
+    let validate =
+        || crate::services::file_verification::validate_files(root.path(), "Fabric").unwrap();
+    assert!(validate().is_empty());
+    let error = super::lifecycle::rename_instance_files(&dir, "1.20.1", "Vanilla").unwrap_err();
+    assert!(error.to_string().contains("Fabric"));
+    assert!(validate().is_empty());
+}
+
+#[test]
+fn review_rename_preserves_explicit_self_jar() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("versions");
+    fs::create_dir_all(dir.join("Sky")).unwrap();
+    fs::write(
+        dir.join("Sky/Sky.json"),
+        r#"{"id":"Sky","jar":"Sky","mainClass":"Main"}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("Sky/Sky.jar"),
+        crate::utils::file_utils::test_jar_bytes(),
+    )
+    .unwrap();
+    let validate =
+        |name| crate::services::file_verification::validate_files(root.path(), name).unwrap();
+    assert!(validate("Sky").is_empty());
+    super::lifecycle::rename_instance_files(&dir, "Sky", "Land").unwrap();
+    assert_eq!(validate("Land"), Vec::<String>::new());
+}

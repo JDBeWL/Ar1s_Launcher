@@ -10,13 +10,17 @@ export const versionApi = {
     return withCache(CacheKeys.VERSIONS, () => dedupedInvoke<VersionManifest>('get_versions'));
   },
 
-  async downloadVersion(versionId: string, mirror?: string): Promise<void> {
+  async downloadVersion(
+    versionId: string,
+    mirror?: string,
+    owner: 'queue' | 'pack' | 'background' = 'queue',
+  ): Promise<void> {
     // 下载不去重，每次都是新请求
-    return withGameDirInfoInvalidation(() => invokeLong('download_version', { versionId, mirror }));
+    return withGameDirInfoInvalidation(() => invokeLong('download_version', { versionId, mirror, owner }));
   },
 
-  async cancelDownload(): Promise<void> {
-    return invokeCommand('cancel_download');
+  async cancelDownload(owner: 'queue' | 'pack' = 'queue'): Promise<void> {
+    return invokeCommand('cancel_download', { owner });
   },
 
   async validateVersionFiles(versionId: string): Promise<string[]> {

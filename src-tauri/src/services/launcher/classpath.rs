@@ -193,14 +193,7 @@ pub fn precheck_launchwrapper_libraries(
         emit,
     );
 
-    precheck_and_heal_library(
-        classpath,
-        libraries_base_dir,
-        "Forge/FML",
-        &["minecraftforge", "forge-", "/fml/", "\\fml\\"],
-        &["forge", "minecraftforge", "net/minecraftforge/forge"],
-        emit,
-    );
+    // Forge 本体必须由版本配置指定，不能从其他实例猜测。
 
     precheck_and_heal_library(
         classpath,
@@ -355,4 +348,20 @@ mod tests {
             msg
         );
     }
+}
+
+#[test]
+fn launch_audit_legacy_cross_loader() {
+    let dir = tempfile::tempdir().unwrap();
+    let libs = dir.path().join("libraries");
+    let other =
+        libs.join("net/neoforged/neoforge/26.4.0.16-beta/neoforge-26.4.0.16-beta-universal.jar");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, b"fixture").unwrap();
+    let mut cp = vec![libs.join("launchwrapper-1.12.jar")];
+    precheck_launchwrapper_libraries(&mut cp, &libs, &|_, _| {}).unwrap();
+    assert!(
+        !cp.contains(&other),
+        "旧版 Forge 预检错误地补入 NeoForge 依赖"
+    );
 }

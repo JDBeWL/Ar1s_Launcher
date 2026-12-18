@@ -529,3 +529,42 @@ fn forge_install_never_consumes_an_existing_profile_or_prefix_neighbor() {
         assert!(versions.join(&name).join("saves/world").exists());
     }
 }
+
+#[tokio::test]
+async fn launch_audit_damaged_forge_metadata() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("fixture.jar");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    for (file, data) in [
+        (
+            "install_profile.json",
+            r#"{"processors":[],"libraries":[]}"#,
+        ),
+        ("version.json", "{"),
+    ] {
+        zip.start_file(file, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    drop(zip.finish().unwrap());
+    let v = super::ForgeVersion {
+        version: "47.0.0".into(),
+        mcversion: "1.20.1".into(),
+        build: 0,
+    };
+    let res =
+        super::manual_install_new_forge(&archive, dir.path(), &v, "Sky", "java", &[], None).await;
+    assert!(
+        res.is_err(),
+        "损坏的 Forge 配置被当成成功安装: {:?}",
+        std::fs::read_to_string(dir.path().join("versions/Sky/Sky.json"))
+    );
+}
+
+#[test]
+fn launch_audit_calendar_forge() {
+    assert!(super::is_new_forge("1.20.1"));
+    assert!(!super::is_new_forge("1.12.2"));
+    assert!(super::is_new_forge("26.4"), "26.4 被归入旧版安装分支");
+}

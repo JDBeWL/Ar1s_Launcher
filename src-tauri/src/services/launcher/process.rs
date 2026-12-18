@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::Emitter;
@@ -77,9 +77,11 @@ fn redacted_args(args: &[String]) -> Vec<&str> {
         if mask_next {
             out.push("***");
             mask_next = false;
-        } else if arg == "--accessToken" {
+        } else if arg == "--accessToken" || arg == "--session" {
             out.push(arg);
             mask_next = true;
+        } else if arg.starts_with("token:") || arg.starts_with("--session=") {
+            out.push("***");
         } else if arg.starts_with("--accessToken=") {
             out.push("--accessToken=***");
         } else {
@@ -129,7 +131,24 @@ pub fn spawn_and_monitor_process(
     run_lock: crate::services::instance::RunLocks,
 ) -> Result<(), LauncherError> {
     let mut command = Command::new(java_path);
-    command.args(&final_args);
+    if cfg!(windows)
+        && final_args
+            .iter()
+            .map(|a| a.encode_utf16().count() + 3)
+            .sum::<usize>()
+            > 30000
+        && let Some(i) = final_args
+            .iter()
+            .position(|a| matches!(a.as_str(), "-cp" | "-classpath" | "--class-path"))
+        && let Some(cp) = final_args.get(i + 1)
+    {
+        command
+            .env("CLASSPATH", cp)
+            .args(&final_args[..i])
+            .args(&final_args[i + 2..]);
+    } else {
+        command.args(&final_args);
+    }
     command.current_dir(working_dir);
 
     #[cfg(target_os = "windows")]
@@ -188,7 +207,6 @@ fn spawn_monitor_thread(
     let stdout = child.stdout.take().expect("Failed to open stdout");
     let stderr = child.stderr.take().expect("Failed to open stderr");
 
-    let is_running = Arc::new(AtomicBool::new(true));
     let captured: Arc<Mutex<OutputCapture>> = Arc::new(Mutex::new(OutputCapture::default()));
 
     // 读线程在管道 EOF 后各减一，监控线程等它归零再取诊断缓冲；
@@ -207,35 +225,16 @@ fn spawn_monitor_thread(
 
     std::thread::spawn(move || {
         let start_time = Instant::now();
-        let is_running_main = is_running.clone();
-
-        let is_running_timeout = is_running.clone();
-        let window_timeout = window.clone();
-        let timeout_thread = std::thread::spawn(move || {
-            while is_running_timeout.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_secs(60));
-
-                if !is_running_timeout.load(Ordering::SeqCst) {
-                    break;
-                }
-
-                let elapsed = start_time.elapsed();
-                if elapsed > MAX_GAME_RUNTIME {
-                    let _ = window_timeout.emit(
-                        "log-warning",
-                        format!(
-                            "游戏运行时间超过 {} 小时，监控线程将停止",
-                            MAX_GAME_RUNTIME.as_secs() / 3600
-                        ),
-                    );
-                    break;
-                }
-            }
-        });
-
-        match wait_for_process_holding_lock(&mut child, MAX_GAME_RUNTIME, run_lock) {
-            Ok(Some(status)) => {
-                is_running_main.store(false, Ordering::SeqCst);
+        match wait_for_process_holding_lock(&mut child, MAX_GAME_RUNTIME, run_lock, || {
+            let _ = window.emit(
+                "log-warning",
+                format!(
+                    "游戏进程 (PID: {pid}) 运行超过 {} 小时，仍将监控至游戏退出",
+                    MAX_GAME_RUNTIME.as_secs() / 3600
+                ),
+            );
+        }) {
+            Ok(status) => {
                 wait_for_readers(&readers_remaining, READER_DRAIN_WAIT);
                 let lines = captured.lock().map(|buf| buf.finish()).unwrap_or_default();
                 let elapsed = start_time.elapsed();
@@ -249,30 +248,7 @@ fn spawn_monitor_thread(
                     elapsed.as_secs(),
                 );
             }
-            Ok(None) => {
-                is_running_main.store(false, Ordering::SeqCst);
-                finish_launch_history(
-                    &history,
-                    &working_dir,
-                    None,
-                    start_time.elapsed().as_secs(),
-                    None,
-                    false,
-                );
-                let _ = window.emit(
-                    "log-warning",
-                    format!("游戏进程 (PID: {}) 运行超时，停止监控", pid),
-                );
-                let _ = window.emit(
-                    "minecraft-timeout",
-                    format!(
-                        "游戏运行超过 {} 小时，监控已停止",
-                        MAX_GAME_RUNTIME.as_secs() / 3600
-                    ),
-                );
-            }
             Err(e) => {
-                is_running_main.store(false, Ordering::SeqCst);
                 finish_launch_history(
                     &history,
                     &working_dir,
@@ -285,8 +261,6 @@ fn spawn_monitor_thread(
                 let _ = window.emit("minecraft-error", format!("监控游戏进程时出错: {}", e));
             }
         }
-
-        let _ = timeout_thread.join();
     });
 }
 
@@ -304,11 +278,12 @@ fn spawn_output_reader(
 ) {
     std::thread::spawn(move || {
         // 读到 EOF 为止：进程秒退时管道里还压着最后几行报错，提前 break 会让崩溃弹窗没有输出
-        for line in reader.lines() {
-            match line {
-                Ok(line) => push_line(&captured, &line),
-                Err(_) => break,
+        for line in reader.split(b'\n') {
+            let Ok(mut bytes) = line else { break };
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
             }
+            push_line(&captured, &String::from_utf8_lossy(&bytes));
         }
         remaining.fetch_sub(1, Ordering::SeqCst);
     });
@@ -341,15 +316,21 @@ fn wait_for_process_with_timeout(
     }
 }
 
-/// 运行锁只覆盖游戏进程本身。日志转发、崩溃诊断和 timeout 线程清理可能还要
-/// 几十秒，不能把锁带进这些收尾流程，否则玩家关掉游戏后短时间内无法重开
+/// 到达提醒时间后继续等待，直到游戏退出才释放锁。
 fn wait_for_process_holding_lock(
     child: &mut Child,
     timeout: Duration,
     run_lock: crate::services::instance::RunLocks,
-) -> Result<Option<ExitStatus>, std::io::Error> {
+    on_timeout: impl FnOnce(),
+) -> Result<ExitStatus, std::io::Error> {
     let _run_lock = run_lock;
-    wait_for_process_with_timeout(child, timeout)
+    match wait_for_process_with_timeout(child, timeout)? {
+        Some(status) => Ok(status),
+        None => {
+            on_timeout();
+            child.wait()
+        }
+    }
 }
 
 /// 只认本次运行之后写下的 hs_err，上次崩溃留下的那份不能当本次证据
@@ -512,7 +493,19 @@ fn handle_process_exit(
                 hs_err.as_deref(),
                 report_evidence,
             );
-            attach_suggested_java(&mut diagnosis, &ctx);
+            let broken = history
+                .instance_dir
+                .parent()
+                .and_then(Path::parent)
+                .and_then(|root| {
+                    crate::services::loaders::artifacts::missing(root, &ctx.version_id).ok()
+                })
+                .unwrap_or_default();
+            if broken.is_empty() {
+                attach_suggested_java(&mut diagnosis, &ctx);
+            } else {
+                crash_diagnosis::loader_failure(&mut diagnosis, broken);
+            }
             let _ = window.emit("minecraft-crash", &diagnosis);
         }
     }
@@ -832,9 +825,9 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
             .unwrap();
 
         let status =
-            wait_for_process_holding_lock(&mut child, Duration::from_secs(10), (lock, None))
+            wait_for_process_holding_lock(&mut child, Duration::from_secs(10), (lock, None), || {})
                 .unwrap();
-        assert!(status.is_some());
+        assert!(status.success());
 
         // 运行锁要在 flush 日志、join 超时线程之前释放，否则关掉游戏后短时间内无法重开
         assert!(
@@ -937,5 +930,52 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
         assert_eq!(lines.len(), 3, "最后一行是溢出说明");
         assert_eq!(lines[0], "abcd");
         assert!(lines[2].contains("另有 1 行未收集"));
+    }
+
+    #[test]
+    fn review_timeout_keeps_run_lock_until_process_exit() {
+        // 用当前测试程序模拟一个仍在运行的游戏，避免依赖 Java 和外部服务。
+        const CHILD: &str = "AR1S_TEST_SLOW_GAME";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(2));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.lock");
+        let wait = Duration::from_millis(100);
+        let lock = crate::utils::file_lock::acquire_shared(&path, wait).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("review_timeout_keeps_run_lock_until_process_exit")
+            .env(CHILD, "1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut warned = false;
+        let status =
+            wait_for_process_holding_lock(&mut child, Duration::ZERO, (lock, None), || {
+                warned = true;
+                assert!(matches!(
+                    crate::utils::file_lock::acquire(&path, wait),
+                    Err(crate::errors::LauncherError::Busy(_))
+                ));
+            })
+            .unwrap();
+        assert!(warned && status.success());
+        assert!(crate::utils::file_lock::acquire(&path, wait).is_ok());
+    }
+
+    #[test]
+    fn review_diagnostic_tail_survives_non_utf8_line() {
+        use std::sync::{Arc, Mutex};
+        let captured = Arc::new(Mutex::new(OutputCapture::default()));
+        let readers = Arc::new(AtomicUsize::new(1));
+        let input = std::io::Cursor::new(b"start\n\xff\nCaused by: missing class\n");
+        super::spawn_output_reader(input, captured.clone(), readers.clone());
+        assert!(wait_for_readers(&readers, Duration::from_secs(2)));
+        let lines = captured.lock().unwrap().finish();
+        assert!(
+            lines.iter().any(|line| line.contains("Caused by:")),
+            "非 UTF-8 行之后的错误信息丢失，实际捕获 {lines:?}"
+        );
     }
 }

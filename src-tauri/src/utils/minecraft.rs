@@ -115,7 +115,9 @@ fn evaluate_rules_impl(
     }
 
     let mc_os = get_mc_os_name();
-    let mut allowed = matches!(default, RuleDefault::Allow);
+    // 仅有排除规则时默认允许，存在白名单时必须命中。
+    let mut allowed = !rules_array.iter().any(|r| r["action"] == "allow")
+        && rules_array.iter().any(|r| r["action"] == "disallow");
 
     for rule in rules_array {
         // 无效动作不能当作 disallow，否则在其他系统上会被反转为允许。
@@ -125,30 +127,30 @@ fn evaluate_rules_impl(
             _ => continue,
         };
 
-        if let Some(features) = rule.get("features") {
-            if check_features(features, support) {
-                allowed = action_is_allow;
-            } else {
-                // 条件不满足时只撤销 allow；disallow 命中不了就保持默认
-                if action_is_allow {
-                    allowed = false;
-                }
-            }
+        if let Some(os) = rule.get("os")
+            && (os["name"].as_str().is_some_and(|name| name != mc_os)
+                || os["arch"].as_str().is_some_and(|a| !match a {
+                    "amd64" | "x86_64" => cfg!(target_arch = "x86_64"),
+                    "x86" | "i386" => cfg!(target_arch = "x86"),
+                    "arm64" | "aarch64" => cfg!(target_arch = "aarch64"),
+                    other => other == std::env::consts::ARCH,
+                })
+                || os["version"].as_str().is_some_and(|pattern| {
+                    static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                        sysinfo::System::os_version().unwrap_or_default()
+                    });
+                    !regex::Regex::new(pattern).is_ok_and(|r| r.is_match(&VERSION))
+                }))
+        {
             continue;
         }
-
-        if let Some(os) = rule.get("os") {
-            let os_name = os["name"].as_str().unwrap_or("");
-            if os_name == mc_os {
-                allowed = action_is_allow;
-            } else {
-                allowed = !action_is_allow;
-            }
-        } else {
-            allowed = action_is_allow;
+        if let Some(features) = rule.get("features")
+            && !check_features(features, support)
+        {
+            continue;
         }
+        allowed = action_is_allow;
     }
-
     allowed
 }
 
@@ -156,7 +158,7 @@ fn evaluate_rules_impl(
 pub fn check_features(features: &serde_json::Value, support: &FeatureSupport) -> bool {
     if let Some(obj) = features.as_object() {
         for (key, value) in obj {
-            if value.as_bool() == Some(true) && !is_feature_supported(key.as_str(), support) {
+            if value.as_bool() != Some(is_feature_supported(key.as_str(), support)) {
                 return false;
             }
         }
@@ -692,5 +694,23 @@ mod tests {
         let content = std::fs::read_to_string(&options_path).unwrap();
         assert!(content.contains("lang:zh_cn"));
         assert!(content.contains("langServer:en_us"));
+    }
+
+    #[test]
+    fn review_multiple_allow_rules() {
+        let current = get_mc_os_name();
+        let other = if current == "windows" {
+            "linux"
+        } else {
+            "windows"
+        };
+        let rules = serde_json::json!([
+            {"action":"allow","os":{"name":current}},
+            {"action":"allow","os":{"name":other}}
+        ]);
+        assert!(
+            evaluate_rules(Some(&rules)),
+            "不匹配的规则不应撤销已经命中的 allow"
+        );
     }
 }

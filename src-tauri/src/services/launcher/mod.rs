@@ -11,7 +11,7 @@ pub mod java_requirement;
 mod natives;
 mod overrides;
 mod process;
-mod version_json;
+pub(crate) mod version_json;
 
 use crate::errors::LauncherError;
 use crate::models::LaunchOptions;
@@ -25,6 +25,90 @@ use std::path::PathBuf;
 use tauri::Emitter;
 
 pub use classpath::find_library_jar;
+
+fn append_jvm(
+    final_args: &mut Vec<String>,
+    jvm_args: Vec<String>,
+    lwjgl_lib_path: &str,
+    explicit_gc: bool,
+) {
+    final_args.extend([
+        format!("-Djava.library.path={}", lwjgl_lib_path),
+        format!("-Dorg.lwjgl.librarypath={}", lwjgl_lib_path),
+        "-Dfile.encoding=UTF-8".to_string(),
+        "-Dorg.lwjgl.openal.mapping.use=false".to_string(),
+    ]);
+    if jvm_args
+        .iter()
+        .any(|a| a.starts_with("-Djava.library.path="))
+    {
+        final_args.retain(|a| !a.starts_with("-Djava.library.path="));
+    }
+    let has_dump = final_args
+        .iter()
+        .any(|a| a.starts_with("-XX:HeapDumpPath="));
+    let has_native = final_args
+        .iter()
+        .any(|a| a == "--enable-native-access=ALL-UNNAMED");
+    final_args.extend(
+        jvm_args
+            .into_iter()
+            .filter(|a| {
+                !(has_dump && a.starts_with("-XX:HeapDumpPath=")
+                    || has_native && a == "--enable-native-access=ALL-UNNAMED")
+            })
+            .filter(|arg| !explicit_gc || !crate::services::memory::is_collector(arg)),
+    );
+}
+#[test]
+fn jvm_preserves_repeated_exports_and_user_dump() {
+    let mut args = vec![
+        "-XX:HeapDumpPath=user".into(),
+        "--enable-native-access=ALL-UNNAMED".into(),
+    ];
+    append_jvm(
+        &mut args,
+        [
+            "-Djava.library.path=profile",
+            "-XX:HeapDumpPath=other",
+            "--enable-native-access=ALL-UNNAMED",
+            "--add-exports",
+            "a",
+            "--add-exports",
+            "b",
+        ]
+        .map(String::from)
+        .into(),
+        "fallback",
+        false,
+    );
+    for key in [
+        "-Djava.library.path=",
+        "-XX:HeapDumpPath=",
+        "--enable-native-access=",
+    ] {
+        assert_eq!(args.iter().filter(|a| a.starts_with(key)).count(), 1);
+    }
+    assert!(args.contains(&"-Djava.library.path=profile".to_owned()));
+    assert_eq!(args.iter().filter(|a| *a == "--add-exports").count(), 2);
+}
+
+fn ensure_classpath(args: &mut Vec<String>, classpath: String) {
+    if !args.iter().any(|a| {
+        matches!(a.as_str(), "-cp" | "-classpath" | "--class-path")
+            || a.starts_with("--class-path=")
+    }) {
+        args.extend(["-cp".into(), classpath]);
+    }
+}
+
+#[test]
+fn classpath_only_added_when_missing() {
+    let mut args = Vec::new();
+    ensure_classpath(&mut args, "a.jar".into());
+    ensure_classpath(&mut args, "a.jar".into());
+    assert_eq!(args, ["-cp", "a.jar"]);
+}
 
 /// 毫秒时间戳，与 config::update_instance_last_played 用的是同一套口径
 fn now_millis() -> i64 {
@@ -184,18 +268,32 @@ pub async fn launch_minecraft(
     {
         Ok(Some(message)) => emit("log-warning", message),
         Ok(None) => {}
-        Err(e) => emit("log-warning", format!("检查 Quilt 加载器版本时出错: {}", e)),
+        Err(e) => {
+            return Err(LauncherError::Custom(format!(
+                "Quilt 与游戏不兼容，升级失败：{e}"
+            )));
+        }
     }
 
     emit("log-debug", format!("尝试启动版本: {}", options.version));
     emit("log-debug", format!("游戏目录: {}", game_dir.display()));
 
     // 版本 JSON 要沿 inheritsFrom 递归读盘解析，是纯同步活
+    let legacy_root = isolation::content_root_of(&config, &game_dir, &version_dir);
     let version_json = {
         let game_dir_clone = game_dir.clone();
         let version = options.version.clone();
         tokio::task::spawn_blocking(move || {
-            version_json::load_and_merge_version_json(&game_dir_clone, &version)
+            let json = version_json::load_and_merge_version_json(&game_dir_clone, &version)?;
+            prepare_legacy_assets(&game_dir_clone, &json, &legacy_root)?;
+            let broken = crate::services::loaders::artifacts::check_profile(&game_dir_clone, &json);
+            if !broken.is_empty() {
+                return Err(LauncherError::Custom(format!(
+                    "加载器文件缺失或损坏，请修复实例：{}",
+                    broken.join(", ")
+                )));
+            }
+            Ok(json)
         })
         .await
         .map_err(|e| LauncherError::Custom(format!("读取版本 JSON 任务异常终止: {}", e)))??
@@ -319,9 +417,12 @@ pub async fn launch_minecraft(
     let prepare_profile = async {
         let version = options.version.clone();
         let game_dir = game_dir.clone();
-        tokio::task::spawn_blocking(move || java::profile_for(&version, &game_dir))
-            .await
-            .map_err(|e| LauncherError::Custom(format!("模组扫描任务异常终止: {}", e)))
+        let merged = version_json.clone();
+        tokio::task::spawn_blocking(move || {
+            java_requirement::analyze_profile(&version, &game_dir, Some(&merged), true)
+        })
+        .await
+        .map_err(|e| LauncherError::Custom(format!("模组扫描任务异常终止: {}", e)))
     };
 
     // 等待所有阻塞任务结束，失败时也不提前释放运行锁。
@@ -344,52 +445,6 @@ pub async fn launch_minecraft(
     options.window_width = effective.window_width;
     options.window_height = effective.window_height;
 
-    // build_arguments 会打开多个 jar 判 F3 实现、读 classpath 文件，也是同步活
-    let (jvm_args, game_args_vec) = {
-        let version_json = version_json.clone();
-        let config = config.clone();
-        let options_clone = LaunchOptions {
-            version: options.version.clone(),
-            username: options.username.clone(),
-            memory: options.memory,
-            window_width: options.window_width,
-            window_height: options.window_height,
-            fullscreen: options.fullscreen,
-            auth_type: options.auth_type.clone(),
-            access_token: options.access_token.clone(),
-            uuid: options.uuid.clone(),
-            override_java_path: options.override_java_path.clone(),
-            instance_settings: options.instance_settings.clone(),
-            force_java_mismatch: options.force_java_mismatch,
-        };
-        let uuid = uuid.clone();
-        let version_dir = version_dir.clone();
-        let game_dir = game_dir.clone();
-        let assets_base_dir = assets_base_dir.clone();
-        let assets_index = assets_index.to_string();
-        let classpath = classpath.clone();
-        let window = window.clone();
-        tokio::task::spawn_blocking(move || {
-            let emit = |event: &str, msg: String| {
-                let _ = tauri::Emitter::emit(&window, event, msg);
-            };
-            arguments::build_arguments(
-                &version_json,
-                &config,
-                &options_clone,
-                &uuid,
-                &version_dir,
-                &game_dir,
-                &assets_base_dir,
-                &assets_index,
-                &classpath,
-                &emit,
-            )
-        })
-        .await
-        .map_err(|e| LauncherError::Custom(format!("构建启动参数任务异常终止: {}", e)))?
-    };
-
     let mut java_path = if let Some(ref override_path) = effective.java_path {
         if options.override_java_path.is_some() {
             emit(
@@ -399,7 +454,9 @@ pub async fn launch_minecraft(
         } else {
             emit("log-info", format!("使用实例指定 Java: {}", override_path));
         }
-        override_path.clone()
+        crate::services::java::resolve_java_exe(override_path)
+            .to_string_lossy()
+            .into_owned()
     } else if config.auto_match_java {
         // 候选装配可能触发全盘扫描 + 起 JVM 子进程探测（冷缓存时秒级），不能占着 async worker
         let profile_for_match = profile.clone();
@@ -429,11 +486,14 @@ pub async fn launch_minecraft(
 
     // 单次 JVM 子进程探测，冷缓存约几百毫秒，进阻塞池
     let java_path_for_detect = java_path.clone();
-    let mut java_version =
-        tokio::task::spawn_blocking(move || java::detect_java_version(&java_path_for_detect))
-            .await
-            .map_err(|e| LauncherError::Custom(format!("Java 版本探测任务异常终止: {}", e)))?;
+    let probe = tokio::task::spawn_blocking(move || {
+        crate::services::java::probe_java(&java_path_for_detect)
+    })
+    .await
+    .map_err(|e| LauncherError::Custom(format!("Java 版本探测任务异常终止: {}", e)))?;
 
+    let mut java_version = probe.as_ref().and_then(|p| p.version);
+    let mut java_arch = probe.map_or(java::JavaArch::Unknown, |p| p.arch);
     // 三条分支选出来的 Java 都要过同一道判据；版本 JSON 读不到时不硬拦。
     // 显式指定的 Java 只警告不自动换：用户知道这份能跑，闸门替他换掉等于设置没生效
     if profile.resolved
@@ -492,6 +552,10 @@ pub async fn launch_minecraft(
                             better.path
                         ),
                     );
+                    java_arch = candidates
+                        .iter()
+                        .find(|c| c.path == better.path)
+                        .map_or(java::JavaArch::Unknown, |c| c.arch);
                     java_path = better.path;
                     java_version = Some(better.version);
                 }
@@ -513,13 +577,84 @@ pub async fn launch_minecraft(
         );
     }
 
-    let java_path_for_probe = java_path.clone();
-    let java_arch = tokio::task::spawn_blocking(move || {
-        crate::services::java::probe_java(&java_path_for_probe)
-            .map_or(java::JavaArch::Unknown, |probe| probe.arch)
-    })
-    .await
-    .map_err(|e| LauncherError::Custom(format!("Java 探测任务异常终止: {}", e)))?;
+    // build_arguments 会打开多个 jar 判 F3 实现、读 classpath 文件，也是同步活
+    let (jvm_args, game_args_vec) = {
+        let mut version_json = version_json.clone();
+        let config = config.clone();
+        let options_clone = LaunchOptions {
+            version: options.version.clone(),
+            username: options.username.clone(),
+            memory: options.memory,
+            window_width: options.window_width,
+            window_height: options.window_height,
+            fullscreen: options.fullscreen,
+            auth_type: options.auth_type.clone(),
+            access_token: options.access_token.clone(),
+            uuid: options.uuid.clone(),
+            override_java_path: options.override_java_path.clone(),
+            instance_settings: options.instance_settings.clone(),
+            force_java_mismatch: options.force_java_mismatch,
+        };
+        let uuid = uuid.clone();
+        let version_dir = version_dir.clone();
+        let game_dir = game_dir.clone();
+        let assets_base_dir = assets_base_dir.clone();
+        let assets_index = assets_index.to_string();
+        let classpath = classpath.clone();
+        let window = window.clone();
+        tokio::task::spawn_blocking(move || {
+            let emit = |event: &str, msg: String| {
+                let _ = tauri::Emitter::emit(&window, event, msg);
+            };
+            // JVM 参数按最终选中的 Java 位数匹配，库文件仍按宿主平台解析。
+            if cfg!(any(target_arch = "x86", target_arch = "x86_64"))
+                && java_arch != java::JavaArch::Unknown
+            {
+                for section in ["jvm", "game"] {
+                    for arg in version_json
+                        .get_mut("arguments")
+                        .and_then(|a| a.get_mut(section))
+                        .and_then(|v| v.as_array_mut())
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(rules) = arg.get_mut("rules").and_then(|v| v.as_array_mut()) {
+                            for rule in rules {
+                                if let Some(os) = rule.get_mut("os").and_then(|v| v.as_object_mut())
+                                    && let Some(arch) = os.get("arch").and_then(|v| v.as_str())
+                                {
+                                    let matches = match arch {
+                                        "x86" | "i386" => java_arch == java::JavaArch::Bits32,
+                                        "amd64" | "x86_64" => java_arch == java::JavaArch::Bits64,
+                                        _ => continue,
+                                    };
+                                    if matches {
+                                        os.remove("arch");
+                                    } else {
+                                        os.insert("name".into(), serde_json::json!("unsupported"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            arguments::build_arguments(
+                &version_json,
+                &config,
+                &options_clone,
+                &uuid,
+                &version_dir,
+                &game_dir,
+                &assets_base_dir,
+                &assets_index,
+                &classpath,
+                &emit,
+            )
+        })
+        .await
+        .map_err(|e| LauncherError::Custom(format!("构建启动参数任务异常终止: {}", e)))?
+    };
 
     let lwjgl_lib_path = natives_dir.to_string_lossy().to_string();
     let memory_mb = if let Some(memory) = effective.memory_mb {
@@ -578,28 +713,20 @@ pub async fn launch_minecraft(
         ),
     );
 
-    final_args.extend([
-        format!("-Djava.library.path={}", lwjgl_lib_path),
-        format!("-Dorg.lwjgl.librarypath={}", lwjgl_lib_path),
-        "-Dfile.encoding=UTF-8".to_string(),
-        "-Dorg.lwjgl.openal.mapping.use=false".to_string(),
-    ]);
-    final_args.extend(
-        jvm_args
-            .into_iter()
-            .filter(|arg| !explicit_gc || !crate::services::memory::is_collector(arg)),
-    );
-
-    let classpath_str = classpath
-        .iter()
-        .map(|p| p.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(if cfg!(windows) { ";" } else { ":" });
-
-    emit("log-debug", format!("最终Classpath: {}", classpath_str));
-
-    final_args.push("-cp".to_string());
-    final_args.push(classpath_str);
+    append_jvm(&mut final_args, jvm_args, &lwjgl_lib_path, explicit_gc);
+    let classpath_str = final_args
+        .windows(2)
+        .find(|pair| matches!(pair[0].as_str(), "-cp" | "-classpath" | "--class-path"))
+        .map(|pair| pair[1].clone())
+        .unwrap_or_else(|| {
+            classpath
+                .iter()
+                .map(|p| p.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(if cfg!(windows) { ";" } else { ":" })
+        });
+    emit("log-debug", format!("Classpath 共 {} 项", classpath.len()));
+    ensure_classpath(&mut final_args, classpath_str);
     final_args.push(main_class.to_string());
     final_args.extend(game_args_vec);
 
@@ -618,6 +745,21 @@ pub async fn launch_minecraft(
     }
 
     // 未替换的 ${...} 占位符会让游戏直接崩溃，这里提前告警
+    if final_args.iter().any(|a| {
+        [
+            "${auth_",
+            "${classpath}",
+            "${library_directory}",
+            "${game_directory}",
+            "${natives_directory}",
+        ]
+        .iter()
+        .any(|key| a.contains(*key))
+    }) {
+        return Err(LauncherError::Custom(
+            "关键启动参数未解析，请检查实例配置".into(),
+        ));
+    }
     if let Some(unresolved) = final_args.iter().find(|a| a.contains("${")) {
         emit(
             "log-warning",
@@ -679,6 +821,58 @@ pub async fn launch_minecraft(
     .await
     {
         warn!("游戏已启动，记录启动信息失败: {error}");
+    }
+    Ok(())
+}
+
+fn prepare_legacy_assets(
+    root: &std::path::Path,
+    json: &serde_json::Value,
+    content: &std::path::Path,
+) -> Result<(), LauncherError> {
+    let Some(id) = crate::services::file_verification::asset_index_id(&json["assetIndex"])? else {
+        return Ok(());
+    };
+    if !matches!(id, "legacy" | "pre-1.6" | "1.7.10")
+        && !json["minecraftArguments"]
+            .as_str()
+            .is_some_and(|s| s.contains("game_assets"))
+    {
+        return Ok(());
+    }
+    let assets = root.join("assets");
+    let bytes = std::fs::read(assets.join(format!("indexes/{id}.json")))?;
+    crate::services::file_verification::parse_asset_index(&bytes, &json["assetIndex"])
+        .ok_or_else(|| LauncherError::Custom("旧版资源索引损坏".into()))?;
+    let index: serde_json::Value = serde_json::from_slice(&bytes)?;
+    for (enabled, base) in [
+        (
+            index["virtual"] == true || id == "legacy",
+            assets.join("virtual").join(id),
+        ),
+        (index["map_to_resources"] == true, content.join("resources")),
+    ] {
+        if !enabled {
+            continue;
+        }
+        for (name, obj) in index["objects"].as_object().into_iter().flatten() {
+            if !file_utils::is_safe_relative_path(name) {
+                continue;
+            }
+            let dest = base.join(name);
+            let hash = obj["hash"].as_str().unwrap();
+            if dest.try_exists()? {
+                continue;
+            }
+            let parent = dest.parent().unwrap();
+            std::fs::create_dir_all(parent)?;
+            let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+            std::io::copy(
+                &mut std::fs::File::open(assets.join("objects").join(&hash[..2]).join(hash))?,
+                &mut stage,
+            )?;
+            stage.persist_noclobber(dest).map_err(|e| e.error)?;
+        }
     }
     Ok(())
 }

@@ -227,6 +227,17 @@ pub async fn install_neoforge(
     let json_path = version_dir.join(format!("{}.json", instance_name));
     fs::write(&json_path, serde_json::to_string_pretty(&final_version)?)?;
 
+    if install_profile.is_some() {
+        super::artifacts::record(
+            game_dir,
+            instance_name,
+            &installer_path,
+            super::LoaderType::NeoForge {
+                mc_version: mc_version.into(),
+                loader_version: neoforge_version.into(),
+            },
+        )?;
+    }
     info!("NeoForge 版本 JSON 已创建: {}", json_path.display());
 
     Ok(())

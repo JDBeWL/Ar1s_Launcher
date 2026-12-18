@@ -51,6 +51,12 @@ pub fn load_and_merge_version_json(
             let parent_str = fs::read_to_string(&parent_json_path)?;
             let parent_json: serde_json::Value = serde_json::from_str(&parent_str)?;
 
+            if parent_json["inheritsFrom"].is_null()
+                && parent_json["jar"].is_null()
+                && version_json["jar"].is_null()
+            {
+                version_json["jar"] = serde_json::json!(parent_id);
+            }
             merge_libraries(&mut version_json, &parent_json);
             merge_arguments(&mut version_json, &parent_json);
             merge_other_fields(&mut version_json, &parent_json);
@@ -65,6 +71,26 @@ pub fn load_and_merge_version_json(
     Ok(version_json)
 }
 
+fn library_key(name: &str) -> String {
+    let mut parts = name.split(':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(group), Some(artifact), Some(version))
+            if matches!(
+                group,
+                "org.ow2.asm" | "net.fabricmc" | "org.quiltmc" | "org.spongepowered"
+            ) =>
+        {
+            format!(
+                "{}:{}:{}:{}",
+                group,
+                artifact,
+                parts.collect::<Vec<_>>().join(":"),
+                version.split_once('@').map_or("jar", |(_, ext)| ext)
+            )
+        }
+        _ => name.to_string(),
+    }
+}
 fn merge_libraries(version_json: &mut serde_json::Value, parent_json: &serde_json::Value) {
     let Some(parent_libs) = parent_json.get("libraries").and_then(|v| v.as_array()) else {
         return;
@@ -75,8 +101,10 @@ fn merge_libraries(version_json: &mut serde_json::Value, parent_json: &serde_jso
 
     if let Some(cur_libs) = version_json.get("libraries").and_then(|v| v.as_array()) {
         for lib in cur_libs {
-            if let Some(name) = lib.get("name").and_then(|n| n.as_str()) {
-                seen.insert(name.to_string());
+            if let Some(name) = lib.get("name").and_then(|n| n.as_str())
+                && crate::utils::minecraft::evaluate_rules(lib.get("rules"))
+            {
+                seen.insert(library_key(name));
             }
             merged_libs.push(lib.clone());
         }
@@ -84,7 +112,7 @@ fn merge_libraries(version_json: &mut serde_json::Value, parent_json: &serde_jso
 
     for lib in parent_libs {
         if let Some(name) = lib.get("name").and_then(|n| n.as_str())
-            && seen.contains(name)
+            && seen.contains(&library_key(name))
         {
             continue;
         }
@@ -96,7 +124,35 @@ fn merge_libraries(version_json: &mut serde_json::Value, parent_json: &serde_jso
     }
 }
 
-fn merge_arguments(version_json: &mut serde_json::Value, parent_json: &serde_json::Value) {
+pub(super) fn legacy_tokens(raw: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut token = String::new();
+    let mut quoted = false;
+    for c in raw.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted && c.is_whitespace() {
+            if !token.is_empty() {
+                result.push(std::mem::take(&mut token));
+            }
+        } else {
+            token.push(c);
+        }
+    }
+    if !token.is_empty() {
+        result.push(token);
+    }
+    result
+}
+pub(crate) fn merge_arguments(
+    version_json: &mut serde_json::Value,
+    parent_json: &serde_json::Value,
+) {
+    if version_json.get("arguments").is_none()
+        && let Some(raw) = version_json["minecraftArguments"].as_str()
+    {
+        version_json["arguments"] = serde_json::json!({"game":legacy_tokens(raw)});
+    }
     if let Some(parent_args) = parent_json.get("arguments") {
         if version_json.get("arguments").is_none() {
             version_json["arguments"] = parent_args.clone();
@@ -113,10 +169,9 @@ fn merge_arguments(version_json: &mut serde_json::Value, parent_json: &serde_jso
     } else if let Some(parent_mc_args) = parent_json.get("minecraftArguments")
         && let Some(mc_args_str) = parent_mc_args.as_str()
     {
-        let parts: Vec<serde_json::Value> = mc_args_str
-            .split(' ')
-            .filter(|s| !s.is_empty())
-            .map(|s| serde_json::Value::String(s.to_string()))
+        let parts: Vec<serde_json::Value> = legacy_tokens(mc_args_str)
+            .into_iter()
+            .map(serde_json::Value::String)
             .collect();
 
         if version_json.get("arguments").is_none() {
@@ -221,7 +276,32 @@ fn merge_arg_groups(
     let mut merged: Vec<serde_json::Value> = Vec::new();
 
     for group in group_arguments(parent) {
-        if !child_groups.contains(&group) {
+        let overridden = group.first().and_then(|v| v.as_str()).is_some_and(|flag| {
+            (matches!(
+                flag,
+                "--width"
+                    | "--height"
+                    | "--version"
+                    | "--gameDir"
+                    | "--assetsDir"
+                    | "--assetIndex"
+                    | "--launchTarget"
+                    | "-cp"
+                    | "-classpath"
+                    | "--module-path"
+                    | "-p"
+            ) || flag.starts_with("--fml."))
+                && child_groups.iter().any(|g| g.first() == group.first())
+                || (flag.starts_with("-D")
+                    && flag.split_once('=').is_some_and(|(key, _)| {
+                        child_groups.iter().any(|g| {
+                            g[0].as_str()
+                                .and_then(|s| s.split_once('='))
+                                .is_some_and(|(k, _)| k == key)
+                        })
+                    }))
+        });
+        if !overridden && !child_groups.contains(&group) {
             merged.extend(group);
         }
     }
@@ -249,6 +329,27 @@ mod tests {
         items.iter().map(|s| json!(s)).collect()
     }
 
+    #[test]
+    fn legacy_paths_keep_spaces_and_child_overrides_singletons() {
+        assert_eq!(
+            super::legacy_tokens(r#"--gameDir "D:\My Games\MC" --demo"#),
+            ["--gameDir", r"D:\My Games\MC", "--demo"]
+        );
+        let parent = strings(&["--launchTarget", "old", "--tweakClass", "A", "-Dkey=old"]);
+        let child = strings(&["--launchTarget", "new", "--tweakClass", "B", "-Dkey=new"]);
+        assert_eq!(
+            merge_arg_groups(&parent, &child),
+            strings(&[
+                "--tweakClass",
+                "A",
+                "--launchTarget",
+                "new",
+                "--tweakClass",
+                "B",
+                "-Dkey=new"
+            ])
+        );
+    }
     #[test]
     fn inherited_main_class_is_used_unless_the_loader_overrides_it() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -404,5 +505,48 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0], strings(&["--add-opens=a/b"]));
         assert_eq!(groups[1], strings(&["--username", "Steve"]));
+    }
+
+    #[test]
+    fn launch_audit_library_override() {
+        let dir = tempfile::tempdir().unwrap();
+        for (id, json) in [
+            (
+                "Base",
+                json!({"id":"Base","mainClass":"Main","libraries":[{"name":"test:lib:1","downloads":{"artifact":{"path":"lib1.jar"}}}]}),
+            ),
+            (
+                "Sky",
+                json!({"id":"Sky","inheritsFrom":"Base","libraries":[{"name":"test:lib:1","downloads":{"artifact":{"path":"custom.jar"}}}]}),
+            ),
+        ] {
+            let d = dir.path().join("versions").join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(format!("{id}.json")), json.to_string()).unwrap();
+        }
+        std::fs::create_dir(dir.path().join("libraries")).unwrap();
+        std::fs::write(
+            dir.path().join("versions/Base/Base.jar"),
+            crate::utils::file_utils::test_jar_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("libraries/custom.jar"),
+            crate::utils::file_utils::test_jar_bytes(),
+        )
+        .unwrap();
+        let m = load_and_merge_version_json(dir.path(), "Sky").unwrap();
+        let cp = crate::services::launcher::classpath::build_classpath(
+            &m,
+            &dir.path().join("libraries"),
+            &dir.path().join("versions/Sky"),
+            "Sky",
+            &|_, _| {},
+        )
+        .unwrap();
+        let missing =
+            crate::services::file_verification::validate_files(dir.path(), "Sky").unwrap();
+        println!("classpath={cp:?} incomplete={missing:?}");
+        assert!(missing.is_empty());
     }
 }

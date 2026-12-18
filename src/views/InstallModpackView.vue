@@ -943,7 +943,7 @@ async function completeMissingFiles() {
 
   try {
     const mirror = settingsStore.downloadMirror || undefined;
-    await versionApi.downloadVersion(effectiveInstanceName.value, mirror);
+    await versionApi.downloadVersion(effectiveInstanceName.value, mirror, 'pack');
     finishInstall(t('installModpack.installDoneCompleted', { name: effectiveInstanceName.value }));
   } catch (e) {
     installProgress.value = { progress: 100, message: t('installModpack.filesNotCompleted'), indeterminate: false };
@@ -964,7 +964,7 @@ async function stopCompletion() {
   if (cancelling.value) return;
   cancelling.value = true;
   try {
-    await versionApi.cancelDownload();
+    await versionApi.cancelDownload('pack');
     notificationStore.info(t('installModpack.stopping'), t('installModpack.stoppingHint'));
   } catch (e) {
     logError('Failed to stop completion', e, 'InstallModpackView');

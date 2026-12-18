@@ -1,6 +1,6 @@
 //! Natives 库解压逻辑
 //!
-//! 按 OS 与 ${arch} 选 natives jar 解压到版本目录供 java.library.path，非空目录直接复用
+//! 按 OS 与 ${arch} 选 natives jar 解压到版本目录供 java.library.path，校验缓存后复用
 
 use crate::errors::LauncherError;
 use std::fs;
@@ -64,67 +64,75 @@ fn extract_natives_sync(
         format!("Natives目录: {}", natives_dir.display()),
     );
 
-    if natives_dir.exists() {
-        if fs::read_dir(&natives_dir)
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false)
+    let mut jobs = Vec::new();
+    let mut signature = Vec::new();
+    for lib in version_json["libraries"].as_array().into_iter().flatten() {
+        if lib.get("natives").is_none() {
+            continue;
+        }
+        let profile = serde_json::json!({"libraries":[lib]});
+        for file in crate::utils::library::resolve_library_files(&profile)
+            .into_iter()
+            .filter(|file| file.is_native)
         {
-            emit(
-                "log-debug",
-                "Natives目录已存在且非空，跳过解压（使用缓存）".to_string(),
-            );
-            return Ok(natives_dir);
+            if !crate::utils::file_utils::is_safe_relative_path(&file.relative_path) {
+                return Err(LauncherError::Custom("原生库路径无效".into()));
+            }
+            let path = libraries_base_dir.join(file.relative_path);
+            let meta = fs::metadata(&path)?;
+            signature.push((path.clone(), meta.len(), meta.modified()?, lib));
+            jobs.push((path, lib));
         }
-        fs::remove_dir_all(&natives_dir)?;
     }
-    fs::create_dir_all(&natives_dir)?;
-
-    let Some(libraries) = version_json["libraries"].as_array() else {
+    let extracted = jobs.len();
+    if jobs.is_empty() {
+        fs::create_dir_all(&natives_dir)?;
         return Ok(natives_dir);
-    };
-
-    let mut extracted = 0usize;
-
-    for lib in libraries {
-        let Some(natives) = lib.get("natives") else {
-            continue;
-        };
-
-        let Some(os_classifier) = natives.get(current_os).and_then(|v| v.as_str()) else {
-            continue;
-        };
-
-        // 分类符里的 ${arch} 需替换成运行架构
-        let arch = if std::env::consts::ARCH.contains("64") {
-            "64"
-        } else {
-            "32"
-        };
-        let classifier = os_classifier.replace("${arch}", arch);
-
-        let Some(artifact) = lib
-            .get("downloads")
-            .and_then(|d| d.get("classifiers"))
-            .and_then(|c| c.get(&classifier))
-        else {
-            continue;
-        };
-
-        let lib_path = libraries_base_dir.join(artifact["path"].as_str().unwrap_or(""));
-
-        if !lib_path.exists() {
-            emit(
-                "log-error",
-                format!("Natives库文件不存在: {}", lib_path.display()),
-            );
-            return Err(LauncherError::Custom(format!(
-                "Natives库文件不存在: {}",
-                lib_path.display()
-            )));
+    }
+    let fingerprint =
+        crate::utils::file_utils::sha1_hex(&serde_json::to_vec(&(current_os, signature))?);
+    let marker = natives_dir.join(".ar1s-natives.json");
+    if let Ok(bytes) = fs::read(&marker)
+        && let Ok((key, files)) =
+            serde_json::from_slice::<(String, Vec<(String, u64, String)>)>(&bytes)
+        && key == fingerprint
+        && files.iter().all(|(name, size, hash)| {
+            crate::utils::file_utils::is_safe_relative_path(name)
+                && crate::utils::file_utils::verify_file(&natives_dir.join(name), Some(hash), *size)
+                    .unwrap_or(false)
+        })
+    {
+        return Ok(natives_dir);
+    }
+    // 全部解压成功后才替换旧目录，失败时保留上次可用的文件。
+    let stage = tempfile::tempdir_in(version_dir)?;
+    let fresh = stage.path().join("fresh");
+    fs::create_dir(&fresh)?;
+    for (path, lib) in jobs {
+        extract_native_jar(&path, &fresh, lib)?;
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&fresh)? {
+        let entry = entry?;
+        files.push((
+            entry.file_name().to_string_lossy().into_owned(),
+            entry.metadata()?.len(),
+            crate::utils::file_utils::sha1_file(&entry.path())?,
+        ));
+    }
+    fs::write(
+        fresh.join(".ar1s-natives.json"),
+        serde_json::to_vec(&(fingerprint, files))?,
+    )?;
+    let old = stage.path().join("old");
+    if natives_dir.try_exists()? {
+        fs::rename(&natives_dir, &old)?;
+    }
+    if let Err(error) = fs::rename(&fresh, &natives_dir) {
+        if old.exists() && fs::rename(&old, &natives_dir).is_err() {
+            let _ = stage.keep();
         }
-
-        extract_native_jar(&lib_path, &natives_dir, lib)?;
-        extracted += 1;
+        return Err(error.into());
     }
 
     // 逐库、逐条 emit 会在启动瞬间刷出上百个 IPC 事件；汇总成一条，
@@ -211,6 +219,80 @@ fn log_natives_dir_contents(natives_dir: &Path, emit: &impl Fn(&str, String)) {
         emit(
             "log-debug",
             format!("natives 目录内容: [{}]", names.join(", ")),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_native_retry_rebuilds_after_partial_failure() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let create_jar = |name: &str| {
+            let mut z =
+                zip::ZipWriter::new(fs::File::create(dir.join(format!("{name}.jar"))).unwrap());
+            z.start_file(
+                format!("{name}.dll"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(b"fixture").unwrap();
+            z.finish().unwrap();
+        };
+        let os = crate::utils::minecraft::get_mc_os_name();
+        let lib = |name: &str| {
+            serde_json::json!({
+                "natives":{(os):"natives-windows"},
+                "downloads":{"classifiers":{"natives-windows":{"path":format!("{name}.jar")}}}
+            })
+        };
+        let profile = serde_json::json!({"libraries":[lib("a"),lib("b")]});
+        create_jar("a");
+        fs::write(dir.join("b.jar"), b"bad").unwrap();
+        let extract = || extract_natives_sync(&profile, dir, dir, os, &|_, _| {});
+        assert!(extract().is_err());
+        create_jar("b");
+        let natives = extract().unwrap();
+        assert!(natives.join("a.dll").exists());
+        fs::remove_file(natives.join("a.dll")).unwrap();
+        assert!(extract().unwrap().join("a.dll").exists());
+        assert!(
+            natives.join("b.dll").exists(),
+            "重试返回成功，但 b.dll 仍然缺失"
+        );
+    }
+
+    #[test]
+    fn review_native_without_classifier_path() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let os = crate::utils::minecraft::get_mc_os_name();
+        let profile = serde_json::json!({"libraries":[{
+            "name":"org.example:x:1",
+            "natives":{(os):"platform"},
+            "downloads":{"classifiers":{"platform":{"url":"https://example.invalid/x.jar"}}}
+        }]});
+        let file = crate::utils::library::resolve_library_files(&profile)
+            .pop()
+            .unwrap();
+        let jar = dir.join(&file.relative_path);
+        fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        let mut z = zip::ZipWriter::new(fs::File::create(&jar).unwrap());
+        z.start_file("x.dll", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"fixture").unwrap();
+        z.finish().unwrap();
+        let res = extract_natives_sync(&profile, dir, dir, os, &|_, _| {});
+        assert!(
+            res.is_ok(),
+            "解析得到的文件 {:?} 已存在，解压却返回 {:?}",
+            file.relative_path,
+            res
         );
     }
 }

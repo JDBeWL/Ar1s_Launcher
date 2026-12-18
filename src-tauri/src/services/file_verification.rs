@@ -48,6 +48,44 @@ pub(crate) fn asset_index_id(descriptor: &Value) -> Result<Option<&str>, Launche
     Ok(Some(id))
 }
 
+/// 只接入具有可验证摘要的官方日志配置；旧配置缺失时沿用游戏默认日志。
+pub(crate) fn log_config(root: &Path, json: &Value) -> Option<crate::models::DownloadJob> {
+    let client = &json["logging"]["client"];
+    let file = &client["file"];
+    let id = file["id"].as_str()?;
+    file_utils::validate_file_name_or_error(id).ok()?;
+    let sha = file["sha1"].as_str()?;
+    let url = file["url"].as_str()?;
+    if client["type"] != "log4j2-xml"
+        || client["argument"] != "-Dlog4j.configurationFile=${path}"
+        || !id.ends_with(".xml")
+        || sha.len() != 40
+        || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+        || !url.starts_with("https://")
+    {
+        return None;
+    }
+    Some(crate::models::DownloadJob::new(
+        url.into(),
+        vec![],
+        root.join("assets/log_configs").join(id),
+        file["size"].as_u64().unwrap_or_default(),
+        Some(sha.into()),
+    ))
+}
+#[test]
+fn logging_config_requires_hash_and_simple_filename() {
+    let mut json = serde_json::json!({"logging":{"client":{"type":"log4j2-xml","argument":"-Dlog4j.configurationFile=${path}","file":{"id":"client.xml","url":"https://example.invalid/client.xml","sha1":"a".repeat(40)}}}});
+    assert!(
+        log_config(Path::new("."), &json)
+            .unwrap()
+            .path
+            .ends_with("assets/log_configs/client.xml")
+    );
+    json["logging"]["client"]["file"]["id"] = "../other.xml".into();
+    assert!(log_config(Path::new("."), &json).is_none());
+}
+
 fn check_assets(
     game_dir: &Path,
     descriptor: &Value,
@@ -134,7 +172,23 @@ pub(crate) fn validate_files(
     let library_dir = game_dir.join("libraries");
     for version in &chain {
         check_assets(game_dir, &version["assetIndex"], &mut assets, &mut missing)?;
-        for file in resolve_library_files(version) {
+    }
+    if !chain.is_empty() {
+        let merged = crate::services::launcher::version_json::load_and_merge_version_json(
+            game_dir, version_id,
+        )?;
+        if let Some(job) = log_config(game_dir, &merged)
+            && job.path.exists()
+            && !file_utils::verify_file(&job.path, job.hash.as_deref(), job.size)?
+        {
+            missing.push(format!("日志配置损坏: {}", job.path.display()));
+        }
+        missing.extend(
+            crate::services::loaders::artifacts::check_profile(game_dir, &merged)
+                .into_iter()
+                .map(|file| format!("加载器文件缺失或损坏: {file}")),
+        );
+        for file in resolve_library_files(&merged) {
             if !file_utils::is_safe_relative_path(&file.relative_path)
                 || !libraries.insert(file.relative_path.clone())
             {
@@ -222,4 +276,30 @@ mod tests {
         fs::write(&asset, b"data").unwrap();
         assert!(validate_files(root, "child").unwrap().is_empty());
     }
+}
+
+#[test]
+fn launch_audit_neoforge_inventory() {
+    let game = tempfile::tempdir().unwrap();
+    let versions = game.path().join("versions");
+    for (id, profile) in [
+        (
+            "26.4",
+            serde_json::json!({"id":"26.4","mainClass":"net.minecraft.client.main.Main"}),
+        ),
+        (
+            "Sky",
+            serde_json::json!({"id":"Sky","inheritsFrom":"26.4","mainClass":"net.neoforged.fml.startup.Client","arguments":{"game":["--fml.neoForgeVersion","26.4.0.16-beta","--fml.mcVersion","26.4","--fml.neoFormVersion","1"]}}),
+        ),
+    ] {
+        let v = versions.join(id);
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(v.join(format!("{id}.json")), profile.to_string()).unwrap();
+    }
+    std::fs::write(versions.join("26.4/26.4.jar"), b"client").unwrap();
+    let missing = validate_files(game.path(), "Sky").unwrap();
+    assert!(
+        !missing.is_empty(),
+        "没有 NeoForge 本体和补丁客户端也通过了预检"
+    );
 }

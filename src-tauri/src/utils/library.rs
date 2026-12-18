@@ -70,8 +70,10 @@ pub fn resolve_library_files(version_json: &Value) -> Vec<LibraryFile> {
                 LibraryFile {
                     url: Some(maven_url(lib, &path)),
                     relative_path: path,
-                    size: 0,
-                    sha1: None,
+                    size: lib["size"].as_u64().unwrap_or(0),
+                    sha1: lib["sha1"]
+                        .as_str()
+                        .and_then(crate::utils::file_utils::parse_sha1),
                     is_native: false,
                     from_maven: true,
                 },
@@ -211,6 +213,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fabric_maven_metadata_preserves_size_and_hash() {
+        let hash = "a".repeat(40);
+        let files = resolve_library_files(
+            &json!({"libraries":[{"name":"net.fabricmc:fabric-loader:1","sha1":hash,"size":512}]}),
+        );
+        assert_eq!(files[0].sha1.as_deref(), Some(hash.as_str()));
+        assert_eq!(files[0].size, 512);
+    }
     #[test]
     fn test_classifiers_only_library_has_no_fabricated_main_jar() {
         let classifier = native_classifier();

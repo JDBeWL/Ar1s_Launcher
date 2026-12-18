@@ -2,6 +2,7 @@
 //!
 //! 安装四种加载器并生成带 inheritsFrom 的实例版本 JSON，LoaderType 负责路由
 
+pub(crate) mod artifacts;
 pub mod fabric;
 pub mod forge;
 pub mod neoforge;

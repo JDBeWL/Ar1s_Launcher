@@ -106,33 +106,44 @@ pub fn build_arguments(
 
         let version_type = LAUNCHER_LABEL;
 
-        arg.replace("${auth_player_name}", &options.username)
-            .replace("${version_name}", &base_mc_version)
-            .replace("${game_directory}", &actual_game_dir)
-            .replace("${assets_root}", &assets_dir.to_string_lossy())
-            .replace("${assets_index_name}", assets_index)
-            .replace("${auth_uuid}", auth_uuid)
-            .replace("${auth_access_token}", auth_access_token)
-            .replace("${user_type}", user_type)
-            .replace("${version_type}", version_type)
-            .replace("${user_properties}", "{}")
-            .replace("${resolution_width}", &resolution_width)
-            .replace("${resolution_height}", &resolution_height)
-            .replace("${library_directory}", &libraries_dir.to_string_lossy())
-            .replace("${classpath_separator}", classpath_separator)
-            // 原版 1.20.2+ / NeoForge 还会问这些；漏一个就会把字面量喂给 JVM，
-            // 例如 -Djava.library.path=${natives_directory} 会顶掉我们设对的那条
-            .replace(
-                "${natives_directory}",
-                &version_dir.join("natives").to_string_lossy(),
-            )
-            .replace("${classpath}", &classpath_string)
-            .replace("${launcher_name}", LAUNCHER_NAME)
-            .replace("${launcher_version}", env!("CARGO_PKG_VERSION"))
-            .replace("${primary_jar_name}", &primary_jar_name)
-            // 我们没有 Xbox 的 user id / client id，给空串而不是留字面量
-            .replace("${auth_xuid}", "")
-            .replace("${clientid}", "")
+        arg.replace(
+            "${auth_session}",
+            &format!("token:{auth_access_token}:{auth_uuid}"),
+        )
+        .replace(
+            "${game_assets}",
+            &assets_dir
+                .join("virtual")
+                .join(assets_index)
+                .to_string_lossy(),
+        )
+        .replace("${auth_player_name}", &options.username)
+        .replace("${version_name}", &base_mc_version)
+        .replace("${game_directory}", &actual_game_dir)
+        .replace("${assets_root}", &assets_dir.to_string_lossy())
+        .replace("${assets_index_name}", assets_index)
+        .replace("${auth_uuid}", auth_uuid)
+        .replace("${auth_access_token}", auth_access_token)
+        .replace("${user_type}", user_type)
+        .replace("${version_type}", version_type)
+        .replace("${user_properties}", "{}")
+        .replace("${resolution_width}", &resolution_width)
+        .replace("${resolution_height}", &resolution_height)
+        .replace("${library_directory}", &libraries_dir.to_string_lossy())
+        .replace("${classpath_separator}", classpath_separator)
+        // 原版 1.20.2+ / NeoForge 还会问这些；漏一个就会把字面量喂给 JVM，
+        // 例如 -Djava.library.path=${natives_directory} 会顶掉我们设对的那条
+        .replace(
+            "${natives_directory}",
+            &version_dir.join("natives").to_string_lossy(),
+        )
+        .replace("${classpath}", &classpath_string)
+        .replace("${launcher_name}", LAUNCHER_NAME)
+        .replace("${launcher_version}", env!("CARGO_PKG_VERSION"))
+        .replace("${primary_jar_name}", &primary_jar_name)
+        // 我们没有 Xbox 的 user id / client id，给空串而不是留字面量
+        .replace("${auth_xuid}", "")
+        .replace("${clientid}", "")
     };
 
     let mut jvm_args = vec![];
@@ -142,9 +153,21 @@ pub fn build_arguments(
         jvm_args = parse_jvm_arguments(arguments, &replace_placeholders, &feature_support);
         game_args_vec = parse_game_arguments(arguments, &replace_placeholders, &feature_support);
     } else if let Some(mc_args) = version_json["minecraftArguments"].as_str() {
-        game_args_vec = mc_args.split(' ').map(&replace_placeholders).collect();
+        game_args_vec = super::version_json::legacy_tokens(mc_args)
+            .iter()
+            .map(|v| replace_placeholders(v))
+            .collect();
     }
 
+    if !jvm_args
+        .iter()
+        .any(|v| v.starts_with("-Dlog4j.configurationFile="))
+        && let Some(job) = crate::services::file_verification::log_config(game_dir, version_json)
+        && crate::utils::file_utils::verify_file(&job.path, job.hash.as_deref(), job.size)
+            .unwrap_or(false)
+    {
+        jvm_args.push(format!("-Dlog4j.configurationFile={}", job.path.display()));
+    }
     auto_add_tweak_class(version_json, options, classpath, &mut game_args_vec, emit);
     apply_launcher_branding(
         &mut game_args_vec,
@@ -336,11 +359,7 @@ fn auto_add_tweak_class(
         return;
     }
 
-    let base_ver = options
-        .version
-        .split("-forge")
-        .next()
-        .unwrap_or(&options.version);
+    let base_ver = get_base_minecraft_version(version_json, &options.version);
 
     let tweaker = if base_ver.starts_with("1.7.10") {
         "cpw.mods.fml.common.launcher.FMLTweaker"
@@ -654,6 +673,37 @@ mod tests {
             joined.contains("26.3.jar") || joined.contains(".jar"),
             "primary_jar_name 要给出文件名: {}",
             joined
+        );
+    }
+
+    #[test]
+    fn launch_audit_legacy_tweaker() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        for (id, data) in [
+            (
+                "1.7.10",
+                serde_json::json!({"id":"1.7.10","minecraftArguments":"--username Steve --gameDir dir","mainClass":"net.minecraft.client.main.Main"}),
+            ),
+            (
+                "Sky",
+                serde_json::json!({"id":"Sky","jar":"1.7.10","inheritsFrom":"1.7.10","mainClass":"net.minecraft.launchwrapper.Launch","libraries":[{"name":"net.minecraftforge:forge:1.7.10-test"}],"minecraftArguments":"--username Steve --gameDir dir --tweakClass cpw.mods.fml.common.launcher.FMLTweaker"}),
+            ),
+        ] {
+            let dir = temp.path().join("versions").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{id}.json")), data.to_string()).unwrap();
+        }
+        let merged = crate::services::launcher::version_json::load_and_merge_version_json(
+            temp.path(),
+            "Sky",
+        )
+        .unwrap();
+        let (_, args) = build_args_for(&merged, "Sky", &[]);
+        println!("legacy child -> {:?}", args);
+        assert!(
+            args.iter()
+                .any(|v| v == "cpw.mods.fml.common.launcher.FMLTweaker")
         );
     }
 }

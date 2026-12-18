@@ -30,6 +30,52 @@ fn as_symptom(mut finding: Finding) -> Finding {
     finding
 }
 
+pub(super) fn loader_failure(d: &mut CrashDiagnosis, files: Vec<String>) {
+    d.recognized = true;
+    d.headline = "加载器文件缺失或损坏".into();
+    d.suggested_java = None;
+    d.findings
+        .retain(|f| !matches!(f.kind, FindingKind::Unknown));
+    for f in &mut d.findings {
+        if matches!(f.kind, FindingKind::Mixin | FindingKind::MissingClass) {
+            f.role = FindingRole::Symptom;
+        }
+    }
+    d.findings.insert(
+        0,
+        Finding {
+            kind: FindingKind::MissingClass,
+            role: FindingRole::Root,
+            confidence: Confidence::High,
+            summary: d.headline.clone(),
+            conclusion: "检测到 Forge 系加载器安装产物异常，可能导致后续 Mixin 或缺类错误。".into(),
+            culprit_label: "加载器文件",
+            culprits: files,
+            evidence: vec![],
+            suggestion: "请先修复实例，再检查模组兼容性。".into(),
+        },
+    );
+    d.report_text = plain_text(
+        d.exit_code,
+        &d.headline,
+        &d.findings,
+        &d.context,
+        &d.raw_output,
+    );
+}
+#[test]
+fn broken_loader_precedes_mixin() {
+    let mut d = diagnose(
+        Some(1),
+        &["Mixin apply failed".into()],
+        &Default::default(),
+        None,
+    );
+    loader_failure(&mut d, vec!["forge-client.jar".into()]);
+    assert!(d.report_text.contains("forge-client.jar"));
+    assert!(d.headline.contains("加载器"));
+}
+
 pub fn diagnose(
     exit_code: Option<i32>,
     lines: &[String],
