@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useNotificationStore } from '../stores/notificationStore';
 import { copyText } from '../utils/clipboard';
@@ -7,6 +7,14 @@ import { copyText } from '../utils/clipboard';
 const store = useNotificationStore();
 const { t } = useI18n();
 
+const expanded = ref(false);
+watch(
+  () => store.choiceOptions,
+  () => {
+    expanded.value = false;
+  },
+);
+const visibleOptions = computed(() => store.choiceOptions.filter((opt) => !opt.advanced || expanded.value));
 const icons = {
   success: 'mdi-check-circle',
   error: 'mdi-alert-circle',
@@ -111,7 +119,15 @@ async function copyDialogContent() {
       <v-card-actions class="d-flex flex-wrap ga-2 px-4 pb-4">
         <v-spacer class="d-none d-sm-flex" />
         <v-btn
-          v-for="opt in store.choiceOptions"
+          v-if="store.choiceOptions.some((opt) => opt.advanced)"
+          variant="text"
+          :aria-expanded="expanded"
+          :append-icon="expanded ? 'mdi-chevron-up' : 'mdi-chevron-down'"
+          @click="expanded = !expanded"
+          >{{ t('launch.moreOptions') }}</v-btn
+        >
+        <v-btn
+          v-for="opt in visibleOptions"
           :key="opt.id"
           :color="opt.color || 'primary'"
           :variant="opt.variant || 'elevated'"

@@ -6,7 +6,10 @@
         <div class="flex-grow-1">
           <div class="d-flex align-center">
             <span class="text-title-large">{{ title }}</span>
-            <v-chip v-if="installing" color="primary" variant="tonal" size="small" class="ml-2">
+            <v-chip v-if="manualDownloads.length" color="warning" variant="tonal" size="small" class="ml-2">{{
+              t('installModpack.pending')
+            }}</v-chip>
+            <v-chip v-else-if="installing" color="primary" variant="tonal" size="small" class="ml-2">
               {{ t('installModpack.installing') }}
             </v-chip>
           </div>
@@ -37,13 +40,14 @@
                   <span class="text-body-medium text-truncate">{{ installProgress.message }}</span>
                 </div>
                 <span
-                  v-if="!validatingFiles && !completingFiles"
+                  v-if="!validatingFiles && !completingFiles && !manualDownloads.length"
                   class="text-body-medium font-weight-medium text-primary num-mono ml-4"
                 >
                   {{ installProgress.progress }}%
                 </span>
               </div>
               <v-progress-linear
+                v-if="!manualDownloads.length"
                 :model-value="installProgress.progress"
                 :indeterminate="installProgress.indeterminate"
                 height="6"
@@ -52,45 +56,13 @@
                 bg-color="surface-container"
               />
 
-              <!-- CurseForge 受限文件：安装本体已完成，这些要用户手动下载进 mods -->
-              <v-alert
-                v-if="manualDownloads.length > 0 && !validatingFiles && !postInstallChecked"
-                type="warning"
-                variant="tonal"
-                density="comfortable"
+              <ManualDownloads
+                v-if="manualDownloads.length"
                 class="mt-3"
-              >
-                <template #title>
-                  {{
-                    t('installModpack.manualDownloadsTitle', { count: manualDownloads.length }, manualDownloads.length)
-                  }}
-                </template>
-                <div class="text-body-small">{{ t('installModpack.manualDownloadsHint') }}</div>
-                <div class="mt-2">
-                  <div
-                    v-for="file in manualDownloads"
-                    :key="file.url || file.name"
-                    class="d-flex align-center ga-2 manual-file"
-                  >
-                    <v-icon size="14" class="flex-shrink-0">mdi-file-alert-outline</v-icon>
-                    <span class="text-body-small text-truncate" :title="file.name">{{ file.name }}</span>
-                  </div>
-                </div>
-                <div class="d-flex justify-end ga-2 mt-3">
-                  <v-btn
-                    v-if="manualDownloads.some((file) => file.url)"
-                    size="small"
-                    variant="text"
-                    prepend-icon="mdi-content-copy"
-                    @click="copyManualUrls"
-                  >
-                    {{ t('installModpack.copyManualUrls') }}
-                  </v-btn>
-                  <v-btn size="small" variant="tonal" color="primary" @click="runPostInstall">
-                    {{ t('installModpack.continueInstall') }}
-                  </v-btn>
-                </div>
-              </v-alert>
+                :name="effectiveInstanceName"
+                :files="manualDownloads"
+                @checked="onManualChecked"
+              />
 
               <div v-if="validatingFiles" class="d-flex align-center mt-3 text-body-small text-on-surface-variant">
                 <v-progress-circular indeterminate size="14" width="2" class="mr-2" />
@@ -285,6 +257,7 @@
             <template #title>{{ t('localModpack.readFailed') }}</template>
             {{ localError }}
             <div class="text-body-small mt-1">{{ t('localModpack.readFailedHint') }}</div>
+            <v-btn size="small" variant="text" @click="loadLocalPreview">{{ t('common.retry') }}</v-btn>
           </v-alert>
 
           <template v-else-if="localPreview">
@@ -354,12 +327,23 @@
         </template>
 
         <template v-else-if="!installing">
-          <v-alert v-if="modpackVersions.length === 0" type="warning" variant="tonal" class="mb-4">
+          <v-alert v-if="versionsFailed" type="error" variant="tonal" class="mb-4">
+            {{ t('installModpack.loadFailedHint') }}
+            <v-btn size="small" variant="text" @click="loadVersions">{{ t('common.retry') }}</v-btn>
+          </v-alert>
+          <v-alert v-else-if="modpackVersions.length === 0" type="warning" variant="tonal" class="mb-4">
             <template #title>{{ t('installModpack.noVersionsTitle') }}</template>
             {{ t('installModpack.noVersionsHint') }}
           </v-alert>
 
           <template v-else>
+            <v-alert v-if="filterMismatch" type="warning" variant="tonal" class="mb-4" data-testid="filter-mismatch">
+              {{
+                t('installModpack.filterMismatch', {
+                  filters: [requestedGame, requestedLoader].filter(Boolean).join(' · '),
+                })
+              }}
+            </v-alert>
             <div class="config-section mb-4">
               <div class="text-title-small text-on-surface-variant mb-3">
                 <v-icon size="18" class="mr-1">mdi-tune</v-icon>
@@ -370,7 +354,12 @@
                 <v-col cols="6" sm="4" md="3">
                   <v-select
                     v-model="selectedLoader"
-                    :items="loaderOptions"
+                    :items="
+                      loaderOptions.map((value) => ({
+                        value,
+                        title: value === 'unlisted' ? t('installModpack.unlisted') : value,
+                      }))
+                    "
                     :label="t('installModpack.loaderLabel')"
                     density="comfortable"
                     variant="outlined"
@@ -496,6 +485,9 @@
           </template>
         </template>
 
+        <p v-if="!installing && (localPreview || selectedVersionInfo)" class="text-body-small text-on-surface-variant">
+          {{ t('customInstall.coreHint') }}
+        </p>
         <div class="d-flex justify-end ga-2 mt-4">
           <v-btn v-if="!installing" variant="text" @click="goBack">{{ t('installModpack.cancel') }}</v-btn>
           <v-btn
@@ -524,7 +516,7 @@ import { useNotificationStore } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settings';
 import { modpackApi, instanceApi, versionApi, curseforgeApi } from '../services';
 import type { CfManualFile } from '../types/events';
-import { copyText } from '../utils/clipboard';
+import ManualDownloads from '../components/instance/ManualDownloads.vue';
 import { logError } from '../utils/logger';
 import {
   compareVersionDesc,
@@ -557,6 +549,10 @@ const isCurseforge = String(route.query.source || 'modrinth') === 'curseforge';
 const sourceLabel = isCurseforge ? 'CurseForge' : 'Modrinth';
 
 const loadingVersions = ref(false);
+const versionsFailed = ref(false);
+const requestedGame = String(route.query.gameVersion || '');
+const requestedLoader = String(route.query.loader || '').toLowerCase();
+const filterMismatch = ref(false);
 const modpackVersions = ref<ModrinthVersion[]>([]);
 const localPreview = ref<LocalModpackPreview | null>(null);
 const localError = ref('');
@@ -624,7 +620,7 @@ const etaText = computed(() => {
 
 const installSubscriptions = useMultiEventSubscription();
 installSubscriptions.add<InstallProgressPayload>('modpack-install-progress', (event) => {
-  installProgress.value = event.payload;
+  installProgress.value = { ...event.payload, progress: Math.min(95, event.payload.progress) };
 });
 installSubscriptions.add<ModpackFilesProgress>('modpack-file-progress', (event) => {
   fileProgress.value = event.payload;
@@ -733,10 +729,15 @@ async function cancelInstall() {
   }
 }
 
+// 有些旧包只在压缩包清单中声明加载器。未标注的文件不能命中指定加载器筛选。
+function versionLoaders(version: ModrinthVersion) {
+  return version.loaders.length ? version.loaders : ['unlisted'];
+}
+
 const loaderOptions = computed(() => {
   const loaders = new Set<string>();
   for (const v of modpackVersions.value) {
-    for (const loader of v.loaders) {
+    for (const loader of versionLoaders(v)) {
       loaders.add(loader);
     }
   }
@@ -753,7 +754,7 @@ const filteredGameVersions = computed(() => {
 
   const versions = new Set<string>();
   for (const v of modpackVersions.value) {
-    if (v.loaders.some((l) => l.toLowerCase() === selectedLoader.value?.toLowerCase())) {
+    if (versionLoaders(v).some((l) => l.toLowerCase() === selectedLoader.value?.toLowerCase())) {
       for (const gv of v.game_versions) {
         versions.add(gv);
       }
@@ -766,7 +767,7 @@ const filteredModpackVersions = computed(() => {
   if (!selectedLoader.value) return [];
 
   let filtered = modpackVersions.value.filter((v) =>
-    v.loaders.some((l) => l.toLowerCase() === selectedLoader.value?.toLowerCase()),
+    versionLoaders(v).some((l) => l.toLowerCase() === selectedLoader.value?.toLowerCase()),
   );
 
   if (selectedGameVersion.value) {
@@ -781,7 +782,10 @@ const filteredModpackVersions = computed(() => {
 });
 
 function onLoaderChange() {
-  selectedGameVersion.value = filteredGameVersions.value[0] || null;
+  filterMismatch.value = false;
+  selectedGameVersion.value = filteredGameVersions.value.includes(requestedGame)
+    ? requestedGame
+    : filteredGameVersions.value[0] || null;
   onGameVersionChange();
 }
 
@@ -791,7 +795,8 @@ function onGameVersionChange() {
 }
 
 async function loadVersions() {
-  if (!projectId) return;
+  if (!projectId || loadingVersions.value) return;
+  versionsFailed.value = false;
   loadingVersions.value = true;
   try {
     const versions = isCurseforge
@@ -800,19 +805,24 @@ async function loadVersions() {
     modpackVersions.value = versions || [];
 
     if (loaderOptions.value.length > 0) {
-      const requested = String(route.query.gameVersion || '');
       const loader = loaderOptions.value.find(
-        (l) =>
-          (!route.query.loader || route.query.loader === l) &&
-          modpackVersions.value.some((v) => v.loaders.includes(l) && v.game_versions.includes(requested)),
+        (option) =>
+          (!requestedLoader || option.toLowerCase() === requestedLoader) &&
+          modpackVersions.value.some(
+            (v) => versionLoaders(v).includes(option) && (!requestedGame || v.game_versions.includes(requestedGame)),
+          ),
       );
-      selectedLoader.value = loader ?? loaderOptions.value[0];
-      selectedGameVersion.value = loader ? requested : filteredGameVersions.value[0] || null;
-      onGameVersionChange();
+      if (!loader) {
+        // 搜索可能只匹配到项目级标签。不能把另一份不匹配的文件默认提交给安装器。
+        filterMismatch.value = true;
+        return;
+      }
+      selectedLoader.value = loader;
+      onLoaderChange();
     }
   } catch (e) {
     logError('Failed to load modpack versions', e, 'InstallModpackView');
-    notificationStore.error(t('installModpack.loadFailed'), t('installModpack.loadFailedHint'));
+    versionsFailed.value = true;
   } finally {
     loadingVersions.value = false;
   }
@@ -875,10 +885,10 @@ async function install() {
       }
     }
 
-    installProgress.value = { progress: 100, message: t('installModpack.installDone'), indeterminate: false };
+    installProgress.value = { progress: 95, message: t('installModpack.installDone'), indeterminate: false };
 
-    // 受限文件先亮出来让用户处理，确认后再走校验/补齐
     if (manualDownloads.value.length > 0) {
+      installProgress.value.message = t('installModpack.manualWaiting');
       return;
     }
     await runPostInstall();
@@ -898,9 +908,14 @@ async function install() {
   }
 }
 
-/** 安装完成后的校验与原版文件补齐；受限文件确认后也回到这里 */
+async function onManualChecked(files: CfManualFile[]) {
+  if (!installing.value) return;
+  manualDownloads.value = files;
+  if (!files.length) await runPostInstall();
+}
+
 async function runPostInstall() {
-  const acknowledgedManual = manualDownloads.value.length > 0;
+  installProgress.value.message = t('installModpack.validating');
   validatingFiles.value = true;
   let validationFailed = false;
   try {
@@ -914,17 +929,18 @@ async function runPostInstall() {
     postInstallChecked.value = true;
   }
 
-  if (missingFileCount.value === 0) {
-    finishInstall(
-      acknowledgedManual
-        ? t('installModpack.installDoneManualFiles', {
-            name: effectiveInstanceName.value,
-            count: manualDownloads.value.length,
-          })
-        : validationFailed
-          ? t('installModpack.installDoneUnvalidated', { name: effectiveInstanceName.value })
-          : t('installModpack.installDoneValidated', { name: effectiveInstanceName.value }),
+  if (validationFailed) {
+    notificationStore.warning(
+      t('installModpack.filesNotCompleted'),
+      t('installModpack.installDoneUnvalidated', { name: effectiveInstanceName.value }),
     );
+    closeInstallPanel();
+    router.push({ name: 'instance-detail', params: { name: effectiveInstanceName.value }, query: { check: 'files' } });
+    return;
+  }
+
+  if (missingFileCount.value === 0) {
+    finishInstall(t('installModpack.installDoneValidated', { name: effectiveInstanceName.value }));
     return;
   }
 
@@ -933,32 +949,23 @@ async function runPostInstall() {
   void completeMissingFiles();
 }
 
-async function copyManualUrls() {
-  const urls = manualDownloads.value
-    .map((file) => file.url)
-    .filter(Boolean)
-    .join('\n');
-  const ok = await copyText(urls);
-  if (ok) {
-    notificationStore.info(t('installModpack.urlsCopied'), undefined);
-  }
-}
-
 async function completeMissingFiles() {
   if (completingFiles.value) return;
 
   completingFiles.value = true;
   completionError.value = null;
   versionDownload.value = null;
-  installProgress.value = { progress: 100, message: t('installModpack.completingFiles'), indeterminate: true };
+  installProgress.value = { progress: 98, message: t('installModpack.completingFiles'), indeterminate: true };
 
   try {
     const mirror = settingsStore.downloadMirror || undefined;
     operationId = crypto.randomUUID();
     await versionApi.downloadVersion(effectiveInstanceName.value, mirror, 'pack', operationId);
+    missingFileCount.value = (await versionApi.validateVersionFiles(effectiveInstanceName.value)).length;
+    if (missingFileCount.value) throw new Error(t('installModpack.filesNotCompleted'));
     finishInstall(t('installModpack.installDoneCompleted', { name: effectiveInstanceName.value }));
   } catch (e) {
-    installProgress.value = { progress: 100, message: t('installModpack.filesNotCompleted'), indeterminate: false };
+    installProgress.value = { progress: 98, message: t('installModpack.filesNotCompleted'), indeterminate: false };
     if (getErrorCode(e) === 'cancelled') {
       completionError.value = t('installModpack.completionStopped');
     } else {
@@ -986,13 +993,14 @@ async function stopCompletion() {
 
 function finishInstall(message: string) {
   notificationStore.success(t('installModpack.installSuccess'), message);
+  const name = effectiveInstanceName.value;
   closeInstallPanel();
-  router.push('/instance-manager');
+  router.push({ name: 'instance-detail', params: { name } });
 }
 
 function finishLater() {
   notificationStore.warning(
-    t('installModpack.installFinished'),
+    manualDownloads.value.length ? t('installModpack.pending') : t('installModpack.installFinished'),
     manualDownloads.value.length && !postInstallChecked.value
       ? t('installModpack.manualLaterHint')
       : t('installModpack.finishLaterHint', { name: effectiveInstanceName.value }),
@@ -1073,10 +1081,6 @@ onUnmounted(() => {
   max-height: 300px;
   overflow-y: auto;
   padding-right: 4px;
-}
-
-.manual-file + .manual-file {
-  margin-top: 2px;
 }
 
 .file-row {

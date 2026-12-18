@@ -4,12 +4,14 @@ import { useI18n } from 'vue-i18n';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import PlayerHead from '../../components/PlayerHead.vue';
 import { useNotificationStore } from '../../stores/notificationStore';
+import ResumeLaunch from './ResumeLaunch.vue';
 import { useAuthStore } from '../../stores/authStore';
 import { useDebounceFn } from '../../composables/useDebounce';
 import { logError } from '../../utils/logger';
 import { getErrorMessage, getErrorCode } from '../../utils/format';
 
 const notices = useNotificationStore();
+const props = defineProps<{ resume?: string }>();
 const authStore = useAuthStore();
 const { t } = useI18n();
 const loginLoading = ref(false);
@@ -25,7 +27,7 @@ const debouncedSaveUsername = useDebounceFn((name: string) => {
 }, 500);
 
 function editUsername(value: string | null) {
-  authStore.username = value ?? '';
+  authStore.editUsername(value ?? '');
   debouncedSaveUsername.call(authStore.username);
 }
 
@@ -151,6 +153,7 @@ onMounted(async () => {
 
 <template>
   <div class="settings-group">
+    <ResumeLaunch v-if="props.resume" :name="props.resume" :ready="authStore.isLoggedIn" @flush="flushUsername" />
     <v-card variant="flat" color="surface-container" class="mb-4">
       <v-card-text class="pa-4">
         <div class="d-flex align-center mb-4">

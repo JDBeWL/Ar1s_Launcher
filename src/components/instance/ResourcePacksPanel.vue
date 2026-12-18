@@ -11,7 +11,7 @@ import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, resourcePackApi } from '../../services';
 import type { ResourcePackInfo, ResourcePackUpdate } from '../../types/events';
-import { formatFileSize, getErrorMessage } from '../../utils/format';
+import { formatFileSize, getErrorCode, getErrorMessage } from '../../utils/format';
 import { logError } from '../../utils/logger';
 
 const props = defineProps<{
@@ -246,17 +246,18 @@ async function checkUpdates() {
   const task = scope.begin();
   checking.value = true;
   try {
-    const found = await resourcePackApi.checkUpdates(task.instanceName);
+    const { updates: found, total, matched } = await resourcePackApi.checkUpdates(task.instanceName);
     if (!scope.isCurrent(task)) return;
     updates.value = found;
-    if (found.length === 0) {
-      notificationStore.success(t('resourcePacks.upToDate'), t('resourcePacks.upToDateHint'));
-    } else {
-      notificationStore.info(
-        t('resourcePacks.updateFound'),
-        t('resourcePacks.updateFoundHint', { count: found.length }, found.length),
-      );
-    }
+    notificationStore.info(
+      t('launch.updateResults'),
+      t('launch.updateStats', {
+        total,
+        current: matched - found.length,
+        available: found.length,
+        unknown: total - matched,
+      }),
+    );
   } catch (e) {
     if (!scope.isCurrent(task)) return;
     logError('Failed to check resource pack updates', e, 'ResourcePacksPanel');
@@ -275,7 +276,12 @@ async function updatePack(pack: ResourcePackInfo) {
   const task = scope.begin();
   updatingFile.value = pack.fileName;
   try {
-    const installed = await resourcePackApi.updateResourcePack(task.instanceName, pack.fileName, update.versionId);
+    const installed = await resourcePackApi.updateResourcePack(
+      task.instanceName,
+      pack.fileName,
+      update.versionId,
+      update.expectedSha1,
+    );
     if (!scope.isCurrent(task)) return;
     updates.value = updates.value.filter((item) => item.fileName !== pack.fileName);
     await loadPacks();
@@ -287,6 +293,10 @@ async function updatePack(pack: ResourcePackInfo) {
   } catch (e) {
     if (!scope.isCurrent(task)) return;
     logError('Failed to update resource pack', e, 'ResourcePacksPanel');
+    if (getErrorCode(e) === 'update_source_changed') {
+      updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
+      await loadPacks();
+    }
     notificationStore.error(t('resourcePacks.updateFailed'), getErrorMessage(e), true);
   } finally {
     if (scope.isCurrent(task)) {
@@ -310,13 +320,20 @@ async function updateAll() {
       // 切换实例后立刻停手，别把剩余更新写进另一个实例
       if (!scope.isCurrent(task)) break;
       try {
-        await resourcePackApi.updateResourcePack(task.instanceName, update.fileName, update.versionId);
+        await resourcePackApi.updateResourcePack(
+          task.instanceName,
+          update.fileName,
+          update.versionId,
+          update.expectedSha1,
+        );
         if (!scope.isCurrent(task)) break;
         succeeded += 1;
         updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
       } catch (e) {
         if (!scope.isCurrent(task)) break;
         failed += 1;
+        if (getErrorCode(e) === 'update_source_changed')
+          updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
         logError(`Failed to update ${update.fileName}`, e, 'ResourcePacksPanel');
       }
     }

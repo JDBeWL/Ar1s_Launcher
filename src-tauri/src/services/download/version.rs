@@ -11,7 +11,7 @@ use crate::errors::LauncherError;
 use crate::models::{DownloadJob, VersionManifest};
 use crate::services::config::{self, load_config};
 use crate::services::file_verification::{AssetIndex, parse_asset_index};
-use crate::utils::file_utils;
+use crate::utils::{file_utils, minecraft};
 use log::{info, warn};
 use std::fs;
 use std::io::Write;
@@ -91,6 +91,92 @@ pub async fn ensure_version_core(
         cancel,
     )
     .await
+}
+
+/// 新实例的原版核心只写入 .ar1s。创建、整合包安装和修复均已持有实例锁。
+pub async fn ensure_shared_core(
+    root: &Path,
+    mc: &str,
+    mirror: Option<&str>,
+    window: &Window,
+    cancel: Arc<AtomicBool>,
+) -> Result<serde_json::Value, LauncherError> {
+    let source = DownloadSource::from_setting(mirror);
+    prepare_shared_core(
+        root,
+        mc,
+        source,
+        &cancel,
+        async || {
+            let (json, _, selected) = fetch_version_json(&get_http_client(), mc, source).await?;
+            Ok((json, selected))
+        },
+        async |job| download_batch(root, vec![job], window, cancel.clone(), None).await,
+    )
+    .await
+}
+
+async fn prepare_shared_core(
+    root: &Path,
+    mc: &str,
+    source: DownloadSource,
+    cancel: &AtomicBool,
+    fetch: impl AsyncFnOnce() -> Result<(serde_json::Value, DownloadSource), LauncherError>,
+    download: impl AsyncFnOnce(DownloadJob) -> Result<(), LauncherError>,
+) -> Result<serde_json::Value, LauncherError> {
+    check_cancelled(cancel)?;
+    let dir = minecraft::core_dir(root, mc)?;
+    let (profile, source, publish) = match minecraft::read_core(root, mc) {
+        Ok(json) => (json, source, false),
+        Err(_) => {
+            let (json, source) = fetch().await?;
+            if !minecraft::core_manifest_valid(&json, mc) {
+                return Err(LauncherError::Custom(format!("无效的原版核心配置：{mc}")));
+            }
+            (json, source, true)
+        }
+    };
+    check_cancelled(cancel)?;
+    fs::create_dir_all(&dir)?;
+    let job = client_job(&profile, &dir, mc, source)?;
+    if !verified_client(job.clone()).await? {
+        // 只复用与官方清单摘要一致的客户端。既不修改旧实例，也不继承其自定义参数。
+        let existing = root.join("versions").join(mc).join(format!("{mc}.jar"));
+        let target = job.clone();
+        let reused =
+            tokio::task::spawn_blocking(move || reuse_client(&existing, &target)).await??;
+        check_cancelled(cancel)?;
+        if !reused {
+            download(job.clone()).await?;
+        }
+        if !verified_client(job).await? {
+            return Err(LauncherError::Custom(format!("共享客户端 {mc} 缺失或损坏")));
+        }
+    }
+    check_cancelled(cancel)?;
+    if publish {
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        serde_json::to_writer(&mut tmp, &profile)?;
+        tmp.persist(dir.join(format!("{mc}.json")))
+            .map_err(|e| e.error)?;
+    }
+    Ok(profile)
+}
+
+fn reuse_client(existing: &Path, target: &DownloadJob) -> Result<bool, LauncherError> {
+    let Some(hash) = target.hash.as_deref() else {
+        return Ok(false);
+    };
+    if !file_utils::verify_file(existing, Some(hash), target.size).unwrap_or(false) {
+        return Ok(false);
+    }
+    let mut copy = tempfile::NamedTempFile::new_in(target.path.parent().unwrap())?;
+    std::io::copy(&mut fs::File::open(existing)?, &mut copy)?;
+    if !file_utils::verify_file(copy.path(), Some(hash), target.size)? {
+        return Ok(false);
+    }
+    copy.persist(&target.path).map_err(|e| e.error)?;
+    Ok(true)
 }
 
 async fn download_version(
@@ -191,16 +277,29 @@ async fn download_version_inner(
         if let Some(inherits_from) = local_json["inheritsFrom"].as_str() {
             file_utils::validate_version_id_or_error(inherits_from)?;
             info!("版本 {} 继承自 {}", version_id, inherits_from);
-            Box::pin(download_version_inner(
-                inherits_from.to_string(),
-                mirror.clone(),
-                window,
-                scope,
-                visited,
-                game_dir,
-                cancel,
-            ))
-            .await?;
+            if let Some(mc) = minecraft::shared_core(&local_json) {
+                let mut core =
+                    ensure_shared_core(game_dir, mc, mirror.as_deref(), window, cancel.clone())
+                        .await?;
+                if let VersionDownloadScope::Full(arch) = scope {
+                    crate::services::launcher::adapt_java_arch(&mut core, arch);
+                    let jobs = collect_dependencies(&client, &core, game_dir, source).await?;
+                    if !jobs.is_empty() {
+                        download_batch(game_dir, jobs, window, cancel.clone(), None).await?;
+                    }
+                }
+            } else {
+                Box::pin(download_version_inner(
+                    inherits_from.to_string(),
+                    mirror.clone(),
+                    window,
+                    scope,
+                    visited,
+                    game_dir,
+                    cancel,
+                ))
+                .await?;
+            }
 
             check_cancelled(cancel)?;
             if let VersionDownloadScope::Full(arch) = scope {
@@ -1075,4 +1174,70 @@ fn regression_alias_with_metadata() {
         check_base_identity(root.path(), "1.21.1", &profile).is_err(),
         "metadata hid conflicting jar"
     );
+}
+
+#[test]
+fn legacy_client_reuse_checks_hash_and_isolates_user_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("client.jar");
+    let target = dir.path().join("shared.jar");
+    let bytes = file_utils::test_jar_bytes();
+    let job = DownloadJob::new(
+        "url".into(),
+        vec![],
+        target.clone(),
+        bytes.len() as u64,
+        Some(file_utils::sha1_hex(&bytes)),
+    );
+    fs::write(&original, vec![0u8; bytes.len()]).unwrap();
+    assert!(!reuse_client(&original, &job).unwrap());
+    assert!(!target.exists());
+    fs::write(&original, &bytes).unwrap();
+    assert!(reuse_client(&original, &job).unwrap());
+    fs::write(target, b"changed cache").unwrap();
+    assert_eq!(fs::read(original).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn shared_core_downloads_once_and_repairs_without_publishing_a_version() {
+    use std::cell::Cell;
+    let root = tempfile::tempdir().unwrap();
+    let mc = "1.12.2";
+    let source = DownloadSource::Official;
+    let cancel = AtomicBool::new(false);
+    let client = file_utils::test_jar_bytes();
+    let json = serde_json::json!({"id":mc,"mainClass":"Main","downloads":{"client":{
+        "url":"https://example.invalid/client.jar","sha1":file_utils::sha1_hex(&client),"size":client.len()
+    }}});
+    let dir = minecraft::core_dir(root.path(), mc).unwrap();
+    let jar = dir.join("1.12.2.jar");
+    let meta = dir.join("1.12.2.json");
+    let requests = Cell::new(0);
+    let downloads = Cell::new(0);
+    let fetch = async || {
+        requests.set(requests.get() + 1);
+        Ok((json.clone(), source))
+    };
+    let download = async |job: DownloadJob| {
+        assert_eq!(job.path, jar);
+        downloads.set(downloads.get() + 1);
+        fs::write(job.path, &client)?;
+        Ok(())
+    };
+    let run = async || {
+        prepare_shared_core(root.path(), mc, source, &cancel, &fetch, &download)
+            .await
+            .unwrap()
+    };
+    assert_eq!(run().await, json);
+    assert_eq!(run().await, json);
+    assert_eq!((requests.get(), downloads.get()), (1, 1));
+    fs::write(&jar, b"corrupt").unwrap();
+    run().await;
+    assert_eq!((requests.get(), downloads.get()), (1, 2));
+    fs::write(&meta, b"{").unwrap();
+    run().await;
+    assert_eq!((requests.get(), downloads.get()), (2, 2));
+    assert_eq!(minecraft::read_core(root.path(), mc).unwrap(), json);
+    assert!(!root.path().join("versions").exists());
 }

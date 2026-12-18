@@ -134,7 +134,7 @@ fn test_sanitize_instance_name_truncates_to_the_character_limit() {
 #[test]
 fn test_build_targets_rejects_shared_content_root() {
     let config = GameConfig {
-        game_dir: "C:/game".to_string(),
+        game_dir: "game".to_string(),
         version_isolation: false,
         ..GameConfig::default()
     };
@@ -149,7 +149,7 @@ fn test_build_targets_rejects_shared_content_root() {
 #[test]
 fn test_build_targets_keeps_modpack_content_inside_instance() {
     let config = GameConfig {
-        game_dir: "C:/game".to_string(),
+        game_dir: "game".to_string(),
         version_isolation: true,
         ..GameConfig::default()
     };

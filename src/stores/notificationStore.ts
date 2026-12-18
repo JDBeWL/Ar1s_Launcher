@@ -16,6 +16,7 @@ export interface Notification {
 }
 
 export interface ChoiceOption {
+  advanced?: boolean;
   id: string;
   label: string;
   description?: string;

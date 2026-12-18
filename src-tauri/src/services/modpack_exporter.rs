@@ -363,6 +363,9 @@ fn collect_planned_files(
         let name = entry.file_name().to_string_lossy().to_string();
         let at_root = current == root;
 
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
         if path.is_dir() {
             let lower = name.to_ascii_lowercase();
             if SKIP_DIRS.contains(&lower.as_str()) {
@@ -382,7 +385,14 @@ fn collect_planned_files(
             continue;
         }
 
-        if !path.is_file() || SKIP_FILES.contains(&name.as_str()) {
+        // 根文件可能是客户端、启动器设置或上次导出的整合包。
+        if at_root
+            || path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("mrpack") || ext.eq_ignore_ascii_case("part")
+            })
+            || !path.is_file()
+            || SKIP_FILES.contains(&name.as_str())
+        {
             continue;
         }
 
@@ -560,10 +570,11 @@ fn write_mrpack(
     index_text: &str,
     overrides: &[(String, PathBuf)],
 ) -> Result<(), LauncherError> {
-    let temp = target.with_extension("mrpack.part");
-    let result = (|| -> Result<(), LauncherError> {
-        let file = File::create(&temp)?;
-        let mut zip = ZipWriter::new(file);
+    let mut temp = tempfile::Builder::new()
+        .suffix(".mrpack.part")
+        .tempfile_in(target.parent().unwrap_or(Path::new(".")))?;
+    {
+        let mut zip = ZipWriter::new(temp.as_file_mut());
         let text_options =
             SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -597,26 +608,8 @@ fn write_mrpack(
 
         let file = zip.finish()?;
         file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(error) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
     }
-
-    // Windows 的 rename 不覆盖已存在文件；保存对话框已经确认过覆盖，这里先删旧包
-    if target.exists()
-        && let Err(error) = fs::remove_file(target)
-    {
-        let _ = fs::remove_file(&temp);
-        return Err(error.into());
-    }
-    if let Err(error) = fs::rename(&temp, target) {
-        let _ = fs::remove_file(&temp);
-        return Err(error.into());
-    }
-
+    temp.persist(target).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -813,6 +806,49 @@ mod tests {
         );
         // 没有 Modrinth 反查结果时一切都进 overrides
         assert!(plan.iter().all(|file| file.linked.is_none()));
+    }
+
+    #[test]
+    fn repeated_export_does_not_embed_old_world_or_instance_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let target = root.join("A.mrpack");
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::create_dir_all(root.join("saves/world")).unwrap();
+        for name in [
+            "config/old.MRPACK",
+            "config/export.mrpack.part",
+            "saves/world/level.dat",
+            "Sky.json",
+            "Sky.jar",
+            "instance-settings.json",
+            "A.mrpack.part",
+        ] {
+            fs::write(root.join(name), b"private").unwrap();
+        }
+        for include in [true, false] {
+            let mut plan = vec![];
+            collect_planned_files(root, root, include, &mut HashSet::new(), &mut plan).unwrap();
+            let files = plan
+                .into_iter()
+                .map(|f| (f.relative, f.source))
+                .collect::<Vec<_>>();
+            write_mrpack(&target, "Sky", "1", "{}", &files).unwrap();
+            let zip = zip::ZipArchive::new(fs::File::open(&target).unwrap()).unwrap();
+            let paths = zip
+                .file_names()
+                .map(Result::unwrap)
+                .filter(|n| n.starts_with("overrides/"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                paths,
+                if include {
+                    vec!["overrides/saves/world/level.dat"]
+                } else {
+                    vec![]
+                }
+            );
+        }
     }
 
     #[test]

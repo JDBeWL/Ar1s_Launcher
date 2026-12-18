@@ -35,6 +35,7 @@ impl ModpackInstaller {
     pub(super) async fn install_plan(
         &self,
         plan: &ModpackPlan,
+        manual: &[crate::services::curseforge::CfManualFile],
         instance_name: &str,
         targets: &InstallTargets,
         window: &tauri::Window,
@@ -90,9 +91,12 @@ impl ModpackInstaller {
 
         let extract_dir = extraction.path().to_owned();
         let content_root = targets.content_root.clone();
-        tokio::task::spawn_blocking(move || copy_overrides(&extract_dir, &content_root))
-            .await
-            .map_err(|e| LauncherError::Custom(format!("复制任务异常终止: {}", e)))??;
+        let custom = plan.cf_overrides.clone();
+        tokio::task::spawn_blocking(move || {
+            copy_overrides(&extract_dir, &content_root, custom.as_deref())
+        })
+        .await
+        .map_err(|e| LauncherError::Custom(format!("复制任务异常终止: {}", e)))??;
 
         let client_files: Vec<ModrinthIndexFile> = plan
             .index
@@ -143,6 +147,7 @@ impl ModpackInstaller {
             "loader": plan.index.dependencies.loader_slug(),
             "icon_url": plan.icon_url,
             "loaders": plan.loaders,
+            "manual_downloads": manual,
             "created": chrono::Utc::now().to_rfc3339(),
         });
 
@@ -151,7 +156,15 @@ impl ModpackInstaller {
 
         let _ = tokio::task::spawn_blocking(move || extraction.close()).await;
 
-        send_progress(100, "整合包安装完成！", false);
+        send_progress(
+            100,
+            if manual.is_empty() {
+                "整合包安装完成！"
+            } else {
+                "等待手动下载文件"
+            },
+            false,
+        );
         info!("整合包 {} 安装完成", instance_name);
 
         if let Ok(game_dir_str) = config::get_game_dir() {
@@ -173,10 +186,10 @@ impl ModpackInstaller {
         let cancel = get_cancel_flag();
 
         let config = config::load_config()?;
-        let core_result = download::ensure_version_core(
+        let core_result = download::ensure_shared_core(
             game_dir,
-            mc_version.clone(),
-            config.download_mirror.clone(),
+            mc_version,
+            config.download_mirror.as_deref(),
             window,
             cancel.clone(),
         )
@@ -198,22 +211,16 @@ impl ModpackInstaller {
             );
         }
 
-        match loader {
-            Some(loaded) => {
-                info!("安装 {} {}", loaded.name(), loaded.loader_version());
-                let result = loaders::install_loader(
-                    &loaded,
-                    instance_name,
-                    game_dir,
-                    Some(cancel.as_ref()),
-                )
-                .await;
-                check_cancelled()?;
-                result?;
-            }
-            // 无加载器依赖时手动补一份版本 JSON
-            None => self.create_vanilla_version_json(mc_version, instance_name, game_dir)?,
-        }
+        let result = loaders::install_shared(
+            loader.as_ref(),
+            game_dir,
+            instance_name,
+            mc_version,
+            Some(cancel.as_ref()),
+        )
+        .await;
+        check_cancelled()?;
+        result?;
 
         // 加载器安装器只负责自己的文件；Fabric/Quilt 的 profile 库需要在这里补
         let instance_json = fs::read_to_string(
@@ -237,42 +244,6 @@ impl ModpackInstaller {
         check_cancelled()?;
 
         Ok(())
-    }
-
-    fn create_loader_version_json(
-        &self,
-        instance_name: &str,
-        inherits_from: &str,
-        game_dir: &Path,
-    ) -> Result<(), LauncherError> {
-        let version_dir = game_dir.join("versions").join(instance_name);
-        fs::create_dir_all(&version_dir)?;
-
-        let json_path = version_dir.join(format!("{}.json", instance_name));
-
-        if json_path.exists() {
-            return Ok(());
-        }
-
-        let version_json = serde_json::json!({
-            "id": instance_name,
-            "inheritsFrom": inherits_from,
-            "type": "release"
-        });
-
-        fs::write(&json_path, serde_json::to_string_pretty(&version_json)?)?;
-        info!("创建版本 JSON: {}", json_path.display());
-
-        Ok(())
-    }
-
-    fn create_vanilla_version_json(
-        &self,
-        mc_version: &str,
-        instance_name: &str,
-        game_dir: &Path,
-    ) -> Result<(), LauncherError> {
-        self.create_loader_version_json(instance_name, mc_version, game_dir)
     }
 }
 
@@ -380,11 +351,26 @@ pub(super) fn place_cf_resource_packs(
 }
 
 /// overrides 与 client-overrides 都是要原样铺到实例内容目录的
-fn copy_overrides(extract_dir: &Path, content_root: &Path) -> Result<(), LauncherError> {
-    for name in [
-        modpack_format::OVERRIDES_DIR,
-        modpack_format::CLIENT_OVERRIDES_DIR,
-    ] {
+fn copy_overrides(
+    extract_dir: &Path,
+    content_root: &Path,
+    custom: Option<&str>,
+) -> Result<(), LauncherError> {
+    let name = custom
+        .unwrap_or(modpack_format::OVERRIDES_DIR)
+        .replace('\\', "/");
+    let name = name.trim_end_matches('/');
+    if !file_utils::is_safe_relative_path(name)
+        || name.split('/').any(|part| part.is_empty() || part == ".")
+    {
+        return Err(LauncherError::Custom("整合包覆盖目录无效".into()));
+    }
+    if name != modpack_format::OVERRIDES_DIR && !extract_dir.join(name).is_dir() {
+        return Err(LauncherError::Custom(format!(
+            "找不到清单指定的覆盖目录 {name}"
+        )));
+    }
+    for name in [name, modpack_format::CLIENT_OVERRIDES_DIR] {
         let dir = extract_dir.join(name);
         if dir.exists() {
             info!("复制 {} 目录到实例", name);
@@ -434,4 +420,24 @@ async fn rollback_only_removes_own_reservation() {
     reserve_instance(&targets).unwrap();
     finalize_install(&targets, Ok(())).await.unwrap();
     assert!(v.exists() && !targets.marker.exists());
+}
+
+#[test]
+fn custom_overrides_copy_only_manifest_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = root.join("out");
+    fs::create_dir_all(root.join("custom/config")).unwrap();
+    fs::write(root.join("custom/config/example.toml"), b"custom").unwrap();
+    fs::create_dir_all(root.join("overrides")).unwrap();
+    fs::write(root.join("overrides/ignored"), b"default").unwrap();
+    copy_overrides(root, &out, Some("custom/")).unwrap();
+    assert_eq!(
+        fs::read(out.join("config/example.toml")).unwrap(),
+        b"custom"
+    );
+    assert!(!out.join("ignored").exists());
+    for name in ["../other", "/root", ".", "missing", "custom/./config"] {
+        assert!(copy_overrides(root, &out, Some(name)).is_err());
+    }
 }

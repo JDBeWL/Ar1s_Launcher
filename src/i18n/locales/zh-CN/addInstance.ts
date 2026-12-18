@@ -1,6 +1,7 @@
 /** 添加实例、整合包浏览与安装 */
 export default {
   addInstance: {
+    guide: '每次安装都会创建一个可单独启动和管理的游戏，称为“实例”。只玩原版选原版安装，需要模组选自定义安装。',
     customInstall: '自定义安装',
     modpack: '整合包',
     fromFile: '从文件导入',
@@ -30,6 +31,13 @@ export default {
   },
 
   customInstall: {
+    loaderGuide: '只玩原版无需加载器。安装模组时，请按模组页面要求选择对应的加载器和游戏版本。',
+    stage: '第 {step}/3 步',
+    versionsFailed: '无法获取游戏版本列表，请检查网络后重试。',
+    loadersFailed: '加载器查询失败，暂时无法确认哪些加载器可用。仍可安装原版。',
+    partialLoadersFailed: '未能查询 {names}，可重试或选择其他可用项。',
+    loaderVersionsFailed: '未能获取 {loader} 版本列表。',
+    coreHint: '启动器会自动准备并复用游戏核心，无需提前安装原版，也不会额外创建原版实例。',
     gameVersionTitle: '游戏版本',
     release: '正式版',
     snapshot: '快照',
@@ -39,9 +47,9 @@ export default {
     noVersionFound: '没有找到版本',
     searchLabel: '搜索版本',
     loaderTitle: 'Mod 加载器',
-    loaderNone: '无',
+    loaderNone: '原版',
     optional: '可选',
-    loaderUnsupported: '该版本不支持 {loader}',
+    loaderUnsupported: '未查到适用于此版本的 {loader}',
     loaderVersionLabel: '加载器版本',
     loaderVersionPlaceholder: '选择 {loader} 版本',
     noLoaderVersion: '没有可用版本',
@@ -68,7 +76,7 @@ export default {
     createdValidated: "实例 '{name}' 已创建",
     createdUnvalidated: "实例 '{name}' 已创建；文件校验未完成，首次启动前会再检查",
     createdIncomplete: '实例已创建',
-    createdIncompleteHint: '游戏文件未补齐，首次启动前会提示修复',
+    createdIncompleteHint: '游戏文件还未确认完整，请点击“修复实例”继续。',
     installFailedText: '安装失败！',
     createFailed: '创建实例失败',
     preview: '实例预览',
@@ -77,6 +85,8 @@ export default {
   },
 
   modpackBrowser: {
+    searchFailed: '整合包搜索失败，请检查网络后重试。',
+    categoriesFailed: '无法获取 CurseForge 分类，仍可搜索整合包。',
     searchLabel: '搜索整合包',
     searchPlaceholder: '输入整合包名称（回车搜索）',
     gameVersionLabel: '游戏版本',
@@ -138,6 +148,19 @@ export default {
   },
 
   installModpack: {
+    unlisted: '未标注，按包内清单安装',
+    manualFileName: '平台未提供文件名，请填入下载后的完整文件名',
+    filterMismatch: '没有符合「{filters}」的整合包文件。请手动选择其他加载器和游戏版本，或返回搜索。',
+    pending: '待手动补齐',
+    viewPending: '查看 {count} 个待补齐文件',
+    manualWaiting: '实例已创建，等待手动补齐文件',
+    checkFailed: '无法检查手动下载的文件',
+    linkFailed: '无法打开下载页，请复制链接',
+    copyFailed: '复制链接失败',
+    openMods: '打开 mods 文件夹',
+    recheck: '重新检查文件',
+    checked: '手动下载文件已通过检查',
+    stillPending: '以上文件仍缺失或未通过检查。请确认文件名、版本和存放位置。',
     installing: '安装中',
     validating: '正在校验游戏文件…',
     completingTitle: '正在补齐游戏文件',
@@ -168,9 +191,9 @@ export default {
     prepareInstall: '准备安装...',
     installDone: '整合包安装完成！',
     installDoneValidated: '{name} 已安装完成，文件校验通过',
-    installDoneUnvalidated: '{name} 已安装完成；文件校验未完成，首次启动前会再检查',
+    installDoneUnvalidated:
+      '「{name}」已创建，游戏文件校验未完成。可在实例菜单选择“修复实例”，或在首次启动时重新检查。',
     installDoneCompleted: '{name} 已安装完成，游戏文件已补齐',
-    installDoneManualFiles: '{name} 已安装，另有 {count} 个文件需手动下载（见安装面板的提示）',
     completionStopped: '已停止补齐，可以重试，或稍后启动时继续补齐',
     filesNotCompleted: '游戏文件未补齐',
     completingFiles: '正在补齐游戏文件...',
@@ -186,7 +209,7 @@ export default {
     stoppingHint: '当前文件完成后停止补齐',
     installSuccess: '安装成功',
     installFinished: '安装完成',
-    manualLaterHint: '首次启动前请自行安装清单中的文件，启动器无法自动下载这些文件。',
+    manualLaterHint: '清单已保存在实例中。请在实例详情中补齐文件并重新检查。',
     finishLaterHint: '{name} 已安装完成；游戏文件未补齐，首次启动时会继续补齐',
     loadFailed: '加载失败',
     loadFailedHint: '无法获取整合包版本信息',
@@ -195,9 +218,8 @@ export default {
     remainingS: '剩余 {seconds}s',
     manualDownloadsTitle: '{count} 个文件需要手动下载',
     manualDownloadsHint:
-      '未找到可自动下载的对应文件。请复制链接，在浏览器中下载指定版本，再将文件放入实例的 mods 目录。',
+      '点击文件名打开下载页。保留原文件名，将模组放入 mods 文件夹，资源包放入 resourcepacks 文件夹，然后重新检查。',
     copyManualUrls: '复制全部链接',
-    continueInstall: '继续完成安装',
     urlsCopied: '链接已复制到剪贴板',
   },
 

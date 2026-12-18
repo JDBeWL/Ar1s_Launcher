@@ -41,6 +41,7 @@ vi.mock('../stores/settings', () => ({
   useSettingsStore: () => ({ downloadMirror: 'auto' }),
 }));
 
+import { api } from '../services';
 import { useInstanceCreation } from './useInstanceCreation';
 
 function setup() {
@@ -61,6 +62,34 @@ describe('useInstanceCreation 安装流程', () => {
       quilt: false,
       neoforge: false,
     });
+  });
+
+  it('版本与加载器失败可分别重试，部分失败保留已知可用项', async () => {
+    mocks.getAvailableLoaders.mockRejectedValueOnce(new Error('offline'));
+    const form = setup();
+    await nextTick();
+    await nextTick();
+    expect(form.loadersFailed.value).toBe(true);
+    mocks.getAvailableLoaders.mockResolvedValueOnce({ forge: null, fabric: true, quilt: false, neoforge: false });
+    await form.fetchAvailableLoaders();
+    expect(form.loadersFailed.value).toBe(false);
+    expect(form.failedLoaderNames.value).toEqual(['Forge']);
+    expect(form.modLoaderTypes.value.find((l) => l.value === 'Fabric')?.disabled).toBe(false);
+    vi.mocked(api.loader.getFabricVersions).mockRejectedValueOnce(new Error('offline'));
+    form.selectedModLoaderType.value = 'Fabric';
+    await nextTick();
+    await nextTick();
+    expect(form.loaderVersionsFailed.value).toBe(true);
+    await form.fetchModLoaderVersions();
+    expect(form.loaderVersionsFailed.value).toBe(false);
+    vi.mocked(api.version.getVersions)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ versions: [] } as never);
+    await form.fetchVersions();
+    expect(form.versionsFailed.value).toBe(true);
+    await form.fetchVersions();
+    expect(form.versionsFailed.value).toBe(false);
+    form.scope.stop();
   });
 
   it.each([true, false])('补全后重新检查文件，是否完整 %s', async (complete) => {

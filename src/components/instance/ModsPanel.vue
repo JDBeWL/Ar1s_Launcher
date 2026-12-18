@@ -12,24 +12,27 @@ import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, instanceApi, modApi } from '../../services';
 import type { ModInfo, ModUpdate } from '../../types/events';
-import { getErrorMessage } from '../../utils/format';
+import { getErrorCode, getErrorMessage } from '../../utils/format';
 import { setModEnabledInList } from '../../utils/modList';
 import { logError } from '../../utils/logger';
 
 const props = defineProps<{
   instanceName: string;
   gameVersion?: string | null;
+  isModpack?: boolean;
   loader?: string | null;
 }>();
 
 const emit = defineEmits<{
   (e: 'changed'): void;
+  (e: 'backup'): void;
 }>();
 
 const notificationStore = useNotificationStore();
 const { t } = useI18n();
 const scope = useInstanceScope(() => props.instanceName);
 
+const supported = computed(() => ['forge', 'neoforge', 'fabric', 'quilt'].includes(props.loader?.toLowerCase() ?? ''));
 const mods = ref<ModInfo[]>([]);
 const loading = ref(false);
 const error = ref('');
@@ -172,7 +175,7 @@ async function deleteMod() {
 }
 
 function openBrowser() {
-  browser.value = true;
+  if (supported.value) browser.value = true;
 }
 
 async function onInstalled() {
@@ -181,19 +184,23 @@ async function onInstalled() {
 }
 
 async function checkUpdates() {
-  if (checking.value) return;
+  if (checking.value || !supported.value) return;
 
   const task = scope.begin();
   checking.value = true;
   try {
-    const found = await modApi.checkModUpdates(task.instanceName);
+    const { updates: found, total, matched } = await modApi.checkModUpdates(task.instanceName);
     if (!scope.isCurrent(task)) return;
     updates.value = found;
-    if (found.length === 0) {
-      notificationStore.success(t('mods.upToDate'), t('mods.upToDateHint'));
-    } else {
-      notificationStore.info(t('mods.updateFound'), t('mods.updateFoundHint', { count: found.length }, found.length));
-    }
+    notificationStore.info(
+      t('launch.updateResults'),
+      t('launch.updateStats', {
+        total,
+        current: matched - found.length,
+        available: found.length,
+        unknown: total - matched,
+      }),
+    );
   } catch (e) {
     if (!scope.isCurrent(task)) return;
     logError('Failed to check mod updates', e, 'ModsPanel');
@@ -212,7 +219,7 @@ async function updateMod(mod: ModInfo) {
   const task = scope.begin();
   updatingFile.value = mod.fileName;
   try {
-    await modApi.updateMod(task.instanceName, mod.fileName, update.versionId);
+    await modApi.updateMod(task.instanceName, mod.fileName, update.versionId, update.expectedSha1);
     if (!scope.isCurrent(task)) return;
     updates.value = updates.value.filter((item) => item.fileName !== mod.fileName);
     await loadMods();
@@ -224,6 +231,10 @@ async function updateMod(mod: ModInfo) {
   } catch (e) {
     if (!scope.isCurrent(task)) return;
     logError('Failed to update mod', e, 'ModsPanel');
+    if (getErrorCode(e) === 'update_source_changed') {
+      updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
+      await loadMods();
+    }
     notificationStore.error(t('mods.updateFailed'), getErrorMessage(e), true);
   } finally {
     if (scope.isCurrent(task)) {
@@ -243,17 +254,32 @@ async function updateAll() {
   let succeeded = 0;
   let failed = 0;
   try {
+    if (props.isModpack) {
+      const selected = await notificationStore.choice(
+        t('mods.updateAll', { count: pending.length }),
+        t('launch.updateRisk'),
+        [
+          { id: 'backup', label: t('launch.backup'), color: 'primary' },
+          { id: 'update', label: t('launch.updateAnyway'), variant: 'text', color: 'warning' },
+        ],
+      );
+      if (!scope.isCurrent(task)) return;
+      if (selected === 'backup') emit('backup');
+      if (selected !== 'update') return;
+    }
     for (const update of pending) {
       // 切换实例后立刻停手，别把剩余更新写进另一个实例
       if (!scope.isCurrent(task)) break;
       try {
-        await modApi.updateMod(task.instanceName, update.fileName, update.versionId);
+        await modApi.updateMod(task.instanceName, update.fileName, update.versionId, update.expectedSha1);
         if (!scope.isCurrent(task)) break;
         succeeded += 1;
         updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
       } catch (e) {
         if (!scope.isCurrent(task)) break;
         failed += 1;
+        if (getErrorCode(e) === 'update_source_changed')
+          updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
         logError(`Failed to update ${update.fileName}`, e, 'ModsPanel');
       }
     }
@@ -305,11 +331,29 @@ watch(
 
 <template>
   <div>
+    <v-alert v-if="!supported" type="info" variant="tonal" class="mb-3">
+      {{ t('launch.needLoader') }}
+      <v-btn to="/add-instance?tab=custom" variant="text" size="small">{{ t('addInstance.customInstall') }}</v-btn>
+    </v-alert>
     <div class="d-flex align-center ga-2 mb-3 flex-wrap">
-      <v-btn color="primary" variant="tonal" size="small" prepend-icon="mdi-plus" @click="openBrowser">
+      <v-btn
+        color="primary"
+        variant="tonal"
+        size="small"
+        prepend-icon="mdi-plus"
+        :disabled="!supported"
+        @click="openBrowser"
+      >
         {{ t('mods.install') }}
       </v-btn>
-      <v-btn variant="text" size="small" prepend-icon="mdi-update" :loading="checking" @click="checkUpdates">
+      <v-btn
+        variant="text"
+        size="small"
+        prepend-icon="mdi-update"
+        :loading="checking"
+        :disabled="!supported"
+        @click="checkUpdates"
+      >
         {{ t('mods.checkUpdates') }}
       </v-btn>
 

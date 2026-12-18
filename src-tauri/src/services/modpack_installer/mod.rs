@@ -127,7 +127,7 @@ impl ModpackInstaller {
                 .prepare_modrinth_plan(&options, &targets, window)
                 .await?;
             let outcome = self
-                .install_plan(&plan, &options.instance_name, &targets, window)
+                .install_plan(&plan, &[], &options.instance_name, &targets, window)
                 .await;
 
             if plan.remove_archive_after {
@@ -158,7 +158,7 @@ impl ModpackInstaller {
         let result = async {
             let (plan, manual) = self.prepare_cf_plan(&options, &targets, window).await?;
             let outcome = self
-                .install_plan(&plan, &options.instance_name, &targets, window)
+                .install_plan(&plan, &manual, &options.instance_name, &targets, window)
                 .await;
 
             if plan.remove_archive_after {
@@ -208,6 +208,7 @@ impl ModpackInstaller {
                         display_name: trimmed_or(&manifest.name, &file_stem),
                         version_label: trimmed_or(&manifest.version, "1.0.0"),
                         source: "curseforge",
+                        cf_overrides: manifest.overrides.clone(),
                         modpack_id: file_stem,
                         icon_url: None,
                         loaders: deps
@@ -218,7 +219,7 @@ impl ModpackInstaller {
                         archive_path,
                         remove_archive_after: false,
                     };
-                    self.install_plan(&plan, &options.instance_name, &targets, window)
+                    self.install_plan(&plan, &manual, &options.instance_name, &targets, window)
                         .await?;
                     Ok(manual)
                 }
@@ -229,6 +230,7 @@ impl ModpackInstaller {
                         display_name: trimmed_or(&index.name, &file_stem),
                         version_label: trimmed_or(&index.version_id, "1.0.0"),
                         source: "local",
+                        cf_overrides: None,
                         modpack_id: file_stem,
                         icon_url: None,
                         loaders: loader
@@ -238,7 +240,7 @@ impl ModpackInstaller {
                         archive_path,
                         remove_archive_after: false,
                     };
-                    self.install_plan(&plan, &options.instance_name, &targets, window)
+                    self.install_plan(&plan, &[], &options.instance_name, &targets, window)
                         .await?;
                     Ok(Vec::new())
                 }

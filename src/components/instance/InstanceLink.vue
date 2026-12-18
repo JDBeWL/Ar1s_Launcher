@@ -24,6 +24,12 @@ const { t } = useI18n();
         <v-icon size="16">mdi-chevron-right</v-icon>
       </span>
       <span class="instance-meta"><slot /></span>
+      <span v-if="instance.manualDownloads?.length" class="d-block text-body-small text-warning">
+        <v-icon size="14">mdi-file-alert-outline</v-icon>
+        {{
+          t('installModpack.viewPending', { count: instance.manualDownloads.length }, instance.manualDownloads.length)
+        }}
+      </span>
     </span>
     <v-tooltip activator="parent" location="bottom" :open-delay="500">
       {{ t('instanceManager.details') }} · {{ instance.name }}

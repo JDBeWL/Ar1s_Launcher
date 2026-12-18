@@ -231,6 +231,13 @@ fn add_version_chain(
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {
             break;
         };
+        if let Some(mc) = crate::utils::minecraft::shared_core(&json) {
+            let core = crate::utils::minecraft::core_dir(game_dir, mc)?.join(format!("{mc}.json"));
+            if core.is_file() {
+                add_file(zip, &format!("instance/cores/{mc}/{mc}.json"), &core)?;
+            }
+            break;
+        }
         match json.get("inheritsFrom").and_then(|value| value.as_str()) {
             Some(parent) if !parent.is_empty() => current = parent.to_string(),
             _ => break,

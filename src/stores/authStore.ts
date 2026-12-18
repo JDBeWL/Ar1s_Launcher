@@ -28,9 +28,27 @@ export const useAuthStore = defineStore('auth', () => {
     return '';
   });
 
+  let dirty = false;
+  let statusRequest = 0;
+  function editUsername(value: string) {
+    dirty = true;
+    username.value = value;
+  }
   async function loadAuthStatus() {
+    const request = ++statusRequest;
+    const pending = usernameSave;
+    const canSyncName = !dirty;
     try {
       const status: AuthStatus = await userApi.getAuthStatus();
+      if (request !== statusRequest) return false;
+      if (
+        status.authType === 'offline' &&
+        status.username !== undefined &&
+        canSyncName &&
+        !dirty &&
+        pending === usernameSave
+      )
+        username.value = status.username ?? '';
       authType.value = status.authType;
       // 后端已经按认证类型过滤过，离线模式下拿到的一定是 null
       msSkinUrl.value = status.skinUrl || '';
@@ -47,8 +65,10 @@ export const useAuthStore = defineStore('auth', () => {
         msUuid.value = '';
         msExpiresAt.value = null;
       }
+      return true;
     } catch (err) {
       logError('Failed to load auth status', err, 'AuthStore');
+      return false;
     }
   }
 
@@ -70,15 +90,15 @@ export const useAuthStore = defineStore('auth', () => {
   // 快速离开账户页时，首页应读取最后一次输入保存后的值。
   let usernameSave = Promise.resolve(true);
   function waitForUsername() {
-    return usernameSave;
+    return usernameSave.then((ok) => ok && !dirty);
   }
   async function loadUsername() {
     const pending = usernameSave;
     const previous = username.value;
     try {
-      await pending;
+      if (!(await pending) || dirty) return;
       const savedUsername = await userApi.getSavedUsername();
-      if (pending === usernameSave && previous === username.value) {
+      if (!dirty && pending === usernameSave && previous === username.value) {
         username.value = savedUsername ?? '';
         usernameSave = Promise.resolve(true);
       }
@@ -88,15 +108,18 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function saveUsername(newName: string) {
-    usernameSave = usernameSave
+    dirty = true;
+    const saving: Promise<boolean> = usernameSave
       .then(async () => {
         await userApi.setSavedUsername(newName);
+        if (saving === usernameSave && username.value === newName) dirty = false;
         return true;
       })
       .catch((err) => {
         logError('Failed to save username', err, 'AuthStore');
         return false;
       });
+    usernameSave = saving;
     return usernameSave;
   }
 
@@ -189,6 +212,7 @@ export const useAuthStore = defineStore('auth', () => {
     loadAuthStatus,
     tryRefreshMicrosoftToken,
     loadUsername,
+    editUsername,
     saveUsername,
     waitForUsername,
     switchAuthType,

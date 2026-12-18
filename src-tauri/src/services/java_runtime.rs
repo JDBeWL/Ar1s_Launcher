@@ -444,7 +444,13 @@ async fn load_catalog() -> Result<Vec<JavaPackage>, LauncherError> {
     }
 }
 
+pub(crate) const DOWNLOAD_SUPPORTED: bool =
+    cfg!(all(target_os = "windows", target_arch = "x86_64"));
+
 pub async fn options() -> Result<Vec<JavaDownloadOption>, LauncherError> {
+    if !DOWNLOAD_SUPPORTED {
+        return Ok(Vec::new());
+    }
     let packages = load_catalog().await?;
     tokio::task::spawn_blocking(move || {
         packages
@@ -675,6 +681,11 @@ async fn run_download(
 }
 
 pub async fn download(app: AppHandle, feature: u32) -> Result<(), LauncherError> {
+    if !DOWNLOAD_SUPPORTED {
+        return Err(LauncherError::Custom(
+            "当前平台请手动选择已安装的 Java".into(),
+        ));
+    }
     let packages = load_catalog().await?;
     let package = packages
         .into_iter()

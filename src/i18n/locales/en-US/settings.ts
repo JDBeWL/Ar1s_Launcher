@@ -15,6 +15,8 @@ export default {
     },
 
     general: {
+      keepLanguage: 'Keep in-game language',
+      followLanguage: 'Match launcher language',
       gameDirTitle: 'Game directory',
       gameDirLabel: 'Game install directory',
       gameDirAria: 'Select game directory',
@@ -36,7 +38,7 @@ export default {
         'Auto races official and mirror sources; preferred modes fall back automatically when the preferred source is unavailable',
       gameLanguageTitle: 'Game language',
       gameLanguageLabel: 'In-game display language',
-      gameLanguageHint: 'The language option in options.txt is applied when the game launches',
+      gameLanguageHint: 'Keep preserves the in-game choice. Other options overwrite it on each launch.',
       aboutTitle: 'About',
       appVersion: 'App version',
       shortcuts: 'Shortcuts: Ctrl+D downloads, Ctrl+N new instance, Ctrl+I instances, Ctrl+, settings',

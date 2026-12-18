@@ -13,6 +13,12 @@ const { t } = useI18n();
 
 const {
   loadingVersions,
+  versionsFailed,
+  loadersFailed,
+  loaderVersionsFailed,
+  failedLoaderNames,
+  fetchAvailableLoaders,
+  fetchModLoaderVersions,
   selectedVersion,
   searchVersion,
   versionTypeFilter,
@@ -22,6 +28,8 @@ const {
   defaultInstanceName,
   installing,
   showProgress,
+  createdName,
+  progressStep,
   progressValue,
   progressIndeterminate,
   progressText,
@@ -72,8 +80,15 @@ function getLoaderVersionText(item: ForgeVersion | LoaderVersionInfo | null | un
 }
 
 async function handleCreate() {
-  if (await createInstance()) {
-    await router.push('/instance-manager');
+  if (installing.value) return;
+  const origin = router.currentRoute.value;
+  const ready = await createInstance();
+  if (createdName.value && origin === router.currentRoute.value) {
+    await router.push({
+      name: 'instance-detail',
+      params: { name: createdName.value },
+      ...(ready ? {} : { query: { check: 'files' } }),
+    });
   }
 }
 
@@ -84,13 +99,17 @@ onMounted(() => {
 
 <template>
   <div class="install-grid">
-    <v-card color="surface-container" variant="flat" class="install-form">
+    <v-card color="surface-container" variant="flat" class="install-form" :inert="installing">
       <section>
         <div class="section-title">
           <h2><span>1</span>{{ t('customInstall.gameVersionTitle') }}</h2>
           <VersionFilter v-model="versionTypeFilter" class="version-filter" />
         </div>
-        <div class="version-fields">
+        <v-alert v-if="versionsFailed" type="error" variant="tonal" density="compact">
+          {{ t('customInstall.versionsFailed') }}
+          <v-btn size="small" variant="text" @click="fetchVersions">{{ t('common.retry') }}</v-btn>
+        </v-alert>
+        <div v-else class="version-fields">
           <v-select
             v-model="selectedVersion"
             :items="filteredVersions"
@@ -158,15 +177,48 @@ onMounted(() => {
           >
             <v-icon start size="16">{{ getLoaderIcon(loader.value, 'select') }}</v-icon>
             {{ loader.title }}
-            <v-tooltip v-if="loader.disabled && selectedVersion" activator="parent" location="top">
+            <v-tooltip
+              v-if="
+                loader.disabled &&
+                selectedVersion &&
+                !loadingAvailableLoaders &&
+                !loadersFailed &&
+                !failedLoaderNames.includes(loader.title)
+              "
+              activator="parent"
+              location="top"
+            >
               {{ t('customInstall.loaderUnsupported', { loader: loader.title }) }}
             </v-tooltip>
           </v-btn>
         </v-btn-toggle>
 
+        <v-alert
+          v-if="!loadingAvailableLoaders && (loadersFailed || failedLoaderNames.length)"
+          class="mt-3"
+          type="warning"
+          variant="tonal"
+          density="compact"
+        >
+          {{
+            loadersFailed
+              ? t('customInstall.loadersFailed')
+              : t('customInstall.partialLoadersFailed', { names: failedLoaderNames.join(', ') })
+          }}
+          <v-btn size="small" variant="text" @click="fetchAvailableLoaders">{{ t('common.retry') }}</v-btn>
+        </v-alert>
+        <p class="text-body-small text-on-surface-variant mt-2">{{ t('customInstall.loaderGuide') }}</p>
         <v-expand-transition>
           <div v-if="selectedModLoaderType !== 'None'" class="mt-3">
+            <v-alert v-if="loaderVersionsFailed" type="error" density="compact" variant="tonal">
+              {{ t('customInstall.loaderVersionsFailed', { loader: selectedModLoaderType }) }}
+              <v-btn size="small" variant="text" @click="fetchModLoaderVersions">{{ t('common.retry') }}</v-btn>
+            </v-alert>
+            <p v-else-if="!loadingModLoaderVersions && !modLoaderVersions.length" class="field-hint">
+              {{ t('customInstall.noLoaderVersion') }}
+            </p>
             <v-select
+              v-else
               v-model="selectedModLoaderVersion"
               :items="modLoaderVersions"
               :item-title="getLoaderVersionText"
@@ -273,10 +325,11 @@ onMounted(() => {
           <dd>{{ selectedModLoaderVersion.version }}</dd>
         </template>
       </dl>
+      <p v-if="selectedModLoaderType !== 'None'" class="field-hint">{{ t('customInstall.coreHint') }}</p>
       <div v-if="showProgress" role="status" class="install-progress text-body-small">
         <div class="d-flex align-center justify-space-between ga-2 mb-2">
-          <span>{{ progressText }}</span>
-          <span class="num-mono text-primary">{{ progressValue }}%</span>
+          <span>{{ t('customInstall.stage', { step: progressStep }) }} · {{ progressText }}</span>
+          <span v-if="!progressIndeterminate" class="num-mono text-primary">{{ progressValue }}%</span>
         </div>
         <v-progress-linear
           :model-value="progressValue"

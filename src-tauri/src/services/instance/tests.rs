@@ -142,7 +142,13 @@ fn test_base_and_loader_versions_are_both_listed() {
     let list = get_instances_sync(&versions, true).unwrap();
 
     assert_eq!(list.len(), 2);
-    assert!(list.iter().any(|instance| instance.id == "test-base"));
+    assert_eq!(
+        list.iter()
+            .find(|instance| instance.id == "test-base")
+            .unwrap()
+            .required_by,
+        ["test-forge"]
+    );
     assert!(list.iter().any(|instance| instance.id == "test-forge"));
 }
 
@@ -463,4 +469,47 @@ fn review_rename_preserves_explicit_self_jar() {
     assert!(validate("Sky").is_empty());
     super::lifecycle::rename_instance_files(&dir, "Sky", "Land").unwrap();
     assert_eq!(validate("Land"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn shared_pack_does_not_lock_or_modify_existing_vanilla_instance() {
+    let game = tempfile::tempdir().unwrap();
+    let root = game.path();
+    let versions = root.join("versions");
+    fs::create_dir_all(versions.join("1.20.1/saves")).unwrap();
+    fs::write(versions.join("1.20.1/saves/world"), "world").unwrap();
+    fs::write(
+        versions.join("1.20.1/1.20.1.json"),
+        r#"{"id":"1.20.1","mainClass":"Vanilla"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(versions.join("Sky")).unwrap();
+    crate::services::loaders::install_shared(None, root, "Sky", "1.20.1", None)
+        .await
+        .unwrap();
+    let instances = get_instances_sync(&versions, true).unwrap();
+    assert_eq!(instances.len(), 2);
+    assert!(
+        instances
+            .iter()
+            .all(|instance| instance.required_by.is_empty())
+    );
+    assert!(
+        instances
+            .iter()
+            .any(|i| i.name == "Sky" && i.game_version.as_deref() == Some("1.20.1"))
+    );
+    super::lifecycle::rename_instance_files(&versions, "1.20.1", "Original").unwrap();
+    assert_eq!(
+        fs::read(versions.join("Original/saves/world")).unwrap(),
+        b"world"
+    );
+    super::lifecycle::rename_instance_files(&versions, "Sky", "Cloud").unwrap();
+    let profile: serde_json::Value =
+        serde_json::from_slice(&fs::read(versions.join("Cloud/Cloud.json")).unwrap()).unwrap();
+    assert_eq!(
+        crate::utils::minecraft::shared_core(&profile),
+        Some("1.20.1")
+    );
+    assert!(!versions.join("1.20.1").exists());
 }

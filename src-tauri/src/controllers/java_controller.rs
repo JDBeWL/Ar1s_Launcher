@@ -53,6 +53,22 @@ pub async fn remove_custom_java_path(path: String) -> Result<(), LauncherError> 
     .await
 }
 
+/// 只预览自动匹配结果，实例固定路径和未保存的编辑由设置面板优先展示。
+#[tauri::command]
+pub async fn preview_auto_java(
+    instance_name: String,
+) -> Result<Option<(String, u32)>, LauncherError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::utils::file_utils::validate_version_id_or_error(&instance_name)?;
+        let config = load_config()?;
+        let root = java::resolve_game_dir(&config.game_dir);
+        let profile = java::profile_for(&instance_name, &root);
+        Ok(java::auto_match_java(&profile).map(|selected| (selected.path, selected.version)))
+    })
+    .await
+    .map_err(|e| LauncherError::Custom(format!("预览自动匹配 Java 失败: {e}")))?
+}
+
 #[tauri::command]
 pub async fn check_java_compatibility(
     mc_version: String,
@@ -148,6 +164,7 @@ pub async fn check_java_compatibility(
         };
 
         Ok(JavaCompatibilityResult {
+            download_supported: crate::services::java_runtime::DOWNLOAD_SUPPORTED,
             compatible,
             hard_block,
             diagnostic,

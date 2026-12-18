@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, computed, onUnmounted, watch, nextTick } from 'vue';
+import { useRouter } from 'vue-router';
+import { useGameLaunch } from '../composables/useGameLaunch';
+import { useLaunchButton } from '../composables/useLaunchButton';
 import { useI18n } from 'vue-i18n';
 import VersionFilter from '@/components/VersionFilter.vue';
 import BlockIcon from '@/components/BlockIcon.vue';
@@ -13,6 +16,13 @@ import { logError } from '@/utils/logger';
 import { sortVersionsByReleaseTime } from '@/utils/format';
 
 const downloadStore = useDownloadStore();
+const router = useRouter();
+const {
+  launchInstance,
+  activeInstance,
+  loading: launchBusy,
+} = useGameLaunch((name) => void router.push({ path: '/settings', query: { section: 'auth', resume: name } }));
+const { isWaiting, buttonLabel } = useLaunchButton();
 const settingsStore = useSettingsStore();
 const notificationStore = useNotificationStore();
 const { installedVersions, loadGameDir, initListeners } = useVersionManager();
@@ -54,6 +64,12 @@ const getVersionTypeName = (type: string) => {
 const isDownloading = computed(() => downloadStore.isDownloading);
 const positions = computed(() => new Map(downloadStore.queue.map((job, index) => [job.version, index + 1])));
 const busy = computed(() => isDownloading.value || !!downloadStore.downloadError || positions.value.size > 0);
+watch(
+  () => downloadStore.selectedVersion,
+  (_, previous) => {
+    if (previous) void loadGameDir();
+  },
+);
 const installedSet = computed(() => new Set(installedVersions.value));
 
 function isInstalled(versionId: string) {
@@ -148,7 +164,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <v-container fluid class="page-container">
+  <div>
     <div class="version-toolbar">
       <v-text-field
         v-model="searchQuery"
@@ -258,10 +274,25 @@ onUnmounted(() => {
             @click="downloadStore.removeQueued(item.id)"
             >{{ t('downloadStatus.queued', { n: positions.get(item.id) }) }}</v-btn
           >
-          <span v-else-if="isInstalled(item.id)" class="installed">
-            <v-icon size="16">mdi-check-circle-outline</v-icon>
-            {{ t('download.installed') }}
-          </span>
+          <template v-else-if="isInstalled(item.id)">
+            <v-btn
+              size="small"
+              variant="text"
+              color="success"
+              :to="{ name: 'instance-detail', params: { name: item.id } }"
+            >
+              <v-icon size="16">mdi-check-circle-outline</v-icon>
+              {{ t('home.details') }}
+            </v-btn>
+            <v-btn
+              color="primary"
+              variant="tonal"
+              size="small"
+              :disabled="launchBusy || isWaiting(item.id)"
+              @click="launchInstance(item.id)"
+              >{{ buttonLabel(item.id, activeInstance === item.id, 'home.launch') }}</v-btn
+            >
+          </template>
           <v-btn
             v-else
             variant="tonal"
@@ -285,7 +316,7 @@ onUnmounted(() => {
         }}
       </div>
     </template>
-  </v-container>
+  </div>
 </template>
 
 <style scoped>
@@ -303,7 +334,7 @@ onUnmounted(() => {
 }
 
 .versions {
-  --item-width: 300px;
+  --item-width: 348px;
 }
 
 .version-card {
@@ -311,6 +342,7 @@ onUnmounted(() => {
   gap: 12px;
   align-items: center;
   padding: 15px 16px;
+  flex-wrap: wrap;
 }
 
 .version-icon {
@@ -318,7 +350,7 @@ onUnmounted(() => {
 }
 
 .version-info {
-  flex: 1;
+  flex: 1 1 90px;
   min-width: 0;
 }
 

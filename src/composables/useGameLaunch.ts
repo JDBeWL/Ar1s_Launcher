@@ -26,7 +26,8 @@ interface JavaResolveResult {
 // 预检、修复和派生进程可以跨页面，进度订阅随应用保留，登录跳转仍由本次入口决定。
 const useLaunchStore = defineStore('gameLaunch', () => {
   const activeInstance = ref<string | null>(null);
-  const loading = computed(() => activeInstance.value !== null);
+  const repairTarget = ref<string | null>(null);
+  const loading = computed(() => activeInstance.value !== null || repairTarget.value !== null);
   const phase = ref<'account' | 'java' | 'files' | 'starting'>('account');
   const repairProgress = ref<DownloadProgress | null>(null);
   const isRepairing = computed(() => repairProgress.value !== null);
@@ -154,7 +155,8 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     }
 
     if (!result.recommendedJavaPath) {
-      options.push({ id: 'download', label: translate('launch.installJava'), color: 'primary', variant: 'flat' });
+      if (result.downloadSupported)
+        options.push({ id: 'download', label: translate('launch.installJava'), color: 'primary', variant: 'flat' });
     } else if (!result.instanceJavaFixed)
       options.push({
         id: 'auto',
@@ -171,7 +173,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     });
 
     // 用户已经确认这份 Java 能跑时，一次写进实例设置，后续不再反复弹窗
-    if (result.currentJavaPath && result.currentJavaVersion != null) {
+    if (!result.hardBlock && result.currentJavaPath && result.currentJavaVersion != null) {
       options.push({
         id: 'fixed',
         label: translate('launch.fixCurrentJava', { version: result.currentJavaVersion }),
@@ -193,7 +195,12 @@ const useLaunchStore = defineStore('gameLaunch', () => {
         variant: 'text',
       });
 
-    const selected = await notificationStore.choice(translate('launch.javaTitle'), content, options, 'warning');
+    const selected = await notificationStore.choice(
+      translate('launch.javaTitle'),
+      content,
+      options.map((option, index) => ({ ...option, advanced: index > 0 })),
+      'warning',
+    );
 
     if (selected === 'continue') {
       return { shouldLaunch: true, forceJavaMismatch: true };
@@ -203,13 +210,9 @@ const useLaunchStore = defineStore('gameLaunch', () => {
       return { shouldLaunch: true, overrideJavaPath: result.recommendedJavaPath };
     }
 
-    if (selected === 'fixed' && result.currentJavaPath) {
+    if (selected === 'fixed' && !result.hardBlock && result.currentJavaPath) {
       try {
-        const settings = await instanceApi.getInstanceSettings(instanceName);
-        await instanceApi.setInstanceSettings(instanceName, {
-          ...settings,
-          javaPath: result.currentJavaPath,
-        });
+        if (!(await writes.pinJava(instanceName, result.currentJavaPath))) return { shouldLaunch: false };
         notificationStore.success(
           translate('launch.javaFixedTitle'),
           translate('launch.javaFixedHint', { name: instanceName }),
@@ -295,7 +298,11 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     if (missingFiles.length > 0) {
       const shouldRepair = await notificationStore.confirm(
         translate('launch.missingFilesTitle'),
-        translate('launch.missingFilesContent', { count: missingFiles.length }, missingFiles.length),
+        translate(
+          repairTarget.value ? 'launch.repairConfirm' : 'launch.missingFilesContent',
+          { count: missingFiles.length, name: instanceName },
+          missingFiles.length,
+        ),
         'warning',
       );
 
@@ -309,12 +316,41 @@ const useLaunchStore = defineStore('gameLaunch', () => {
         );
         return false;
       }
-      notificationStore.success(translate('launch.repairDone'), translate('launch.repairDoneHint'));
+      notificationStore.success(
+        translate('launch.repairDone'),
+        translate(repairTarget.value ? 'launch.verified' : 'launch.repairDoneHint', { name: instanceName }),
+      );
     }
     return true;
   }
 
+  async function checkAndRepair(name: string) {
+    if (loading.value || !name) return false;
+    if (games.has(name)) {
+      notificationStore.warning(translate('launch.closeBeforeRepair', { name }));
+      return false;
+    }
+    repairTarget.value = name;
+    phase.value = 'files';
+    try {
+      if (!(await writes.flush(name))) return false;
+      const missing = await checkFiles(name);
+      if (missing.length) return await ensureFiles(name, missing);
+      notificationStore.success(translate('launch.verified', { name }));
+      return true;
+    } catch (error) {
+      notificationStore.error(translate('launch.repairFailed'), getErrorMessage(error), true);
+      return false;
+    } finally {
+      repairTarget.value = null;
+    }
+  }
+
   async function prepare(name: string) {
+    if (games.isWaiting(name)) {
+      notificationStore.warning(translate('launch.waiting'), name);
+      return false;
+    }
     if (
       games.has(name) &&
       !(await notificationStore.confirm(translate('launch.again'), translate('launch.confirmAgain', { name })))
@@ -323,6 +359,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     if (!(await writes.flush(name))) return false;
     if (authStore.authType === 'offline' && !(await authStore.waitForUsername()))
       throw new Error(translate('launch.nameSaveFailed'));
+    if (!(await authStore.loadAuthStatus()) || !authStore.isLoggedIn) throw new Error(translate('launch.loginFirst'));
     if (authStore.authType === 'microsoft') {
       phase.value = 'account';
       if (
@@ -334,7 +371,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     return true;
   }
 
-  async function launchInstance(instanceName: string, onLoginRequired?: () => void): Promise<boolean> {
+  async function launchInstance(instanceName: string, onLoginRequired?: (name: string) => void): Promise<boolean> {
     if (loading.value) return false;
     if (!instanceName) {
       notificationStore.warning(translate('launch.selectInstanceFirst'));
@@ -349,7 +386,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
         phase.value = 'account';
         await authStore.init();
         if (!authStore.isLoggedIn) {
-          if (onLoginRequired) onLoginRequired();
+          if (onLoginRequired) onLoginRequired(instanceName);
           else notificationStore.warning(translate('launch.loginFirst'));
           return false;
         }
@@ -412,6 +449,8 @@ const useLaunchStore = defineStore('gameLaunch', () => {
   return {
     loading,
     activeInstance,
+    repairTarget,
+    checkAndRepair,
     phase,
     isRepairing,
     javaFeature,
@@ -423,11 +462,12 @@ const useLaunchStore = defineStore('gameLaunch', () => {
   };
 });
 
-export function useGameLaunch(onLoginRequired?: () => void) {
+export function useGameLaunch(onLoginRequired?: (name: string) => void) {
   const store = useLaunchStore();
   return {
     ...storeToRefs(store),
     launchInstance: (name: string) => store.launchInstance(name, onLoginRequired),
+    checkAndRepair: store.checkAndRepair,
     cancelRepair: store.cancelRepair,
     relaunchWithJava: store.relaunchWithJava,
   };

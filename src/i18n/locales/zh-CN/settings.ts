@@ -15,6 +15,8 @@ export default {
     },
 
     general: {
+      keepLanguage: '保留游戏内设置',
+      followLanguage: '跟随启动器语言',
       gameDirTitle: '游戏目录',
       gameDirLabel: '游戏安装目录',
       gameDirAria: '选择游戏目录',
@@ -35,7 +37,7 @@ export default {
       mirrorHint: '自动模式会在官方与镜像之间竞速；优先模式在首选源不可用时自动回退',
       gameLanguageTitle: '游戏语言',
       gameLanguageLabel: '选择游戏内显示语言',
-      gameLanguageHint: '启动游戏时将自动设置 options.txt 中的语言选项',
+      gameLanguageHint: '选择保留时不会修改游戏语言。其他选项会在每次启动时覆盖游戏内的语言设置。',
       aboutTitle: '关于',
       appVersion: '应用版本',
       shortcuts: '快捷键：Ctrl+D 下载，Ctrl+N 添加实例，Ctrl+I 实例列表，Ctrl+, 设置',

@@ -13,11 +13,13 @@ const {
   javaFeature,
   cancelling,
   cancelRepair,
-  activeInstance,
+  activeInstance: launching,
+  repairTarget,
   phase,
   repairProgress: progress,
   isRepairing,
 } = useGameLaunch();
+const activeInstance = computed(() => repairTarget.value ?? launching.value);
 const running = computed(() => games.waiting ?? [...games.processes.values()].at(-1)?.instance);
 const repairTitle = computed(() =>
   javaFeature.value ? t('launch.installing', { version: javaFeature.value }) : t('home.repairing'),
@@ -43,6 +45,13 @@ const label = computed(() => {
       />
       <v-icon v-else size="16" color="success">mdi-check-circle-outline</v-icon>
       <span class="text-truncate">{{ label }} · {{ activeInstance || running }}</span>
+      <v-btn
+        v-if="!activeInstance && games.waiting"
+        size="small"
+        variant="text"
+        :to="{ name: 'instance-detail', params: { name: games.waiting }, query: { tab: 'logs' } }"
+        >{{ t('instanceDetail.tabLogs') }}</v-btn
+      >
     </template>
   </div>
   <v-dialog :model-value="isRepairing" persistent max-width="380" :aria-label="repairTitle">

@@ -90,7 +90,7 @@ pub async fn install_modrinth_shader_pack(
 #[tauri::command]
 pub async fn check_modrinth_shader_pack_updates(
     instance_name: String,
-) -> Result<Vec<ShaderPackUpdate>, LauncherError> {
+) -> Result<crate::models::UpdateReport<ShaderPackUpdate>, LauncherError> {
     shaderpack_installer::get_installer()
         .check_updates(instance_name)
         .await
@@ -101,9 +101,10 @@ pub async fn update_modrinth_shader_pack(
     instance_name: String,
     file_name: String,
     version_id: String,
+    expected_sha1: String,
 ) -> Result<InstalledShaderPack, LauncherError> {
     shaderpack_installer::get_installer()
-        .update(instance_name, file_name, version_id)
+        .update(instance_name, file_name, version_id, expected_sha1)
         .await
 }
 

@@ -1,6 +1,8 @@
 /** Add-instance flow, modpack browsing and installation */
 export default {
   addInstance: {
+    guide:
+      'Each installation is a game you can launch and manage separately, called an instance. Choose Vanilla for the base game or Custom for mods.',
     customInstall: 'Custom install',
     modpack: 'Modpacks',
     fromFile: 'Import file',
@@ -30,6 +32,14 @@ export default {
   },
 
   customInstall: {
+    loaderGuide: 'Vanilla needs no loader. For mods, match the loader and game version listed on the mod page.',
+    stage: 'Step {step}/3',
+    versionsFailed: 'Could not load game versions. Check your connection and retry.',
+    loadersFailed: 'Could not check available loaders. You can still install vanilla.',
+    partialLoadersFailed: 'Could not check {names}. Retry or choose another available option.',
+    loaderVersionsFailed: 'Could not load versions for {loader}.',
+    coreHint:
+      'The launcher prepares and reuses the game files automatically. You don’t need to install vanilla first, and no extra vanilla instance will be created.',
     gameVersionTitle: 'Game version',
     release: 'Release',
     snapshot: 'Snapshot',
@@ -39,9 +49,9 @@ export default {
     noVersionFound: 'No versions found',
     searchLabel: 'Search versions',
     loaderTitle: 'Mod loader',
-    loaderNone: 'None',
+    loaderNone: 'Vanilla',
     optional: 'Optional',
-    loaderUnsupported: 'This version does not support {loader}',
+    loaderUnsupported: 'No {loader} releases found for this version',
     loaderVersionLabel: 'Loader version',
     loaderVersionPlaceholder: 'Select a {loader} version',
     noLoaderVersion: 'No versions available',
@@ -69,7 +79,7 @@ export default {
     createdUnvalidated:
       "Instance '{name}' was created; file validation did not finish and will run before the first launch",
     createdIncomplete: 'Instance created',
-    createdIncompleteHint: 'Game files are incomplete; you will be prompted to repair before the first launch',
+    createdIncompleteHint: 'Game files have not been verified. Use Repair instance to continue.',
     installFailedText: 'Installation failed!',
     createFailed: 'Failed to create the instance',
     preview: 'Instance preview',
@@ -78,6 +88,8 @@ export default {
   },
 
   modpackBrowser: {
+    searchFailed: 'Modpack search failed. Check your connection and retry.',
+    categoriesFailed: 'Could not load CurseForge categories. Search is still available.',
     searchLabel: 'Search modpacks',
     searchPlaceholder: 'Enter a modpack name (press Enter)',
     gameVersionLabel: 'Game version',
@@ -139,6 +151,19 @@ export default {
   },
 
   installModpack: {
+    unlisted: 'Unlisted (use pack manifest)',
+    manualFileName: 'File name unavailable. Enter the downloaded file name with its extension',
+    filterMismatch: 'No file matches {filters}. Choose another loader and game version or return to search.',
+    pending: 'Manual downloads pending',
+    viewPending: 'View {count} pending file | View {count} pending files',
+    manualWaiting: 'Instance created. Waiting for manual downloads.',
+    checkFailed: 'Could not check manual downloads',
+    linkFailed: 'Could not open the download page. Copy the links instead.',
+    copyFailed: 'Could not copy links',
+    openMods: 'Open mods folder',
+    recheck: 'Check files again',
+    checked: 'Manual downloads verified',
+    stillPending: 'The files above are missing or did not pass verification. Check their names, versions and location.',
     installing: 'Installing',
     validating: 'Validating game files…',
     completingTitle: 'Completing game files',
@@ -171,9 +196,9 @@ export default {
     prepareInstall: 'Preparing the install...',
     installDone: 'Modpack installed!',
     installDoneValidated: '{name} is installed and all files passed validation',
-    installDoneUnvalidated: '{name} is installed; file validation did not finish and will run before the first launch',
+    installDoneUnvalidated:
+      '{name} was created, but verification could not finish. Choose Repair instance from the instance menu or retry at launch.',
     installDoneCompleted: '{name} is installed and the game files are complete',
-    installDoneManualFiles: '{name} is installed. {count} file(s) need a manual download (see the install panel).',
     completionStopped: 'Completion stopped. You can retry, or continue on the next launch',
     filesNotCompleted: 'Game files are incomplete',
     completingFiles: 'Completing game files...',
@@ -189,8 +214,7 @@ export default {
     stoppingHint: 'Completion stops after the current file',
     installSuccess: 'Installed',
     installFinished: 'Installation finished',
-    manualLaterHint:
-      'Install the listed manual downloads before launching. The launcher cannot fetch them automatically.',
+    manualLaterHint: 'The list is saved with this instance. Open its details to finish and check the downloads.',
     finishLaterHint:
       '{name} is installed but the game files are incomplete; they will be fetched before the first launch',
     loadFailed: 'Load failed',
@@ -200,9 +224,8 @@ export default {
     remainingS: '{seconds}s left',
     manualDownloadsTitle: '{count} file(s) need a manual download',
     manualDownloadsHint:
-      'These files could not be downloaded automatically. Copy the links, download the listed versions in a browser, then place them in the instance mods folder.',
+      'Click a file name to open its download page. Keep the original name, place mods in mods and resource packs in resourcepacks, then check again.',
     copyManualUrls: 'Copy all links',
-    continueInstall: 'Continue',
     urlsCopied: 'Links copied to the clipboard',
   },
 

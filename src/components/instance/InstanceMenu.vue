@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useGameLaunch } from '../../composables/useGameLaunch';
 import { useI18n } from 'vue-i18n';
 import type { GameInstance } from '../../types/events';
 
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { checkAndRepair, loading } = useGameLaunch();
 </script>
 <template>
   <v-menu>
@@ -43,6 +45,10 @@ const { t } = useI18n();
         </template>
         <v-list-item-title class="text-body-medium">{{ t('instanceManager.details') }}</v-list-item-title>
       </v-list-item>
+      <v-list-item :disabled="loading" @click="checkAndRepair(instance.name)">
+        <template #prepend><v-icon size="18">mdi-wrench-outline</v-icon></template>
+        <v-list-item-title class="text-body-medium">{{ t('launch.repair') }}</v-list-item-title>
+      </v-list-item>
       <v-list-item @click="emit('export-diagnostics', instance)">
         <template #prepend>
           <v-icon size="18">mdi-zip-box-outline</v-icon>
@@ -59,14 +65,20 @@ const { t } = useI18n();
           {{ t('instanceManager.exportModpack') }}
         </v-list-item-title>
       </v-list-item>
-      <v-list-item @click="emit('rename', instance)">
+      <v-list-item
+        v-if="instance.requiredBy?.length"
+        class="text-body-small"
+        style="max-width: 260px; overflow-wrap: anywhere"
+        >{{ t('launch.requiredBy', { names: instance.requiredBy.join(', ') }) }}</v-list-item
+      >
+      <v-list-item :disabled="!!instance.requiredBy?.length" @click="emit('rename', instance)">
         <template #prepend>
           <v-icon size="18">mdi-pencil-outline</v-icon>
         </template>
         <v-list-item-title class="text-body-medium">{{ t('instanceManager.rename') }}</v-list-item-title>
       </v-list-item>
       <v-divider class="my-1" />
-      <v-list-item @click="emit('delete', instance)">
+      <v-list-item :disabled="!!instance.requiredBy?.length" @click="emit('delete', instance)">
         <template #prepend>
           <v-icon size="18" color="error">mdi-delete-outline</v-icon>
         </template>

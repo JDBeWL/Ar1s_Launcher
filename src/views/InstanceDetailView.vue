@@ -10,6 +10,7 @@ import { useI18n } from 'vue-i18n';
 import InstanceAvatar from '../components/instance/InstanceAvatar.vue';
 import InstanceSettingsPanel from '../components/instance/InstanceSettingsPanel.vue';
 import LogsPanel from '../components/instance/LogsPanel.vue';
+import ManualDownloads from '../components/instance/ManualDownloads.vue';
 import ModsPanel from '../components/instance/ModsPanel.vue';
 import ResourcePacksPanel from '../components/instance/ResourcePacksPanel.vue';
 import SavesPanel from '../components/instance/SavesPanel.vue';
@@ -30,15 +31,30 @@ const router = useRouter();
 const notificationStore = useNotificationStore();
 const {
   activeInstance,
+  checkAndRepair,
   loading: launchBusy,
   launchInstance: startInstance,
-} = useGameLaunch(() => void router.push('/settings?section=auth'));
+} = useGameLaunch((name) => void router.push({ path: '/settings', query: { section: 'auth', resume: name } }));
 const { t } = useI18n();
-const { buttonLabel, buttonIcon } = useLaunchButton();
+const { buttonLabel, buttonIcon, isWaiting } = useLaunchButton();
 const { instanceMeta } = useInstanceInfo();
 
 const tab = ref<'mods' | 'settings' | 'resourcepacks' | 'shaderpacks' | 'saves' | 'screenshots' | 'logs'>('settings');
 
+watch(
+  () => route.query.tab,
+  (value) => {
+    if (value === 'logs') tab.value = 'logs';
+  },
+  { immediate: true },
+);
+watch(tab, (value) => {
+  if (value !== 'logs' && route.query.tab === 'logs') {
+    const query = { ...route.query };
+    delete query.tab;
+    void router.replace({ query });
+  }
+});
 const instanceName = computed(() => String(route.params.name ?? ''));
 
 // 列表页已经拉过一次，先用缓存把头部画出来，再静默刷新，避免整页转圈闪一下
@@ -72,6 +88,27 @@ async function loadInstance(silent = false) {
   }
 }
 
+function onManualChecked(files: NonNullable<GameInstance['manualDownloads']>) {
+  if (!instance.value) return;
+  instance.value.manualDownloads = files;
+  if (!files.length) {
+    notificationStore.success(t('installModpack.checked'));
+    void loadInstance(true);
+  }
+}
+
+async function repair() {
+  const routeAtStart = router.currentRoute.value;
+  if (
+    (await checkAndRepair(instanceName.value)) &&
+    routeAtStart === router.currentRoute.value &&
+    route.query.check === 'files'
+  ) {
+    const query = { ...route.query };
+    delete query.check;
+    await router.replace({ query });
+  }
+}
 async function launch() {
   if (!instance.value) return;
 
@@ -133,6 +170,9 @@ onMounted(() => {
 
           <div class="instance-summary">
             <div class="text-title-large font-weight-medium text-truncate">{{ instance.name }}</div>
+            <div v-if="instance.requiredBy?.length" class="text-body-small">
+              {{ t('launch.requiredBy', { names: instance.requiredBy.join(', ') }) }}
+            </div>
             <div class="text-body-small text-on-surface-variant">
               {{ instanceMeta(instance) }}
               <template v-if="instance.lastPlayed"> · {{ formatLastPlayed(instance.lastPlayed) }}</template>
@@ -143,13 +183,28 @@ onMounted(() => {
             <v-btn variant="text" prepend-icon="mdi-folder-open-outline" @click="openFolder">
               {{ t('instanceDetail.openFolder') }}
             </v-btn>
-            <v-btn color="primary" :disabled="launchBusy" @click="launch">
+            <v-btn variant="text" prepend-icon="mdi-wrench-outline" :disabled="launchBusy" @click="repair">
+              {{ t('launch.repair') }}
+            </v-btn>
+            <v-btn color="primary" :disabled="launchBusy || isWaiting(instance.name)" @click="launch">
               <v-icon start>{{ buttonIcon(instance.name, activeInstance === instance.name) }}</v-icon>
               {{ buttonLabel(instance.name, activeInstance === instance.name, 'instanceDetail.launch') }}
             </v-btn>
           </div>
         </v-card-text>
       </v-card>
+
+      <v-alert v-if="route.query.check === 'files'" type="warning" variant="tonal" class="mb-3">
+        {{ t('customInstall.createdIncompleteHint') }}
+      </v-alert>
+      <ManualDownloads
+        v-if="instance.manualDownloads?.length"
+        :key="instance.name"
+        :name="instance.name"
+        :files="instance.manualDownloads"
+        class="mb-3"
+        @checked="onManualChecked"
+      />
 
       <v-tabs show-arrows v-model="tab" color="primary" class="mb-3">
         <v-tab value="settings">
@@ -188,12 +243,18 @@ onMounted(() => {
             :instance-name="instance.name"
             :game-version="instance.gameVersion"
             :loader="instance.loaderType"
+            :is-modpack="instance.isModpack"
+            @backup="exportDialog = true"
             @changed="loadInstance(true)"
           />
         </v-window-item>
 
         <v-window-item value="settings">
-          <InstanceSettingsPanel :instance-name="instance.name" />
+          <InstanceSettingsPanel
+            :active="tab === 'settings'"
+            :auto-memory-mb="instance.autoMemoryMb"
+            :instance-name="instance.name"
+          />
 
           <v-card variant="flat" color="surface-container">
             <v-card-text class="pa-4">
@@ -266,7 +327,7 @@ onMounted(() => {
         </v-window-item>
 
         <v-window-item value="logs">
-          <LogsPanel :instance-name="instance.name" />
+          <LogsPanel :active="tab === 'logs'" :instance-name="instance.name" />
         </v-window-item>
       </v-window>
     </template>

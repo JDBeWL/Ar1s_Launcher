@@ -321,29 +321,23 @@ pub async fn get_neoforge_versions(
 
     let bmclapi_url = format!("{}/list/{}", BMCLAPI_NEOFORGE_URL, mc_version);
 
-    if let Ok(response) = client.get(&bmclapi_url).send().await
-        && response.status().is_success()
-        && let Ok(versions) = response.json::<Vec<BmclapiNeoForgeVersion>>().await
-    {
-        let mut versions: Vec<NeoForgeVersion> = versions
-            .into_iter()
-            .map(|v| NeoForgeVersion {
-                stable: !v.version.contains("beta"),
-                version: v.version,
-                mc_version: v.mc_version,
-            })
-            .collect();
+    let response = client.get(&bmclapi_url).send().await?.error_for_status()?;
+    let versions = response.json::<Vec<BmclapiNeoForgeVersion>>().await?;
+    let mut versions: Vec<NeoForgeVersion> = versions
+        .into_iter()
+        .map(|v| NeoForgeVersion {
+            stable: !v.version.contains("beta"),
+            version: v.version,
+            mc_version: v.mc_version,
+        })
+        .collect();
 
-        // BMCLAPI 的列表是升序（甚至混着字符串序，21.1.1 → 21.1.10 → 21.1.11），
-        // 调用方默认取第一条，不自己排就会装到最老的版本
-        versions.sort_by_key(|a| std::cmp::Reverse(version_key(&a.version)));
-        versions.dedup_by(|a, b| a.version == b.version);
+    // BMCLAPI 的列表是升序（甚至混着字符串序，21.1.1 → 21.1.10 → 21.1.11），
+    // 调用方默认取第一条，不自己排就会装到最老的版本
+    versions.sort_by_key(|a| std::cmp::Reverse(version_key(&a.version)));
+    versions.dedup_by(|a, b| a.version == b.version);
 
-        return Ok(versions);
-    }
-
-    warn!("BMCLAPI 获取 NeoForge 版本失败，返回空列表");
-    Ok(vec![])
+    Ok(versions)
 }
 
 #[derive(serde::Deserialize)]

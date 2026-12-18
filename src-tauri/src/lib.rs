@@ -37,6 +37,7 @@ pub fn run() {
             controllers::java_controller::get_custom_java_paths,
             controllers::java_controller::add_custom_java_path,
             controllers::java_controller::remove_custom_java_path,
+            controllers::java_controller::preview_auto_java,
             controllers::java_controller::check_java_compatibility,
             controllers::java_controller::get_java_download_options,
             controllers::java_controller::get_java_download_state,
@@ -76,6 +77,7 @@ pub fn run() {
             controllers::instance_controller::check_instance_name_available,
             controllers::instance_controller::create_instance,
             controllers::instance_controller::get_instances,
+            controllers::instance_controller::check_manual_downloads,
             controllers::instance_controller::get_instance_deletion_info,
             controllers::instance_controller::delete_instance,
             controllers::instance_controller::rename_instance,
@@ -192,6 +194,22 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+                && services::launcher::monitoring()
+            {
+                api.prevent_exit();
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    while services::launcher::monitoring() {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    app.exit(0);
+                });
+            }
+        });
 }

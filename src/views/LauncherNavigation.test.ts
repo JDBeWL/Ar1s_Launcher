@@ -41,6 +41,10 @@ it('从账户快捷入口打开认证页，返回设置入口后显示常规设�
 it('按快捷入口选择安装方式，无效参数回到自定义安装', async () => {
   const { testRouter, wrapper } = mountRoute();
   try {
+    await testRouter.push('/download');
+    await settle();
+    expect(testRouter.currentRoute.value.fullPath).toBe('/add-instance?tab=vanilla');
+    expect(wrapper.getComponent({ name: 'VWindow' }).props('modelValue')).toBe('vanilla');
     for (const [tab, expected] of [
       ['local', 'local'],
       ['online', 'online'],

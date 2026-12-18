@@ -130,8 +130,7 @@ const { t } = useI18n();
 
 const route = useRoute();
 const navItems = computed(() => [
-  { to: '/', title: t('nav.launch'), icon: 'mdi-gamepad-variant-outline' },
-  { to: '/download', title: t('nav.download'), icon: 'mdi-tray-arrow-down', keys: 'Ctrl+D' },
+  { to: '/', title: t('nav.launch'), icon: 'mdi-minecraft' },
   { to: '/add-instance', title: t('nav.addInstance'), icon: 'mdi-plus-box-outline', keys: 'Ctrl+N' },
   { to: '/instance-manager', title: t('nav.instanceList'), icon: 'mdi-folder-multiple-outline', keys: 'Ctrl+I' },
 ]);

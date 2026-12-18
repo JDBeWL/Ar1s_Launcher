@@ -44,6 +44,10 @@ export const javaApi = {
     return invokeCommand('remove_custom_java_path', { path });
   },
 
+  previewAutoJava(instanceName: string) {
+    return dedupedInvokeLong<[string, number] | null>('preview_auto_java', { instanceName });
+  },
+
   async checkJavaCompatibility(mcVersion: string, overrideJavaPath?: string): Promise<JavaCompatibilityResult> {
     return invokeLong<JavaCompatibilityResult>('check_java_compatibility', { mcVersion, overrideJavaPath });
   },

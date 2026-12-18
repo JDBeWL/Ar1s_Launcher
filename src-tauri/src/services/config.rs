@@ -171,17 +171,56 @@ pub fn invalidate_config_cache() {
 }
 
 pub fn get_saved_username() -> Result<Option<String>, LauncherError> {
-    let config = load_config()?;
+    let config = reload_config_from_disk()?;
     Ok(config.username.clone())
 }
 
+fn set_offline_name(config: &mut GameConfig, username: String) {
+    if config.username.as_ref() != Some(&username) || config.uuid.is_none() {
+        config.uuid = Some(crate::services::launcher::java::offline_uuid(&username));
+    }
+    config.username = Some(username);
+}
+
+fn preserve_legacy_identity(config: &mut GameConfig) -> bool {
+    if config.uuid.is_none()
+        && let Some(name) = config.username.as_ref().filter(|n| !n.trim().is_empty())
+    {
+        config.uuid = Some(
+            uuid::Uuid::new_v3(
+                &uuid::Uuid::NAMESPACE_DNS,
+                format!("OfflinePlayer:{name}").as_bytes(),
+            )
+            .to_string(),
+        );
+        return true;
+    }
+    false
+}
+
+#[test]
+fn old_offline_identity_survives_upgrade_and_new_names_use_java_uuid() {
+    let mut cfg = GameConfig {
+        username: Some("Steve".into()),
+        ..Default::default()
+    };
+    assert!(preserve_legacy_identity(&mut cfg));
+    set_offline_name(&mut cfg, "Steve".into());
+    assert_eq!(
+        cfg.uuid.as_deref(),
+        Some("0550532a-7bdf-3ae6-902f-d9f724b94386")
+    );
+    set_offline_name(&mut cfg, "Alex".into());
+    set_offline_name(&mut cfg, "Steve".into());
+    assert_eq!(
+        cfg.uuid.as_deref(),
+        Some("5627dd98-e6be-3c21-b8a8-e92344183641")
+    );
+    assert!(!preserve_legacy_identity(&mut cfg));
+}
+
 pub fn set_saved_username(username: String) -> Result<(), LauncherError> {
-    set_config_value(|config| {
-        if config.username.as_ref() != Some(&username) {
-            config.uuid = None;
-        }
-        config.username = Some(username);
-    })
+    set_config_value(|config| set_offline_name(config, username))
 }
 
 pub fn get_saved_uuid() -> Result<Option<String>, LauncherError> {
@@ -337,9 +376,10 @@ fn read_config_from(root: &Path) -> Result<LoadedConfig, LauncherError> {
                 config.ms_username = config.username.take();
                 config.uuid = None;
             }
+            let legacy_identity = preserve_legacy_identity(&mut config);
             Ok(LoadedConfig {
                 config,
-                needs_save: migrated || split_accounts,
+                needs_save: migrated || split_accounts || legacy_identity,
             })
         }
         Err(_) => {
@@ -382,7 +422,7 @@ fn create_default_config(root: &Path, is_first_run: bool) -> Result<GameConfig, 
         custom_java_paths: Vec::new(),
         auto_match_java: true,
         download_threads: 16,
-        language: Some("zh_cn".to_string()),
+        language: None,
         ms_username: None,
         ms_uuid: None,
         username: None,
@@ -705,7 +745,10 @@ impl ConfigKey {
     fn set_value(&self, config: &mut GameConfig, value: String) -> Result<(), LauncherError> {
         match self {
             Self::JavaPath => config.java_path = Some(value),
-            Self::GameDir => config.game_dir = value,
+            Self::GameDir => {
+                crate::utils::file_utils::validate_java_root(Path::new(&value))?;
+                config.game_dir = value;
+            }
             Self::VersionIsolation => {
                 config.version_isolation = value
                     .parse()
@@ -718,8 +761,10 @@ impl ConfigKey {
                 validate_download_threads(threads)?;
                 config.download_threads = threads;
             }
-            Self::Language => config.language = Some(value),
-            Self::Username => config.username = Some(value),
+            Self::Language => {
+                config.language = (value != "keep" && !value.is_empty()).then_some(value)
+            }
+            Self::Username => set_offline_name(config, value),
             Self::Uuid => config.uuid = Some(value),
             Self::MaxMemory => {
                 config.max_memory = value
@@ -868,6 +913,18 @@ pub fn is_version_isolated() -> bool {
         .unwrap_or(true)
 }
 
+pub fn game_language(config: &GameConfig) -> Option<&str> {
+    match config.language.as_deref()? {
+        "keep" | "" => None,
+        "launcher" => Some(if config.ui_language.as_deref() == Some("en-US") {
+            "en_us"
+        } else {
+            "zh_cn"
+        }),
+        lang => Some(lang),
+    }
+}
+
 pub fn get_game_dir_info() -> Result<GameDirInfo, LauncherError> {
     let game_dir_str = get_game_dir()?;
     let versions_dir = PathBuf::from(&game_dir_str).join("versions");
@@ -894,6 +951,7 @@ pub fn get_game_dir_info() -> Result<GameDirInfo, LauncherError> {
 }
 
 pub fn set_game_dir(path: String, window: &tauri::Window) -> Result<(), LauncherError> {
+    crate::utils::file_utils::validate_java_root(Path::new(&path))?;
     let path_clone = path.clone();
     set_config_value(|config| config.game_dir = path_clone)?;
     window.emit("game-dir-changed", &path)?;
@@ -1094,6 +1152,26 @@ mod tests {
             serde_json::to_value(&config).unwrap()["theme_options"],
             value
         );
+    }
+
+    #[test]
+    fn game_language_modes_preserve_existing_preferences() {
+        let mut cfg = crate::models::GameConfig::default();
+        assert_eq!(super::game_language(&cfg), None);
+        ConfigKey::Language
+            .set_value(&mut cfg, "ja_jp".into())
+            .unwrap();
+        assert_eq!(super::game_language(&cfg), Some("ja_jp"));
+        ConfigKey::Language
+            .set_value(&mut cfg, "launcher".into())
+            .unwrap();
+        assert_eq!(super::game_language(&cfg), Some("zh_cn"));
+        cfg.ui_language = Some("en-US".into());
+        assert_eq!(super::game_language(&cfg), Some("en_us"));
+        ConfigKey::Language
+            .set_value(&mut cfg, "keep".into())
+            .unwrap();
+        assert_eq!(super::game_language(&cfg), None);
     }
 
     #[test]
@@ -1360,4 +1438,50 @@ mod tests {
         );
         assert_eq!(loaded.config.max_memory, 8192, "非 token 字段仍要生效");
     }
+}
+
+// 独立子进程隔离 STORAGE 与配置缓存，不改变并行测试使用的目录。
+#[tokio::test]
+async fn deletion_rechecks_disk_root_before_removing_either_instance() {
+    use crate::services::instance::{delete_instance, get_deletion_info};
+    const CHILD: &str = "AR1S_DELETE_PREVIEW_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("deletion_rechecks_disk_root_before_removing_either_instance")
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    STORAGE.set(dir.path().to_owned()).unwrap();
+    let a = dir.path().join("A");
+    let b = dir.path().join("B");
+    let switch = |root: &Path| {
+        fs::create_dir_all(root.join("versions/Sky")).unwrap();
+        let cfg = GameConfig {
+            game_dir: root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        fs::write(config_path(), serde_json::to_vec(&cfg).unwrap()).unwrap();
+    };
+    switch(&a);
+    let preview = get_deletion_info("Sky").unwrap();
+    switch(&b);
+    // 在 500ms 缓存有效期内及强制重读之后，都不能接受 A 的确认。
+    for _ in 0..2 {
+        assert!(
+            delete_instance("Sky".into(), preview.target.clone())
+                .await
+                .is_err()
+        );
+        assert!(a.join("versions/Sky").is_dir() && b.join("versions/Sky").is_dir());
+        reload_config_from_disk().unwrap();
+    }
+    delete_instance("Sky".into(), get_deletion_info("Sky").unwrap().target)
+        .await
+        .unwrap();
+    assert!(!b.join("versions/Sky").exists());
+    assert!(a.join("versions/Sky").exists());
 }

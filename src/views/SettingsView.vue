@@ -13,7 +13,7 @@ const AdvancedSettings = defineAsyncComponent(() => import('../components/settin
 
 const { t } = useI18n();
 
-const props = withDefaults(defineProps<{ section?: 'general' | 'auth' }>(), { section: 'general' });
+const props = withDefaults(defineProps<{ section?: 'general' | 'auth'; resume?: string }>(), { section: 'general' });
 const activeSection = ref<string>(props.section);
 const content = ref<HTMLElement>();
 watch(
@@ -76,7 +76,7 @@ const sections = computed(() => [
       <div class="content-wrapper">
         <GeneralSettings v-if="activeSection === 'general'" />
         <AppearanceSettings v-else-if="activeSection === 'appearance'" />
-        <AuthSettings v-else-if="activeSection === 'auth'" />
+        <AuthSettings v-else-if="activeSection === 'auth'" :resume="resume" />
         <JavaSettings v-else-if="activeSection === 'java'" />
         <MemorySettings v-else-if="activeSection === 'memory'" />
         <WindowSettings v-else-if="activeSection === 'window'" />

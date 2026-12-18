@@ -10,7 +10,6 @@ pub use crate::services::java::JavaArch;
 use crate::services::java::{JavaProbe, probe_java, resolve_java_exe};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
 pub fn generate_offline_uuid(username: &str) -> String {
     if let Ok(config) = load_config()
@@ -20,11 +19,23 @@ pub fn generate_offline_uuid(username: &str) -> String {
         return saved_uuid.clone();
     }
 
-    Uuid::new_v3(
-        &Uuid::NAMESPACE_DNS,
-        format!("OfflinePlayer:{}", username).as_bytes(),
-    )
-    .to_string()
+    offline_uuid(username)
+}
+
+pub(crate) fn offline_uuid(username: &str) -> String {
+    use md5::{Digest, Md5};
+    let digest = Md5::digest(format!("OfflinePlayer:{username}"));
+    uuid::Builder::from_md5_bytes(digest.into())
+        .into_uuid()
+        .to_string()
+}
+
+#[test]
+fn matches_java_name_uuid_from_bytes() {
+    assert_eq!(
+        offline_uuid("Steve"),
+        "5627dd98-e6be-3c21-b8a8-e92344183641"
+    );
 }
 
 /// 将相对路径解析为绝对路径（相对于可执行文件所在目录）

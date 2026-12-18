@@ -1,4 +1,5 @@
 /** 资源包：本地目录管理 + Modrinth 搜索安装 */
+import type { UpdateReport } from '../../types/events';
 import { invokeCommand } from '../invoke';
 import type {
   InstalledResourcePack,
@@ -68,15 +69,21 @@ export const resourcePackApi = {
   },
 
   /** 用本地 zip 的 sha1 反查更新，已是最新的文件不会返回 */
-  async checkUpdates(instanceName: string): Promise<ResourcePackUpdate[]> {
-    return dedupedInvoke<ResourcePackUpdate[]>('check_modrinth_resource_pack_updates', { instanceName });
+  async checkUpdates(instanceName: string): Promise<UpdateReport<ResourcePackUpdate>> {
+    return dedupedInvoke<UpdateReport<ResourcePackUpdate>>('check_modrinth_resource_pack_updates', { instanceName });
   },
 
-  async updateResourcePack(instanceName: string, fileName: string, versionId: string): Promise<InstalledResourcePack> {
+  async updateResourcePack(
+    instanceName: string,
+    fileName: string,
+    versionId: string,
+    expectedSha1: string,
+  ): Promise<InstalledResourcePack> {
     return invokeLong<InstalledResourcePack>('update_modrinth_resource_pack', {
       instanceName,
       fileName,
       versionId,
+      expectedSha1,
     });
   },
 };

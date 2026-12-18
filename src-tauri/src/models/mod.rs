@@ -278,6 +278,7 @@ pub struct LaunchOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JavaCompatibilityResult {
+    pub download_supported: bool,
     pub compatible: bool,
     /// 已知起不来（违反硬上限、或低于 mods 实测出的下限），界面不应再给"继续启动"
     pub hard_block: bool,
@@ -391,10 +392,23 @@ pub struct InstanceInfo {
     pub game_version: Option<String>,
     pub last_played: Option<i64>,
     pub mod_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_downloads: Vec<crate::services::curseforge::CfManualFile>,
     /// 整合包自带的封面图 URL，没有时前端回退到加载器图标
     pub icon_url: Option<String>,
     /// 自动内存开启时，本实例启动预计分配的堆大小
     pub auto_memory_mb: Option<u32>,
+    #[serde(default)]
+    pub required_by: Vec<String>,
+    #[serde(default)]
+    pub is_modpack: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UpdateReport<T> {
+    pub total: usize,
+    pub matched: usize,
+    pub updates: Vec<T>,
 }
 
 pub mod instance_settings;

@@ -52,6 +52,7 @@ pub struct ModInstallResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModUpdate {
+    pub expected_sha1: String,
     /// 本地文件名（可能带 .disabled 后缀）
     pub file_name: String,
     pub version_id: String,
@@ -292,11 +293,16 @@ impl ModInstaller {
     pub async fn check_updates(
         &self,
         instance_name: String,
-    ) -> Result<Vec<ModUpdate>, LauncherError> {
+    ) -> Result<crate::models::UpdateReport<ModUpdate>, LauncherError> {
         let context = resolve_context(&instance_name).await?;
         let files = list_local_mods(&context.mods_dir)?;
-        if files.is_empty() {
-            return Ok(Vec::new());
+        let total = files.len();
+        if total == 0 {
+            return Ok(crate::models::UpdateReport {
+                total,
+                matched: 0,
+                updates: Vec::new(),
+            });
         }
 
         // 哈希是 CPU 密集活，扔到阻塞线程池并按核数并行分片；
@@ -315,11 +321,13 @@ impl ModInstaller {
             )
             .await?;
 
+        let mut matched = 0;
         let mut updates = Vec::new();
         for (hash, version) in versions {
             let Some(file_name) = by_hash.get(&hash) else {
                 continue;
             };
+            matched += 1;
 
             // 已是最新的文件也会被返回，靠版本内的 sha1 判断是否真的需要更新
             let already_latest = version
@@ -331,6 +339,7 @@ impl ModInstaller {
             }
 
             updates.push(ModUpdate {
+                expected_sha1: hash,
                 file_name: file_name.clone(),
                 version_id: version.id,
                 project_id: version.project_id,
@@ -339,7 +348,11 @@ impl ModInstaller {
         }
 
         updates.sort_by(|a, b| a.file_name.cmp(&b.file_name));
-        Ok(updates)
+        Ok(crate::models::UpdateReport {
+            total,
+            matched,
+            updates,
+        })
     }
 
     pub async fn update_mod(
@@ -347,6 +360,7 @@ impl ModInstaller {
         instance_name: String,
         file_name: String,
         version_id: String,
+        expected_sha1: String,
     ) -> Result<InstalledMod, LauncherError> {
         let context = resolve_context(&instance_name).await?;
         files::validate_jar_name(file_name.strip_suffix(".disabled").unwrap_or(&file_name))?;
@@ -380,7 +394,7 @@ impl ModInstaller {
         // 下载期间不占实例锁；替换时重新检查并串行化启停/删除，避免复活已删文件
         let _instance_lock = instance::acquire_instance_lock(&context.game_dir).await?;
         context.check_target(&instance_name)?;
-        replace_mod_update_target(&old_path, &staged_path, &final_path)?;
+        replace_mod_update_target(&old_path, &staged_path, &final_path, &expected_sha1)?;
 
         info!("模组更新: {} -> {}", file_name, final_name);
 
@@ -398,6 +412,7 @@ fn replace_mod_update_target(
     old_path: &Path,
     staged_path: &Path,
     final_path: &Path,
+    expected_sha1: &str,
 ) -> Result<(), LauncherError> {
     if !old_path.is_file() {
         return Err(LauncherError::Custom(format!(
@@ -405,6 +420,7 @@ fn replace_mod_update_target(
             old_path.display()
         )));
     }
+    file_utils::verify_update_source(old_path, expected_sha1)?;
     let alternate = if final_path.extension().is_some_and(|ext| ext == "disabled") {
         final_path.with_extension("")
     } else {
@@ -685,7 +701,8 @@ mod tests {
         fs::create_dir_all(staged_path.parent().unwrap()).unwrap();
         fs::write(&staged_path, b"new").unwrap();
 
-        let error = replace_mod_update_target(&old_path, &staged_path, &final_path).unwrap_err();
+        let error =
+            replace_mod_update_target(&old_path, &staged_path, &final_path, "").unwrap_err();
 
         assert!(error.to_string().contains("模组文件不存在"));
         assert!(!final_path.exists());
@@ -703,15 +720,26 @@ mod tests {
         fs::write(&staged, b"new").unwrap();
         fs::write(&enabled, b"other").unwrap();
         assert_eq!(
-            replace_mod_update_target(&old, &staged, &target)
-                .unwrap_err()
-                .code(),
+            replace_mod_update_target(
+                &old,
+                &staged,
+                &target,
+                &crate::utils::file_utils::sha1_hex(b"old")
+            )
+            .unwrap_err()
+            .code(),
             "mod_file_conflict"
         );
         assert_eq!(fs::read(&old).unwrap(), b"old");
         assert_eq!(fs::read(&enabled).unwrap(), b"other");
         fs::remove_file(&enabled).unwrap();
-        replace_mod_update_target(&old, &staged, &target).unwrap();
+        replace_mod_update_target(
+            &old,
+            &staged,
+            &target,
+            &crate::utils::file_utils::sha1_hex(b"old"),
+        )
+        .unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert!(!old.exists());
         assert!(!enabled.exists());
@@ -736,5 +764,24 @@ mod tests {
             names,
             vec!["a.jar".to_string(), "b.jar.disabled".to_string()]
         );
+    }
+}
+
+#[test]
+fn stale_mod_update_keeps_local_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    for file in ["a.jar", "b.jar", "c.jar.disabled"] {
+        let old = tmp.path().join(file);
+        let stage = tmp.path().join("staged");
+        fs::write(&old, b"edited").unwrap();
+        fs::write(&stage, b"new").unwrap();
+        for target in [&old, &tmp.path().join("renamed.jar")] {
+            assert!(
+                replace_mod_update_target(&old, &stage, target, &file_utils::sha1_hex(b"old"))
+                    .is_err()
+            );
+            assert_eq!(fs::read(&old).unwrap(), b"edited");
+            assert!(stage.exists());
+        }
     }
 }

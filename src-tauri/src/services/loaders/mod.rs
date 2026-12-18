@@ -3,6 +3,8 @@
 //! 安装四种加载器并生成带 inheritsFrom 的实例版本 JSON，LoaderType 负责路由
 
 pub(crate) mod artifacts;
+mod staged;
+pub(crate) use staged::install_shared;
 pub mod fabric;
 pub mod forge;
 pub mod neoforge;

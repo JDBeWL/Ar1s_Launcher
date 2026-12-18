@@ -1,4 +1,5 @@
 /** 模组：Modrinth 搜索、安装与更新检查 */
+import type { UpdateReport } from '../../types/events';
 import type { ModInstallResult, ModUpdate, ModrinthSearchResult, ModrinthVersion } from '../../types/events';
 import { dedupedInvoke, invokeLong } from './internal';
 
@@ -39,15 +40,21 @@ export const modApi = {
   },
 
   /** 用本地 jar 的 sha1 反查更新，已是最新的文件不会返回 */
-  async checkModUpdates(instanceName: string): Promise<ModUpdate[]> {
-    return dedupedInvoke<ModUpdate[]>('check_modrinth_mod_updates', { instanceName });
+  async checkModUpdates(instanceName: string): Promise<UpdateReport<ModUpdate>> {
+    return dedupedInvoke<UpdateReport<ModUpdate>>('check_modrinth_mod_updates', { instanceName });
   },
 
-  async updateMod(instanceName: string, fileName: string, versionId: string): Promise<ModInstallResult> {
+  async updateMod(
+    instanceName: string,
+    fileName: string,
+    versionId: string,
+    expectedSha1: string,
+  ): Promise<ModInstallResult> {
     return invokeLong<ModInstallResult>('update_modrinth_mod', {
       instanceName,
       fileName,
       versionId,
+      expectedSha1,
     });
   },
 };

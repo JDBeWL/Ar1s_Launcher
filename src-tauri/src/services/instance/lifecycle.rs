@@ -14,19 +14,41 @@ use tauri::Window;
 
 #[derive(serde::Serialize, Default)]
 pub struct DeletionInfo {
+    pub target: String,
     pub worlds: usize,
     pub backups: usize,
     pub bytes: u64,
 }
 
 pub fn get_deletion_info(name: &str) -> Result<DeletionInfo, LauncherError> {
-    let (_, versions) = get_dirs()?;
+    let versions = Path::new(&config::reload_config_from_disk()?.game_dir).join("versions");
     deletion_info_in(&file_utils::instance_dir(&versions, name)?)
+}
+
+fn deletion_target(dir: &Path) -> Result<String, LauncherError> {
+    let meta = dir.symlink_metadata()?;
+    if !meta.is_dir() {
+        return Err(LauncherError::Custom("实例目录无效，请刷新列表".into()));
+    }
+    let path = dir.canonicalize()?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let identity = meta.created()?;
+    Ok(file_utils::sha1_hex(
+        format!("{path:?}:{identity:?}").as_bytes(),
+    ))
 }
 
 /// 与删除范围保持一致。即使关闭隔离，也只统计实例目录里的本地存档和备份。
 pub(super) fn deletion_info_in(dir: &Path) -> Result<DeletionInfo, LauncherError> {
-    let mut info = DeletionInfo::default();
+    let mut info = DeletionInfo {
+        target: deletion_target(dir)?,
+        ..Default::default()
+    };
     let worlds = dir.join("saves");
     let backups = dir.join(".ar1s/save-backups");
     let mut pending = vec![dir.to_owned()];
@@ -55,7 +77,7 @@ pub(super) fn deletion_info_in(dir: &Path) -> Result<DeletionInfo, LauncherError
     Ok(info)
 }
 
-pub async fn delete_instance(instance_name: String) -> Result<(), LauncherError> {
+pub async fn delete_instance(instance_name: String, target: String) -> Result<(), LauncherError> {
     let (game_dir, versions_dir) = get_dirs()?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
     let instance_dir = file_utils::instance_dir(&versions_dir, &instance_name)?;
@@ -79,6 +101,12 @@ pub async fn delete_instance(instance_name: String) -> Result<(), LauncherError>
 
     // 整个实例目录可能上 GB，删除会长时间占住线程，不能放在 async worker 上
     ensure_unreferenced(&versions_dir, &instance_name)?;
+    let current = config::reload_config_from_disk()?;
+    if Path::new(&current.game_dir) != game_dir || deletion_target(&instance_dir)? != target {
+        return Err(LauncherError::Custom(
+            "实例目录已变更，请刷新后重新确认删除".into(),
+        ));
+    }
     let dir_to_delete = instance_dir.clone();
     tokio::task::spawn_blocking(move || fs::remove_dir_all(&dir_to_delete))
         .await
@@ -154,6 +182,9 @@ fn ensure_unreferenced(versions: &Path, id: &str) -> Result<(), LauncherError> {
         let Ok(profile) = serde_json::from_slice::<Value>(&fs::read(path)?) else {
             continue;
         };
+        if crate::utils::minecraft::shared_core(&profile).is_some() {
+            continue;
+        }
         if ["inheritsFrom", "jar"].iter().any(|key| {
             profile[*key]
                 .as_str()
@@ -256,8 +287,8 @@ pub async fn launch_instance(
     force_java_mismatch: bool,
     window: Window,
 ) -> Result<(), LauncherError> {
-    let config = config::load_config()?;
-    let (_, versions_dir) = get_dirs()?;
+    let config = config::reload_config_from_disk()?;
+    let versions_dir = Path::new(&config.game_dir).join("versions");
     let instance_dir = file_utils::instance_dir(&versions_dir, &instance_name)?;
 
     let json_path = instance_dir.join(format!("{}.json", instance_name));

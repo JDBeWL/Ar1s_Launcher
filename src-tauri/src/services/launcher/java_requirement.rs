@@ -643,6 +643,12 @@ fn resolve_declaration(game_dir: &Path, version_id: &str) -> (Option<u32>, Strin
         if let Some(major) = declared_major(&json) {
             return (Some(major), base);
         }
+        if let Some(mc) = crate::utils::minecraft::shared_core(&json) {
+            let major = crate::utils::minecraft::read_core(game_dir, mc)
+                .ok()
+                .and_then(|p| declared_major(&p));
+            return (major, mc.to_owned());
+        }
         let Some(parent) = json["inheritsFrom"]
             .as_str()
             .and_then(|id| read_version_json(game_dir, id))
@@ -657,10 +663,7 @@ fn resolve_declaration(game_dir: &Path, version_id: &str) -> (Option<u32>, Strin
 /// 只测量实际进入 classpath 的客户端，忽略目录里遗留的其他 JAR。
 fn measure_client_java(game_dir: &Path, version_id: &str) -> Option<u32> {
     let json = read_version_json(game_dir, version_id)?;
-    let id = crate::utils::minecraft::find_jar_version(&json, game_dir).ok()?;
-    let jar = crate::utils::file_utils::version_dir(&game_dir.join("versions"), &id)
-        .ok()?
-        .join(format!("{id}.jar"));
+    let (_, jar) = crate::utils::minecraft::client_jar(&json, game_dir).ok()?;
     let meta = fs::metadata(&jar).ok()?;
     cached_jar_java(&jar, meta.len(), meta.modified().ok()).map(|p| p.floor)
 }
@@ -1654,7 +1657,7 @@ mod tests {
         }
         write_jar(&dir.path().join("versions/1.20.1/1.20.1.jar"), 61);
         write_jar(&dir.path().join("versions/Sky/Sky.jar"), 69);
-        let launch_jar = crate::utils::minecraft::find_jar_version(
+        let (launch_jar, _) = crate::utils::minecraft::client_jar(
             &read_version_json(dir.path(), "Sky").unwrap(),
             dir.path(),
         )

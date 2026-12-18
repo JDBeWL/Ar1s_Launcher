@@ -40,6 +40,14 @@ pub async fn get_instances() -> Result<Vec<InstanceInfo>, LauncherError> {
 }
 
 #[tauri::command]
+pub async fn check_manual_downloads(
+    instance_name: String,
+    file_names: Option<std::collections::HashMap<String, String>>,
+) -> Result<Vec<crate::services::curseforge::CfManualFile>, LauncherError> {
+    instance::check_manual_downloads(instance_name, file_names.unwrap_or_default()).await
+}
+
+#[tauri::command]
 pub async fn get_instance_deletion_info(
     instance_name: String,
 ) -> Result<instance::DeletionInfo, LauncherError> {
@@ -47,8 +55,8 @@ pub async fn get_instance_deletion_info(
 }
 
 #[tauri::command]
-pub async fn delete_instance(instance_name: String) -> Result<(), LauncherError> {
-    instance::delete_instance(instance_name).await
+pub async fn delete_instance(instance_name: String, target: String) -> Result<(), LauncherError> {
+    instance::delete_instance(instance_name, target).await
 }
 
 #[tauri::command]

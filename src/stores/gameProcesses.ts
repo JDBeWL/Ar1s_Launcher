@@ -14,6 +14,9 @@ export const useGameProcesses = defineStore('gameProcesses', () => {
   function has(name: string) {
     return [...processes.value.values()].some((p) => p.instance === name);
   }
+  function isWaiting(name: string) {
+    return [...processes.value.values()].some((p) => p.instance === name && p.state === 'waiting');
+  }
   const waiting = computed(() => [...processes.value.values()].find((p) => p.state === 'waiting')?.instance);
-  return { processes, waiting, has, update };
+  return { processes, waiting, isWaiting, has, update };
 });

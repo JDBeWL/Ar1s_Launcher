@@ -20,10 +20,10 @@ pub struct LoaderVersionInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AvailableLoaders {
-    pub forge: bool,
-    pub fabric: bool,
-    pub quilt: bool,
-    pub neoforge: bool,
+    pub forge: Option<bool>,
+    pub fabric: Option<bool>,
+    pub quilt: Option<bool>,
+    pub neoforge: Option<bool>,
 }
 
 #[tauri::command]
@@ -80,44 +80,31 @@ pub async fn get_available_loaders(
     minecraft_version: String,
 ) -> Result<AvailableLoaders, LauncherError> {
     let (forge_result, fabric_result, quilt_result, neoforge_result) = tokio::join!(
-        check_forge_available(&minecraft_version),
-        check_fabric_available(&minecraft_version),
-        check_quilt_available(&minecraft_version),
-        check_neoforge_available(&minecraft_version),
+        forge::get_forge_versions(&minecraft_version),
+        fabric::get_fabric_versions(&minecraft_version),
+        quilt::get_quilt_versions(&minecraft_version),
+        neoforge::get_neoforge_versions(&minecraft_version),
     );
 
     Ok(AvailableLoaders {
-        forge: forge_result,
-        fabric: fabric_result,
-        quilt: quilt_result,
-        neoforge: neoforge_result,
+        forge: availability(forge_result),
+        fabric: availability(fabric_result),
+        quilt: availability(quilt_result),
+        neoforge: availability(neoforge_result),
     })
 }
 
-async fn check_forge_available(mc_version: &str) -> bool {
-    match forge::get_forge_versions(mc_version).await {
-        Ok(versions) => !versions.is_empty(),
-        Err(_) => false,
-    }
+// 只有成功返回的空列表才能表示没有可用版本。其他加载器查询成功时仍可安装。
+fn availability<T>(versions: Result<Vec<T>, LauncherError>) -> Option<bool> {
+    versions.ok().map(|list| !list.is_empty())
 }
 
-async fn check_fabric_available(mc_version: &str) -> bool {
-    match fabric::get_fabric_versions(mc_version).await {
-        Ok(versions) => !versions.is_empty(),
-        Err(_) => false,
-    }
-}
-
-async fn check_quilt_available(mc_version: &str) -> bool {
-    match quilt::get_quilt_versions(mc_version).await {
-        Ok(versions) => !versions.is_empty(),
-        Err(_) => false,
-    }
-}
-
-async fn check_neoforge_available(mc_version: &str) -> bool {
-    match neoforge::get_neoforge_versions(mc_version).await {
-        Ok(versions) => !versions.is_empty(),
-        Err(_) => false,
-    }
+#[test]
+fn failed_query_is_not_unsupported() {
+    assert_eq!(availability(Ok(vec![1])), Some(true));
+    assert_eq!(availability::<i32>(Ok(vec![])), Some(false));
+    assert_eq!(
+        availability::<i32>(Err(LauncherError::Custom("offline".into()))),
+        None
+    );
 }

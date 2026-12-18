@@ -61,13 +61,17 @@ it('首页同一实例出现两次时只在标题栏显示一个动画，修复�
     await settle();
     useGameProcesses().update({ pid: 5, instance: 'A', state: 'waiting' });
     await settle();
-    expect(wrapper.get('.hero-primary').text()).toContain('再次启动');
+    expect(wrapper.get('.hero-primary').text()).toContain('等待游戏窗口');
+    expect(wrapper.get('.hero-primary').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('.launch-status a').attributes('href')).toBe('/instance/A?tab=logs');
     expect(wrapper.get('.launch-status').text()).toContain('等待游戏窗口');
     expect(wrapper.findAll('.v-progress-circular')).toHaveLength(1);
     useGameProcesses().update({ pid: 5, instance: 'A', state: 'running' });
     await settle();
     expect(wrapper.findAll('.v-progress-circular')).toHaveLength(0);
     expect(wrapper.get('.launch-status').text()).toContain('游戏运行中');
+    expect(wrapper.get('.hero-primary').text()).toContain('再次启动');
+    expect(wrapper.get('.hero-primary').attributes('disabled')).toBeUndefined();
   } finally {
     wrapper.unmount();
   }

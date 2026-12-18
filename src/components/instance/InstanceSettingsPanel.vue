@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, reactive } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
 import { useInstanceScope } from '../../composables/useInstanceScope';
@@ -12,13 +12,19 @@ import type { GameConfig, InstanceSettings } from '../../types/events';
 import { getErrorMessage } from '../../utils/format';
 import { logError } from '../../utils/logger';
 
-const props = defineProps<{ instanceName: string }>();
+import { useAuthStore } from '../../stores/authStore';
+const auth = useAuthStore();
+const props = withDefaults(defineProps<{ instanceName: string; autoMemoryMb?: number; active?: boolean }>(), {
+  active: true,
+});
 const { t } = useI18n();
 const notificationStore = useNotificationStore();
 const settingsStore = useSettingsStore();
 const scope = useInstanceScope(() => props.instanceName);
 
 const loading = ref(true);
+const loadFailed = ref(false);
+let detach: (() => void) | undefined;
 const writes = useInstanceWrites();
 const settings = ref<InstanceSettings>(emptySettings());
 const globalConfig = ref<GameConfig | null>(null);
@@ -100,6 +106,61 @@ const globalJavaLabel = computed(() => {
   return config.java_path || '—';
 });
 
+const automaticJava = ref<[string, number] | null>(null);
+watch(
+  () => [props.instanceName, props.active, loading.value, followJava.value, globalConfig.value?.auto_match_java],
+  async (_, __, onCleanup) => {
+    automaticJava.value = null;
+    if (loading.value || props.active === false || !followJava.value || !globalConfig.value?.auto_match_java) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    try {
+      const result = await javaApi.previewAutoJava(props.instanceName);
+      if (current) automaticJava.value = result;
+    } catch (error) {
+      logError('Java preview failed', error, 'InstanceSettingsPanel');
+    }
+  },
+  { immediate: true },
+);
+const preview = computed(() => {
+  const config = globalConfig.value;
+  const local = settings.value;
+  const source = (global: boolean) =>
+    t(global ? 'instanceDetail.instanceSettings.followGlobal' : 'instanceDetail.instanceSettings.local');
+  const selected = followJava.value && config?.auto_match_java ? automaticJava.value : null;
+  const java = selected?.[0] ?? (followJava.value ? globalJavaLabel.value : local.javaPath);
+  const memory = followMemory.value
+    ? globalMemoryLabel.value +
+      (config?.auto_memory_enabled && props.autoMemoryMb ? ' ≈ ' + props.autoMemoryMb + ' MB' : '')
+    : local.memoryMb + ' MB';
+  const size = followWindow.value
+    ? globalWindowLabel.value
+    : [local.windowWidth ?? config?.window_width ?? '—', local.windowHeight ?? config?.window_height ?? '—'].join(
+        ' × ',
+      );
+  return [
+    [
+      t('instanceDetail.instanceSettings.javaTitle'),
+      javaVersions.value[java ?? ''] || (selected ? 'Java ' + selected[1] : java) || '—',
+      selected ? t('instanceDetail.instanceSettings.javaAutoMatch') : source(followJava.value),
+      java,
+    ],
+    [t('instanceDetail.instanceSettings.memoryTitle'), memory, source(followMemory.value)],
+    [
+      t('instanceDetail.instanceSettings.windowTitle'),
+      config?.fullscreen ? t('instanceDetail.instanceSettings.fullscreenMode') : size,
+      source(config?.fullscreen || followWindow.value),
+    ],
+    [
+      t('instanceDetail.instanceSettings.account'),
+      auth.displayName || t('home.notLoggedIn'),
+      auth.authType === 'offline' ? t('settings.auth.offline') : 'Microsoft',
+    ],
+  ];
+});
 const globalJvmLabel = computed(() => {
   const extra = globalConfig.value?.jvm_advanced?.extraArgs?.trim();
   return extra || t('instanceDetail.instanceSettings.jvmEmpty');
@@ -110,27 +171,36 @@ function scheduleSave() {
 }
 
 onBeforeUnmount(() => {
+  detach?.();
   void writes.flush(props.instanceName);
 });
 
 async function load() {
   const task = scope.begin();
   loading.value = true;
+  loadFailed.value = false;
+  detach?.();
+  javaPaths.value = [];
+  javaVersions.value = {};
   try {
-    await writes.flush(task.instanceName);
+    if (!(await writes.flush(task.instanceName))) {
+      if (scope.isCurrent(task)) loadFailed.value = true;
+      return;
+    }
     if (!scope.isCurrent(task)) return;
-    const [stored, config, discovered] = await Promise.all([
-      instanceApi.getInstanceSettings(task.instanceName),
-      configApi.getConfig(),
-      javaApi.findJavaInstallations().catch(() => []),
-      settingsStore.loadSystemMemory(),
-    ]);
+    const draft = instanceApi.getInstanceSettings(task.instanceName).then((value) => reactive(value));
+    detach = writes.attach(task.instanceName, draft);
+    const [stored, config] = await Promise.all([draft, configApi.getConfig(), settingsStore.loadSystemMemory()]);
     if (!scope.isCurrent(task)) return;
 
     settings.value = stored;
     globalConfig.value = config;
 
-    const custom = await javaApi.getCustomJavaPaths().catch(() => []);
+    loading.value = false;
+    const [custom, discovered] = await Promise.all([
+      javaApi.getCustomJavaPaths().catch(() => []),
+      javaApi.findJavaInstallations().catch(() => []),
+    ]);
     if (!scope.isCurrent(task)) return;
     const paths = [...new Set([...discovered, ...custom])];
     if (stored.javaPath && !paths.includes(stored.javaPath)) {
@@ -145,10 +215,10 @@ async function load() {
     javaVersions.value = Object.fromEntries(versions);
   } catch (e) {
     if (!scope.isCurrent(task)) return;
+    detach?.();
+    loadFailed.value = true;
     logError('Failed to load instance settings', e, 'InstanceSettingsPanel');
     notificationStore.error(t('instanceDetail.instanceSettings.loadFailed'), getErrorMessage(e));
-  } finally {
-    if (scope.isCurrent(task)) loading.value = false;
   }
 }
 
@@ -171,20 +241,24 @@ watchDebounced(
 );
 
 async function browseJava() {
+  const name = props.instanceName;
   const selected = await open({
     multiple: false,
     title: t('instanceDetail.instanceSettings.javaBrowse'),
     filters: [{ name: 'Java', extensions: ['exe', ''] }],
   });
-  if (!selected || Array.isArray(selected)) return;
+  if (name !== props.instanceName || !selected || Array.isArray(selected)) return;
   const valid = await javaApi.validateJavaPath(selected);
+  if (name !== props.instanceName) return;
   if (!valid) {
     notificationStore.warning(t('instanceDetail.instanceSettings.javaInvalid'));
     return;
   }
   if (!javaPaths.value.includes(selected)) {
     javaPaths.value = [selected, ...javaPaths.value];
-    javaVersions.value[selected] = await javaApi.getJavaVersion(selected).catch(() => '');
+    const version = await javaApi.getJavaVersion(selected).catch(() => '');
+    if (name !== props.instanceName) return;
+    javaVersions.value[selected] = version;
   }
   settings.value.javaPath = selected;
   scheduleSave();
@@ -253,7 +327,27 @@ watch(
 </script>
 
 <template>
-  <div class="settings-group mb-4">
+  <v-btn v-if="loadFailed" variant="tonal" @click="load">{{ t('common.retry') }}</v-btn>
+  <v-progress-linear v-else-if="loading" indeterminate />
+  <div v-else class="settings-group mb-4">
+    <v-card variant="tonal" color="primary" class="mb-3 pa-4">
+      <div class="d-flex flex-wrap justify-space-between ga-2 mb-2">
+        <strong>{{ t('instanceDetail.instanceSettings.preview') }}</strong>
+        <span class="text-body-small">{{
+          t(
+            globalConfig?.version_isolation === false
+              ? 'instanceDetail.instanceSettings.shared'
+              : 'instanceDetail.instanceSettings.isolated',
+          )
+        }}</span>
+      </div>
+      <dl class="launch-preview">
+        <div v-for="[label, value, source, hint] in preview" :key="label ?? ''" style="min-width: 0">
+          <dt class="text-body-small">{{ label }} · {{ source }}</dt>
+          <dd class="text-truncate font-weight-medium" :title="hint || value || undefined">{{ value }}</dd>
+        </div>
+      </dl>
+    </v-card>
     <v-card variant="flat" color="surface-container" class="mb-3">
       <v-card-text class="pa-4">
         <div class="d-flex align-center justify-space-between ga-3 mb-2">
@@ -540,6 +634,11 @@ watch(
 </template>
 
 <style scoped>
+.launch-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
 .follow-switch {
   flex: none;
 }

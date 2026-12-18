@@ -4,7 +4,7 @@
 
 use crate::errors::LauncherError;
 use crate::utils::library::resolve_library_files;
-use crate::utils::minecraft::find_jar_version;
+use crate::utils::minecraft::client_jar;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -81,7 +81,6 @@ pub fn build_classpath(
     version_json: &serde_json::Value,
     libraries_base_dir: &Path,
     version_dir: &Path,
-    version: &str,
     emit: &impl Fn(&str, String),
 ) -> Result<Vec<PathBuf>, LauncherError> {
     let mut classpath = vec![];
@@ -130,15 +129,7 @@ pub fn build_classpath(
     let game_dir = versions_dir
         .parent()
         .ok_or_else(|| LauncherError::Custom("无法获取游戏根目录".to_string()))?;
-    let jar_version = find_jar_version(version_json, game_dir)?;
-
-    let main_game_jar_path = if jar_version != version {
-        versions_dir
-            .join(&jar_version)
-            .join(format!("{}.jar", jar_version))
-    } else {
-        version_dir.join(format!("{}.jar", version))
-    };
+    let (jar_version, main_game_jar_path) = client_jar(version_json, game_dir)?;
 
     emit(
         "log-debug",
@@ -245,7 +236,6 @@ mod tests {
             json,
             &root.join("libraries"),
             &root.join("versions").join("1.12.2"),
-            "1.12.2",
             &|_: &str, _: String| {},
         )
     }

@@ -10,6 +10,21 @@ export const useInstanceWrites = defineStore('instanceWrites', () => {
   const notifications = useNotificationStore();
   const pending = new Map<string, { snapshot: InstanceSettings; timer?: ReturnType<typeof setTimeout> }>();
   const writes = new Map<string, Promise<boolean>>();
+  // 已打开的面板与启动弹窗共享草稿。面板卸载后不缓存，避免跨游戏目录复用。
+  const drafts = new Map<string, Promise<InstanceSettings>>();
+  function attach(name: string, draft: Promise<InstanceSettings>) {
+    drafts.set(name, draft);
+    return () => {
+      if (drafts.get(name) === draft) drafts.delete(name);
+    };
+  }
+  async function pinJava(name: string, path: string) {
+    if (!(await flush(name))) return false;
+    const draft = await (drafts.get(name) ?? instanceApi.getInstanceSettings(name));
+    draft.javaPath = path;
+    schedule(name, draft);
+    return flush(name);
+  }
   function schedule(name: string, snapshot: InstanceSettings) {
     clearTimeout(pending.get(name)?.timer);
     pending.set(name, { snapshot: { ...snapshot }, timer: setTimeout(() => void flush(name), 500) });
@@ -40,5 +55,5 @@ export const useInstanceWrites = defineStore('instanceWrites', () => {
     });
     return task;
   }
-  return { schedule, flush };
+  return { schedule, flush, attach, pinJava };
 });

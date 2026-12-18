@@ -26,7 +26,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const { buttonLabel, buttonIcon } = useLaunchButton();
+const { buttonLabel, buttonIcon, isWaiting } = useLaunchButton();
 
 const { versionLabel: formatVersion } = useInstanceInfo();
 const versionLabel = computed(() => formatVersion(props.instance));
@@ -38,6 +38,9 @@ const versionLabel = computed(() => formatVersion(props.instance));
       <div class="d-flex align-center mb-3">
         <InstanceLink :instance="instance" :size="40" :query="query" class="text-title-medium mr-2">
           {{ versionLabel }}
+          <span v-if="instance.requiredBy?.length">
+            · {{ t('launch.baseVersion', { count: instance.requiredBy.length }) }}</span
+          >
         </InstanceLink>
 
         <InstanceMenu
@@ -72,7 +75,7 @@ const versionLabel = computed(() => formatVersion(props.instance));
         height="36"
         block
         class="launch-btn font-weight-bold flex-grow-0 mt-auto"
-        :disabled="launchDisabled || launching"
+        :disabled="launchDisabled || launching || isWaiting(instance.name)"
         :aria-label="`${buttonLabel(instance.name, !!launching)} ${instance.name}`"
         @click="emit('launch', instance)"
       >

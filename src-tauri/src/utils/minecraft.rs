@@ -2,6 +2,10 @@
 //!
 //! 版本号解析与新旧分档、Maven 坐标转路径、版本 JSON 的 rules 与 features 求值
 
+use crate::{errors::LauncherError, utils::file_utils};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
 /// 1.17+ 或 26.x 新格式视为新版本；用数值解析而非字符串前缀匹配，`1.21.1` 才不会误判
 pub fn is_new_version(version: &str) -> bool {
     parse_mc_version(version).is_some_and(|(major, minor)| major > 1 || (major == 1 && minor >= 17))
@@ -174,54 +178,71 @@ fn is_feature_supported(name: &str, support: &FeatureSupport) -> bool {
     }
 }
 
-/// 优先级 `jar` > `inheritsFrom`（递归）> `id`；父版本 JSON 缺失时直接返回 `inheritsFrom`
-pub fn find_jar_version(
-    version_json: &serde_json::Value,
-    game_dir: &std::path::Path,
-) -> Result<String, crate::errors::LauncherError> {
-    find_jar_version_at_depth(version_json, game_dir, 0)
+/// 只有本启动器新发布的配置才使用共享核心。旧版父子链始终在 versions 下解析。
+pub(crate) fn shared_core(profile: &Value) -> Option<&str> {
+    let mc = profile["ar1sSharedCore"].as_str()?;
+    (profile["inheritsFrom"].as_str() == Some(mc) && profile["jar"].as_str() == Some(mc))
+        .then_some(mc)
 }
 
-/// 正常继承链只有一两层；环形 JSON 会无限递归直到栈溢出，深度上限兜底
+pub(crate) fn core_dir(root: &Path, mc: &str) -> Result<PathBuf, LauncherError> {
+    file_utils::version_dir(&root.join(".ar1s/cores"), mc)
+}
+
+pub(crate) fn core_manifest_valid(json: &Value, mc: &str) -> bool {
+    json["id"].as_str() == Some(mc)
+        && json["inheritsFrom"].is_null()
+        && json["jar"].is_null()
+        && json["mainClass"].as_str().is_some_and(|s| !s.is_empty())
+        && json["downloads"]["client"]["url"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        && json["downloads"]["client"]["sha1"]
+            .as_str()
+            .is_some_and(|s| s.len() == 40 && file_utils::parse_sha1(s).is_some())
+}
+
+pub(crate) fn read_core(root: &Path, mc: &str) -> Result<Value, LauncherError> {
+    let path = core_dir(root, mc)?.join(format!("{mc}.json"));
+    let json: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    if !core_manifest_valid(&json, mc) {
+        return Err(LauncherError::Custom(format!(
+            "共享核心 {mc} 配置损坏，请修复实例"
+        )));
+    }
+    Ok(json)
+}
+
 pub(crate) const MAX_INHERITS_DEPTH: usize = 16;
 
-fn find_jar_version_at_depth(
-    version_json: &serde_json::Value,
-    game_dir: &std::path::Path,
-    depth: usize,
-) -> Result<String, crate::errors::LauncherError> {
-    if depth > MAX_INHERITS_DEPTH {
-        return Err(crate::errors::LauncherError::Custom(
-            "版本继承链过深或存在循环".to_string(),
+/// 保留 jar > inheritsFrom > id 的优先级，并在解析过程中保留文件所在目录。
+pub(crate) fn client_jar(profile: &Value, root: &Path) -> Result<(String, PathBuf), LauncherError> {
+    let versions = root.join("versions");
+    let mut json = std::borrow::Cow::Borrowed(profile);
+    for _ in 0..=MAX_INHERITS_DEPTH {
+        if let Some(mc) = shared_core(&json) {
+            return Ok((mc.to_owned(), core_dir(root, mc)?.join(format!("{mc}.jar"))));
+        }
+        let id = if let Some(jar) = json["jar"].as_str() {
+            jar
+        } else if let Some(parent) = json["inheritsFrom"].as_str() {
+            let path = file_utils::version_dir(&versions, parent)?.join(format!("{parent}.json"));
+            if path.try_exists()? {
+                json = std::borrow::Cow::Owned(serde_json::from_slice(&std::fs::read(path)?)?);
+                continue;
+            }
+            parent
+        } else {
+            json["id"]
+                .as_str()
+                .ok_or_else(|| LauncherError::Custom("无法确定 JAR 版本".into()))?
+        };
+        return Ok((
+            id.to_owned(),
+            file_utils::version_dir(&versions, id)?.join(format!("{id}.jar")),
         ));
     }
-
-    if let Some(jar) = version_json["jar"].as_str() {
-        return Ok(jar.to_string());
-    }
-
-    if let Some(inherits_from) = version_json["inheritsFrom"].as_str() {
-        let parent_json_path = game_dir
-            .join("versions")
-            .join(inherits_from)
-            .join(format!("{}.json", inherits_from));
-
-        if parent_json_path.exists() {
-            let parent_str = std::fs::read_to_string(&parent_json_path)?;
-            let parent_json: serde_json::Value = serde_json::from_str(&parent_str)?;
-            return find_jar_version_at_depth(&parent_json, game_dir, depth + 1);
-        }
-
-        return Ok(inherits_from.to_string());
-    }
-
-    if let Some(id) = version_json["id"].as_str() {
-        return Ok(id.to_string());
-    }
-
-    Err(crate::errors::LauncherError::Custom(
-        "无法确定 JAR 版本".to_string(),
-    ))
+    Err(LauncherError::Custom("版本继承链过深或存在循环".into()))
 }
 
 pub fn set_game_language(instance_dir: &std::path::Path, lang: &str) -> std::io::Result<()> {

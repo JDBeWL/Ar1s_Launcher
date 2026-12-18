@@ -1,6 +1,7 @@
 /** 实例列表与实例级操作 */
 import { invokeCommand } from '../invoke';
 import type {
+  CfManualFile,
   GameInstance,
   InstanceDeletionInfo,
   InstanceNameValidation,
@@ -22,12 +23,16 @@ export const instanceApi = {
     return withGameDirInfoInvalidation(() => invokeLong('create_instance', { newInstanceName, baseVersionId, loader }));
   },
 
+  async checkManualDownloads(instanceName: string, fileNames?: Record<string, string>): Promise<CfManualFile[]> {
+    return invokeLong<CfManualFile[]>('check_manual_downloads', { instanceName, fileNames });
+  },
+
   async getDeletionInfo(instanceName: string): Promise<InstanceDeletionInfo> {
     return invokeLong<InstanceDeletionInfo>('get_instance_deletion_info', { instanceName });
   },
 
-  async deleteInstance(instanceName: string): Promise<void> {
-    return withGameDirInfoInvalidation(() => invokeLong('delete_instance', { instanceName }));
+  async deleteInstance(instanceName: string, target: string): Promise<void> {
+    return withGameDirInfoInvalidation(() => invokeLong('delete_instance', { instanceName, target }));
   },
 
   async renameInstance(oldName: string, newName: string): Promise<void> {

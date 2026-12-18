@@ -14,8 +14,11 @@ mod create;
 mod descriptor;
 mod lifecycle;
 mod maintenance;
+mod manual;
+pub use manual::check_manual_downloads;
 mod mods;
 mod scan;
+pub(crate) mod sessions;
 pub(crate) use scan::{client_version, find_real_minecraft_version};
 
 #[cfg(test)]
@@ -107,6 +110,9 @@ pub(crate) async fn acquire_save_lock(
     } else {
         Some(file_lock::acquire_async(&shared_content_lock(game_dir), INSTANCE_LOCK_TIMEOUT).await?)
     };
+    if !isolated {
+        sessions::ensure_idle(game_dir, None)?;
+    }
     Ok((instance, content))
 }
 
@@ -115,11 +121,13 @@ pub(crate) async fn acquire_run_lock(
     game_dir: &Path,
     instance_name: &str,
 ) -> Result<crate::utils::file_lock::FileLock, LauncherError> {
-    crate::utils::file_lock::acquire_async(
+    let lock = crate::utils::file_lock::acquire_async(
         &run_lock_path(game_dir, instance_name),
         INSTANCE_LOCK_TIMEOUT,
     )
-    .await
+    .await?;
+    sessions::ensure_idle(game_dir, Some(instance_name))?;
+    Ok(lock)
 }
 
 pub fn check_instance_name_available(name: &str) -> InstanceNameValidation {

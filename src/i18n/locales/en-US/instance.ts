@@ -38,7 +38,7 @@ export default {
     deleteWarning:
       'All worlds and backups in this instance folder will be permanently deleted. To keep them, cancel and copy the files elsewhere first.',
     deleteSummary: 'Worlds {worlds} · Backups {backups} · About {size} of instance files',
-    deleteSummaryFailed: 'Could not count files. Check the instance folder for anything you want to keep.',
+    deleteSummaryFailed: 'Could not count files. Deletion is disabled. Refresh the instance list and try again.',
     deleteNameLabel: 'Instance name',
     deleteNamePlaceholder: 'Type the instance name to confirm',
     deleteSuccess: 'Instance deleted',
@@ -70,6 +70,12 @@ export default {
     openInstanceFolder: 'Open folder',
     openGlobalSettings: 'Open global settings',
     instanceSettings: {
+      preview: 'Next launch preview',
+      local: 'Instance',
+      isolated: 'Separate game folder',
+      shared: 'Shared game folder',
+      account: 'Account',
+      fullscreenMode: 'Fullscreen',
       globalDefault: 'Global default',
       effectiveNextLaunch: 'Changes take effect on the next launch',
       saved: 'Instance settings saved',

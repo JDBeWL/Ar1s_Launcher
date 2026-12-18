@@ -33,8 +33,14 @@ pub async fn create_instance(
     }
 
     let (game_dir, versions_dir) = get_dirs()?;
+    file_utils::validate_java_root(&game_dir)?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
-    let source_dir = file_utils::version_dir(&versions_dir, &base_version_id)?;
+    let vanilla_default = loader.is_none() && new_instance_name == base_version_id;
+    let source_dir = if vanilla_default {
+        file_utils::version_dir(&versions_dir, &base_version_id)?
+    } else {
+        crate::utils::minecraft::core_dir(&game_dir, &base_version_id)?
+    };
     let dest_dir = file_utils::instance_dir(&versions_dir, &new_instance_name)?;
 
     let send_progress = |progress: u8, message: &str, indeterminate: bool| {
@@ -66,14 +72,26 @@ pub async fn create_instance(
     // 原版库/assets 交给创建完成后的自动补齐
     send_progress(10, "准备基础版本核心...", true);
     let config = config::load_config()?;
-    download::ensure_version_core(
-        &game_dir,
-        base_version_id.clone(),
-        config.download_mirror.clone(),
-        window,
-        Default::default(),
-    )
-    .await?;
+    if vanilla_default {
+        download::ensure_version_core(
+            &game_dir,
+            base_version_id.clone(),
+            config.download_mirror.clone(),
+            window,
+            Default::default(),
+        )
+        .await?;
+    } else {
+        download::ensure_shared_core(
+            &game_dir,
+            &base_version_id,
+            config.download_mirror.as_deref(),
+            window,
+            Default::default(),
+        )
+        .await?;
+        fs::create_dir_all(&versions_dir)?;
+    }
 
     if !source_dir.exists() {
         return Err(LauncherError::Custom(format!(
@@ -86,8 +104,9 @@ pub async fn create_instance(
     let dest = dest_dir.clone();
     let name = new_instance_name.clone();
     let vanilla = loader.is_none();
+    let base = base_version_id.clone();
     tokio::task::spawn_blocking(move || {
-        prepare_instance_files(&source_dir, &dest, &base_version_id, &name, vanilla)
+        prepare_instance_files(&source_dir, &dest, &base, &name, vanilla)
     })
     .await
     .map_err(|e| LauncherError::Custom(format!("准备实例文件失败: {}", e)))??;
@@ -96,8 +115,14 @@ pub async fn create_instance(
         let new_json_path = dest_dir.join(format!("{}.json", new_instance_name));
         send_progress(60, &format!("安装 {} 加载器...", loader_type.name()), true);
 
-        if let Err(e) =
-            loaders::install_loader(loader_type, &new_instance_name, &game_dir, None).await
+        if let Err(e) = loaders::install_shared(
+            Some(loader_type),
+            &game_dir,
+            &new_instance_name,
+            &base_version_id,
+            None,
+        )
+        .await
         {
             cleanup_new_directory(&dest_dir);
             return Err(e);

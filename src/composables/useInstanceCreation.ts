@@ -27,6 +27,9 @@ export function useInstanceCreation() {
   const settingsStore = useSettingsStore();
   const versions = ref<MinecraftVersion[]>([]);
   const loadingVersions = ref(false);
+  const versionsFailed = ref(false);
+  const loadersFailed = ref(false);
+  const loaderVersionsFailed = ref(false);
   const selectedVersion = ref<MinecraftVersion | null>(null);
   const searchVersion = ref('');
   const versionTypeFilter = ref('release');
@@ -36,6 +39,8 @@ export function useInstanceCreation() {
   const instanceNameError = ref<string | null>(null);
   const installing = ref(false);
   const showProgress = ref(false);
+  const createdName = ref('');
+  const progressStep = ref(1);
   const progressValue = ref(0);
   const progressIndeterminate = ref(false);
   const progressText = ref('');
@@ -57,6 +62,15 @@ export function useInstanceCreation() {
       { title: 'NeoForge', value: 'NeoForge' as ModLoaderType, disabled: !loaders?.neoforge },
     ];
   });
+
+  const failedLoaderNames = computed(() =>
+    modLoaderTypes.value
+      .filter(
+        ({ value }) =>
+          value !== 'None' && availableLoaders.value?.[value.toLowerCase() as keyof AvailableLoaders] === null,
+      )
+      .map(({ title }) => title),
+  );
 
   // 过滤与排序拆成两个 computed，让排序不依赖 versions 原始数组
   const filteredVersionsUnsorted = computed(() => {
@@ -85,12 +99,15 @@ export function useInstanceCreation() {
   });
 
   async function fetchVersions() {
+    if (loadingVersions.value) return;
+    versionsFailed.value = false;
     loadingVersions.value = true;
     try {
       const manifest = await api.version.getVersions();
       // 保留原始 releaseTime (ISO 8601) 用于排序，显示时再格式化
       versions.value = manifest.versions;
     } catch (error) {
+      versionsFailed.value = true;
       logError('Failed to fetch versions', error, 'useInstanceCreation');
     } finally {
       loadingVersions.value = false;
@@ -102,8 +119,9 @@ export function useInstanceCreation() {
   async function fetchAvailableLoaders() {
     const seq = ++availableLoadersSeq;
     const version = selectedVersion.value;
-    availableLoaders.value = null;
+    loadersFailed.value = false;
     if (!version) {
+      availableLoaders.value = null;
       loadingAvailableLoaders.value = false;
       return;
     }
@@ -116,14 +134,14 @@ export function useInstanceCreation() {
 
       if (selectedModLoaderType.value !== 'None') {
         const loaderKey = selectedModLoaderType.value.toLowerCase() as keyof AvailableLoaders;
-        if (!loaders[loaderKey]) {
+        if (loaders[loaderKey] === false) {
           selectedModLoaderType.value = 'None';
         }
       }
     } catch (error) {
       if (seq !== availableLoadersSeq) return;
       logError('Failed to fetch available loaders', error, 'useInstanceCreation');
-      availableLoaders.value = null;
+      loadersFailed.value = true;
     } finally {
       if (seq === availableLoadersSeq) loadingAvailableLoaders.value = false;
     }
@@ -134,6 +152,7 @@ export function useInstanceCreation() {
   let modLoaderVersionsSeq = 0;
 
   async function fetchModLoaderVersions() {
+    loaderVersionsFailed.value = false;
     if (!selectedVersion.value || !selectedModLoaderType.value || selectedModLoaderType.value === 'None') {
       // 提前返回也要作废在途请求，否则它后到会把刚清空的状态又填回去
       ++modLoaderVersionsSeq;
@@ -176,6 +195,7 @@ export function useInstanceCreation() {
       }
     } catch (error) {
       if (seq !== modLoaderVersionsSeq) return;
+      loaderVersionsFailed.value = true;
       logError(`Failed to fetch ${selectedModLoaderType.value} versions`, error, 'useInstanceCreation');
       modLoaderVersions.value = [];
     } finally {
@@ -186,6 +206,7 @@ export function useInstanceCreation() {
   }
 
   watch(selectedVersion, () => {
+    availableLoaders.value = null;
     selectedModLoaderType.value = 'None';
     modLoaderVersions.value = [];
     selectedModLoaderVersion.value = null;
@@ -236,18 +257,21 @@ export function useInstanceCreation() {
   );
 
   const installProgressSub = useEventSubscription<InstallProgressPayload>('instance-install-progress', (event) => {
+    if (progressStep.value !== 1) return;
     const progressData = event.payload;
-    progressValue.value = progressData.progress;
-    progressText.value = progressData.message;
+    progressValue.value = Math.min(50, Math.round(progressData.progress / 2));
+    progressText.value =
+      progressData.progress === 100 ? translate('customInstall.validatingFiles') : progressData.message;
     progressIndeterminate.value = progressData.indeterminate;
   });
 
   let operationId = crypto.randomUUID();
   const downloadProgressSub = useEventSubscription<DownloadProgress>('download-progress', (event) => {
-    if (event.payload.owner !== 'creation' || event.payload.operation_id !== operationId) return;
+    if (progressStep.value !== 2 || event.payload.owner !== 'creation' || event.payload.operation_id !== operationId)
+      return;
     const data = event.payload;
     if (data.status === 'downloading') {
-      progressValue.value = data.percent;
+      progressValue.value = Math.max(progressValue.value, 50 + Math.round(data.percent * 0.49));
       progressIndeterminate.value = false;
       const speed = data.speed >= 1024 ? `${(data.speed / 1024).toFixed(1)} MB/s` : `${data.speed.toFixed(0)} KB/s`;
       progressText.value =
@@ -255,7 +279,7 @@ export function useInstanceCreation() {
           ? translate('customInstall.completingWithSpeed', { speed })
           : translate('customInstall.completingFiles');
     } else if (data.status === 'completed') {
-      progressValue.value = 100;
+      progressValue.value = 99;
       progressIndeterminate.value = false;
       progressText.value = translate('customInstall.completingDone');
     }
@@ -263,6 +287,7 @@ export function useInstanceCreation() {
 
   async function createInstance(): Promise<boolean> {
     if (installing.value) return false;
+    createdName.value = '';
     const notificationStore = useNotificationStore();
 
     if (!selectedVersion.value) {
@@ -296,6 +321,7 @@ export function useInstanceCreation() {
       return false;
     }
 
+    progressStep.value = 1;
     showProgress.value = true;
     progressValue.value = 0;
     progressIndeterminate.value = true;
@@ -314,8 +340,10 @@ export function useInstanceCreation() {
             }
           : undefined;
       await api.instance.createInstance(finalInstanceName, mcVersion, loader);
+      createdName.value = finalInstanceName;
 
-      progressValue.value = 0;
+      progressStep.value = 2;
+      progressValue.value = 50;
       progressText.value = translate('customInstall.validatingFiles');
       progressIndeterminate.value = true;
 
@@ -331,7 +359,7 @@ export function useInstanceCreation() {
 
       let completionFailed = false;
       if (missingFileCount > 0) {
-        progressValue.value = 0;
+        progressValue.value = 50;
         progressIndeterminate.value = true;
         progressText.value = translate('customInstall.completingFiles');
         try {
@@ -340,6 +368,8 @@ export function useInstanceCreation() {
           operationId = crypto.randomUUID();
           await api.version.downloadVersion(finalInstanceName, mirror, 'creation', operationId);
           progressText.value = translate('customInstall.validatingFiles');
+          progressStep.value = 3;
+          progressIndeterminate.value = true;
           const remaining = await api.version.validateVersionFiles(finalInstanceName);
           if (remaining.length) {
             completionFailed = true;
@@ -391,6 +421,10 @@ export function useInstanceCreation() {
   return {
     versions,
     loadingVersions,
+    versionsFailed,
+    loadersFailed,
+    loaderVersionsFailed,
+    failedLoaderNames,
     selectedVersion,
     searchVersion,
     versionTypeFilter,
@@ -401,6 +435,8 @@ export function useInstanceCreation() {
     defaultInstanceName,
     installing,
     showProgress,
+    createdName,
+    progressStep,
     progressValue,
     progressIndeterminate,
     progressText,

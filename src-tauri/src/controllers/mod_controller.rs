@@ -49,7 +49,7 @@ pub async fn install_modrinth_mod(
 #[tauri::command]
 pub async fn check_modrinth_mod_updates(
     instance_name: String,
-) -> Result<Vec<ModUpdate>, LauncherError> {
+) -> Result<crate::models::UpdateReport<ModUpdate>, LauncherError> {
     mod_installer::get_installer()
         .check_updates(instance_name)
         .await
@@ -60,9 +60,10 @@ pub async fn update_modrinth_mod(
     instance_name: String,
     file_name: String,
     version_id: String,
+    expected_sha1: String,
 ) -> Result<ModInstallResult, LauncherError> {
     let installed = mod_installer::get_installer()
-        .update_mod(instance_name, file_name, version_id)
+        .update_mod(instance_name, file_name, version_id, expected_sha1)
         .await?;
     Ok(ModInstallResult {
         installed: vec![installed],

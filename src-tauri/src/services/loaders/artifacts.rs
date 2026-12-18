@@ -270,17 +270,13 @@ pub(crate) async fn repair(
     }) {
         return Err(LauncherError::Custom("实例版本已改变，请重试".into()));
     }
-    let temp = tempfile::tempdir_in(root)?;
-    let mc = loader.mc_version();
-    let parent = temp.path().join("versions").join(mc);
-    fs::create_dir_all(&parent)?;
-    for ext in ["jar", "json"] {
-        let file = format!("{mc}.{ext}");
-        fs::copy(
-            root.join("versions").join(mc).join(&file),
-            parent.join(file),
-        )?;
-    }
+    let temp = super::staged::stage_game(
+        root,
+        loader.mc_version(),
+        crate::utils::minecraft::shared_core(&original) == Some(loader.mc_version()),
+        true,
+    )
+    .await?;
     install_loader(&loader, "Ar1sRepair", temp.path(), Some(cancel)).await?;
     let _lock = crate::utils::file_lock::acquire_async(
         &instance::lock_dir(root).join("download.lock"),
@@ -328,6 +324,45 @@ pub(crate) async fn repair(
     .await?
 }
 
+/// 只发布运行时会用到的文件。处理器的输入、安装器和临时目录里的其他文件均不外移。
+pub(super) fn publish_installed(
+    root: &Path,
+    stage: &Path,
+    profile: &Value,
+    mc: &str,
+) -> Result<(), LauncherError> {
+    let source = stage.join("libraries");
+    let mut paths = std::collections::BTreeSet::new();
+    if let Some((_, runtime)) = plan(stage, profile) {
+        paths.extend(runtime);
+    }
+    // 普通库可能仍待下载，交给补库步骤；生成物则必须已经在临时目录中。
+    for lib in crate::utils::library::resolve_library_files(profile) {
+        let p = lib.relative_path;
+        if file_utils::is_safe_relative_path(&p) && p.ends_with(".jar") && source.join(&p).is_file()
+        {
+            paths.insert(p);
+        }
+    }
+    if profile["mainClass"] == "net.minecraft.launchwrapper.Launch" {
+        // 旧 Forge 还会依赖没有写进 versionInfo 的预置库。
+        for p in super::forge::legacy_preloads(mc) {
+            if source.join(&p).is_file() {
+                paths.insert(p);
+            }
+        }
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    publish_checked(
+        root,
+        &source,
+        &paths.into_iter().collect::<Vec<_>>(),
+        profile,
+    )
+}
+
 #[cfg(test)]
 fn publish(root: &Path, source: &Path, files: &[String]) -> Result<(), LauncherError> {
     publish_checked(root, source, files, &Value::Null)
@@ -339,7 +374,10 @@ fn publish_checked(
     json: &Value,
 ) -> Result<(), LauncherError> {
     for p in files {
-        if !intact(&source.join(p)) || !verified(&source.join(p), json, p) {
+        if !file_utils::is_safe_relative_path(p)
+            || !intact(&source.join(p))
+            || !verified(&source.join(p), json, p)
+        {
             return Err(LauncherError::Custom(format!("安装器未生成有效文件 {p}")));
         }
     }

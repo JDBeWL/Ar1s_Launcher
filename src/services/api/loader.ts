@@ -1,13 +1,16 @@
 /** 各加载器可安装版本查询 */
-import { CacheKeys, withCache } from '../cache';
+import { cache, CacheKeys, withCache } from '../cache';
 import type { AvailableLoaders, ForgeVersion, LoaderVersionInfo } from '../../types/events';
 import { dedupedInvoke } from './internal';
 
 export const loaderApi = {
   async getAvailableLoaders(minecraftVersion: string): Promise<AvailableLoaders> {
-    return withCache(`${CacheKeys.LOADERS}:${minecraftVersion}`, () =>
+    const key = `${CacheKeys.LOADERS}:${minecraftVersion}`;
+    const result = await withCache(key, () =>
       dedupedInvoke<AvailableLoaders>('get_available_loaders', { minecraftVersion }),
     );
+    if (Object.values(result).includes(null)) cache.delete(key);
+    return result;
   },
 
   async getForgeVersions(minecraftVersion: string): Promise<ForgeVersion[]> {

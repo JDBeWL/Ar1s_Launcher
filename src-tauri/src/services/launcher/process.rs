@@ -1,9 +1,10 @@
 //! 游戏进程启动和监控逻辑
 //!
-//! 派生隐藏控制台的 Java 子进程，输出只留在诊断缓冲里，退出时回显日志尾巴与 hs_err_pid
+//! 派生隐藏控制台的 Java 子进程，按进程收集诊断输出并归档，退出时回显日志尾巴与 hs_err_pid
 
 use super::crash_diagnosis::{self, LaunchContext};
 use crate::errors::LauncherError;
+use crate::services::instance::sessions::Marker;
 use crate::services::instance_logs::{self, LaunchFinish};
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -13,6 +14,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::Emitter;
+
+// 正常关窗保留管道读取、运行锁和退出归档，最后一局收尾后再退出。
+static MONITORS: AtomicUsize = AtomicUsize::new(0);
+pub(crate) fn monitoring() -> bool {
+    MONITORS.load(Ordering::SeqCst) > 0
+}
+
+struct Monitor;
+impl Monitor {
+    fn start() -> Self {
+        MONITORS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        MONITORS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 const MAX_GAME_RUNTIME: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -93,6 +113,8 @@ fn redacted_args(args: &[String]) -> Vec<&str> {
 }
 
 struct LaunchHistory {
+    marker: Option<Marker>,
+    _monitor: Monitor,
     instance_dir: PathBuf,
     record_id: Option<i64>,
     started_at_ms: i64,
@@ -100,24 +122,22 @@ struct LaunchHistory {
 
 fn finish_launch_history(
     history: &LaunchHistory,
-    content_root: &Path,
+    output: &[String],
     exit_code: Option<i32>,
     duration_secs: u64,
     crash_report: Option<String>,
-    archive_log: bool,
 ) {
     let Some(record_id) = history.record_id else {
         return;
     };
     instance_logs::record_launch_finished(LaunchFinish {
         instance_dir: history.instance_dir.clone(),
-        content_root: content_root.to_path_buf(),
+        output,
         history_id: record_id,
         started_at_ms: history.started_at_ms,
         exit_code,
         duration_secs,
         crash_report,
-        archive_log,
     });
 }
 
@@ -161,12 +181,22 @@ pub fn spawn_and_monitor_process(
     let _ = window.emit("log-debug", format!("最终启动命令: {}", display_command));
     window.emit("launch-command", display_command)?;
 
-    let child = command
+    let monitor = Monitor::start();
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
 
     let pid = child.id();
+    let marker = match Marker::register(&instance_dir, run_lock.1.is_some(), pid) {
+        Ok(marker) => Some(marker),
+        Err(_) if child.try_wait()?.is_some() => None,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
     let _ = window.emit("log-debug", format!("游戏进程已启动，PID: {}", pid));
 
     // 进程已经起来了，事件发不出去也必须继续监控并持有运行锁
@@ -183,6 +213,8 @@ pub fn spawn_and_monitor_process(
     );
     let started_at_ms = super::now_millis();
     let history = LaunchHistory {
+        marker,
+        _monitor: monitor,
         record_id: instance_logs::record_launch_started(&instance_dir, started_at_ms),
         instance_dir,
         started_at_ms,
@@ -268,10 +300,9 @@ fn spawn_monitor_thread(
         let start_time = Instant::now();
         #[cfg(windows)]
         let mut waiting = true;
-        let result = wait_for_process_holding_lock(
+        let result = wait_for_game_exit(
             &mut child,
             MAX_GAME_RUNTIME,
-            run_lock,
             || {
                 #[cfg(windows)]
                 if waiting && has_game_window(pid) {
@@ -289,7 +320,7 @@ fn spawn_monitor_thread(
                 );
             },
         );
-        emit_process(&window, pid, &launch_ctx.version_id, "stopped");
+
         match result {
             Ok(status) => {
                 wait_for_readers(&readers_remaining, READER_DRAIN_WAIT);
@@ -305,19 +336,19 @@ fn spawn_monitor_thread(
                     elapsed.as_secs(),
                 );
             }
-            Err(e) => {
-                finish_launch_history(
-                    &history,
-                    &working_dir,
-                    None,
-                    start_time.elapsed().as_secs(),
-                    None,
-                    false,
-                );
+            Err(ref e) => {
+                finish_launch_history(&history, &[], None, start_time.elapsed().as_secs(), None);
                 let _ = window.emit("log-error", format!("监控游戏进程时出错: {}", e));
                 let _ = window.emit("minecraft-error", format!("监控游戏进程时出错: {}", e));
             }
         }
+        if result.is_ok()
+            && let Some(marker) = history.marker
+        {
+            marker.finish();
+        }
+        drop(run_lock);
+        emit_process(&window, pid, &launch_ctx.version_id, "stopped");
     });
 }
 
@@ -375,15 +406,13 @@ fn wait_for_process_with_timeout(
     }
 }
 
-/// 到达提醒时间后继续等待，直到游戏退出才释放锁。
-fn wait_for_process_holding_lock(
+/// 到达提醒时间后继续等待。由调用者持锁直到历史写回完成。
+fn wait_for_game_exit(
     child: &mut Child,
     timeout: Duration,
-    run_lock: crate::services::instance::RunLocks,
     tick: impl FnMut(),
     on_timeout: impl FnOnce(),
 ) -> Result<ExitStatus, std::io::Error> {
-    let _run_lock = run_lock;
     match wait_for_process_with_timeout(child, timeout, tick)? {
         Some(status) => Ok(status),
         None => {
@@ -572,11 +601,10 @@ fn handle_process_exit(
 
     finish_launch_history(
         history,
-        working_dir,
+        output_lines,
         exit_code,
         runtime_secs,
         crash_report_name,
-        true,
     );
 
     let _ = window.emit("minecraft-exited", message);
@@ -681,8 +709,7 @@ fn attach_suggested_java(diagnosis: &mut crash_diagnosis::CrashDiagnosis, ctx: &
 mod tests {
     use super::{
         OutputCapture, choose_lower_java, exit_message, find_hs_err_log, find_new_crash_report,
-        is_client_shutdown_watchdog, redacted_args, wait_for_process_holding_lock,
-        wait_for_readers,
+        is_client_shutdown_watchdog, redacted_args, wait_for_game_exit, wait_for_readers,
     };
     use crate::services::launcher::java::{JavaArch, JavaCandidate};
     use crate::services::launcher::java_requirement::JavaRequirement;
@@ -863,7 +890,17 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
     }
 
     #[test]
-    fn test_run_lock_released_when_game_process_exits() {
+    fn normal_close_waits_for_last_monitor() {
+        let first = super::Monitor::start();
+        let second = super::Monitor::start();
+        drop(first);
+        assert!(super::monitoring());
+        drop(second);
+        assert!(!super::monitoring());
+    }
+
+    #[test]
+    fn test_run_lock_held_until_monitor_finishes() {
         let dir = tempfile::TempDir::new().unwrap();
         let lock_path = dir.path().join("run.lock");
         let lock =
@@ -884,17 +921,11 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
             .spawn()
             .unwrap();
 
-        let status = wait_for_process_holding_lock(
-            &mut child,
-            Duration::from_secs(10),
-            (lock, None),
-            || {},
-            || {},
-        )
-        .unwrap();
+        let status = wait_for_game_exit(&mut child, Duration::from_secs(10), || {}, || {}).unwrap();
         assert!(status.success());
 
-        // 运行锁要在 flush 日志、join 超时线程之前释放，否则关掉游戏后短时间内无法重开
+        assert!(crate::utils::file_lock::acquire(&lock_path, Duration::ZERO).is_err());
+        drop(lock);
         assert!(
             crate::utils::file_lock::acquire(&lock_path, Duration::from_millis(100)).is_ok(),
             "游戏进程已退出，运行锁仍被监控线程持有"
@@ -1016,10 +1047,9 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
             .spawn()
             .unwrap();
         let mut warned = false;
-        let status = wait_for_process_holding_lock(
+        let status = wait_for_game_exit(
             &mut child,
             Duration::ZERO,
-            (lock, None),
             || {},
             || {
                 warned = true;
@@ -1031,6 +1061,7 @@ java.lang.Error: Watchdog (Client shutdown from post-main)
         )
         .unwrap();
         assert!(warned && status.success());
+        drop(lock);
         assert!(crate::utils::file_lock::acquire(&path, wait).is_ok());
     }
 

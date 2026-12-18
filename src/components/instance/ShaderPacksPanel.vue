@@ -12,7 +12,7 @@ import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, shaderPackApi } from '../../services';
 import type { ShaderBackend, ShaderPackInfo, ShaderPackList, ShaderPackUpdate } from '../../types/events';
-import { formatFileSize, getErrorMessage } from '../../utils/format';
+import { formatFileSize, getErrorCode, getErrorMessage } from '../../utils/format';
 import { logError } from '../../utils/logger';
 
 const props = defineProps<{
@@ -305,17 +305,18 @@ async function checkUpdates() {
   const task = scope.begin();
   checking.value = true;
   try {
-    const found = await shaderPackApi.checkUpdates(task.instanceName);
+    const { updates: found, total, matched } = await shaderPackApi.checkUpdates(task.instanceName);
     if (!scope.isCurrent(task)) return;
     updates.value = found;
-    if (found.length === 0) {
-      notificationStore.success(t('shaderPacks.upToDate'), t('shaderPacks.upToDateHint'));
-    } else {
-      notificationStore.info(
-        t('shaderPacks.updateFound'),
-        t('shaderPacks.updateFoundHint', { count: found.length }, found.length),
-      );
-    }
+    notificationStore.info(
+      t('launch.updateResults'),
+      t('launch.updateStats', {
+        total,
+        current: matched - found.length,
+        available: found.length,
+        unknown: total - matched,
+      }),
+    );
   } catch (e) {
     if (!scope.isCurrent(task)) return;
     logError('Failed to check shader pack updates', e, 'ShaderPacksPanel');
@@ -334,7 +335,12 @@ async function updatePack(pack: ShaderPackInfo) {
   const task = scope.begin();
   updatingFile.value = pack.fileName;
   try {
-    const installed = await shaderPackApi.updateShaderPack(task.instanceName, pack.fileName, update.versionId);
+    const installed = await shaderPackApi.updateShaderPack(
+      task.instanceName,
+      pack.fileName,
+      update.versionId,
+      update.expectedSha1,
+    );
     if (!scope.isCurrent(task)) return;
     updates.value = updates.value.filter((item) => item.fileName !== pack.fileName);
     await loadPacks();
@@ -346,6 +352,10 @@ async function updatePack(pack: ShaderPackInfo) {
   } catch (e) {
     if (!scope.isCurrent(task)) return;
     logError('Failed to update shader pack', e, 'ShaderPacksPanel');
+    if (getErrorCode(e) === 'update_source_changed') {
+      updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
+      await loadPacks();
+    }
     notificationStore.error(t('shaderPacks.updateFailed'), getErrorMessage(e), true);
   } finally {
     if (scope.isCurrent(task)) {
@@ -369,13 +379,15 @@ async function updateAll() {
       // 切换实例后立刻停手，别把剩余更新写进另一个实例
       if (!scope.isCurrent(task)) break;
       try {
-        await shaderPackApi.updateShaderPack(task.instanceName, update.fileName, update.versionId);
+        await shaderPackApi.updateShaderPack(task.instanceName, update.fileName, update.versionId, update.expectedSha1);
         if (!scope.isCurrent(task)) break;
         succeeded += 1;
         updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
       } catch (e) {
         if (!scope.isCurrent(task)) break;
         failed += 1;
+        if (getErrorCode(e) === 'update_source_changed')
+          updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
         logError(`Failed to update ${update.fileName}`, e, 'ShaderPacksPanel');
       }
     }

@@ -25,6 +25,7 @@ export function useInstanceInfo() {
   function instanceMeta(instance: GameInstance) {
     return [
       versionLabel(instance),
+      instance.requiredBy?.length ? t('launch.baseVersion', { count: instance.requiredBy.length }) : '',
       instance.modCount ? t('home.modCount', { count: instance.modCount }, instance.modCount) : '',
       instance.autoMemoryMb ? t('home.autoMemory', { size: (instance.autoMemoryMb / 1024).toFixed(1) }) : '',
     ]

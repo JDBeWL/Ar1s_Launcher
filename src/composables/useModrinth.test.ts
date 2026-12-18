@@ -46,6 +46,31 @@ describe('useModrinth 搜索提交', () => {
     expect(browser.modpacks.value).toEqual([{ slug: 'fo', game_versions: [version], loaders: ['fabric'] }]);
   });
 
+  it('恢复搜索条件，失败与空列表分开，重试保留原页码', async () => {
+    const browser = useModrinth('modrinth', {
+      q: 'test',
+      page: 3,
+      loader: 'fabric',
+      gameVersion: '1.20.1',
+      category: 'magic',
+      sort: 'updated',
+    });
+    search.mockRejectedValueOnce(new Error('offline'));
+    await browser.searchModpacks();
+    expect(browser.searchFailed.value).toBe(true);
+    await browser.searchModpacks();
+    expect(browser.searchFailed.value).toBe(false);
+    expect(search).toHaveBeenLastCalledWith({
+      query: 'test',
+      offset: 24,
+      limit: 12,
+      loaders: ['fabric'],
+      gameVersions: ['1.20.1'],
+      categories: ['magic'],
+      sortBy: 'updated',
+    });
+  });
+
   it('输入搜索词不会自动发请求', async () => {
     const { modpackSearchQuery } = useModrinth();
 

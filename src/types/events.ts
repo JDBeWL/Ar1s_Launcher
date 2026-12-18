@@ -70,12 +70,18 @@ export interface MemoryStats {
 }
 
 export interface InstanceDeletionInfo {
+  target: string;
   worlds: number;
   backups: number;
   bytes: number;
 }
 
 // 对应后端 InstanceInfo，camelCase
+export interface UpdateReport<T> {
+  total: number;
+  matched: number;
+  updates: T[];
+}
 export interface GameInstance {
   id: string;
   name: string;
@@ -87,6 +93,9 @@ export interface GameInstance {
   gameVersion?: string;
   lastPlayed?: number;
   modCount?: number;
+  requiredBy?: string[];
+  isModpack?: boolean;
+  manualDownloads?: CfManualFile[];
   /** 整合包自带封面，没有时回退到加载器图标 */
   iconUrl?: string;
   /** 自动内存开启时，该实例启动预计分配的堆大小（MB） */
@@ -117,6 +126,7 @@ export interface ModInstallResult {
 
 /** 本地文件与它可更新的版本，fileName 带 .disabled 时表示更新后仍保持禁用 */
 export interface ModUpdate {
+  expectedSha1: string;
   fileName: string;
   versionId: string;
   projectId: string;
@@ -159,6 +169,7 @@ export interface InstalledResourcePack {
 
 /** 本地文件与它可更新的版本 */
 export interface ResourcePackUpdate {
+  expectedSha1: string;
   fileName: string;
   versionId: string;
   projectId: string;
@@ -208,6 +219,7 @@ export interface InstalledShaderPack {
 
 /** 本地文件与它可更新的版本 */
 export interface ShaderPackUpdate {
+  expectedSha1: string;
   fileName: string;
   versionId: string;
   projectId: string;
@@ -261,10 +273,11 @@ export interface LoaderVersionInfo {
 }
 
 export interface AvailableLoaders {
-  forge: boolean;
-  fabric: boolean;
-  quilt: boolean;
-  neoforge: boolean;
+  /** null 表示该来源查询失败，false 表示查询成功但没有适配版本。 */
+  forge: boolean | null;
+  fabric: boolean | null;
+  quilt: boolean | null;
+  neoforge: boolean | null;
 }
 
 export type ModLoaderType = 'None' | 'Forge' | 'Fabric' | 'Quilt' | 'NeoForge';
@@ -350,6 +363,8 @@ export interface LocalModpackPreview {
 export interface CfManualFile {
   name: string;
   url: string;
+  sha1?: string;
+  size?: number;
 }
 
 /** CurseForge 分类标签，对应后端 CfCategory */
@@ -432,6 +447,7 @@ export interface MicrosoftLoginResult {
 }
 
 export interface JavaCompatibilityResult {
+  downloadSupported: boolean;
   compatible: boolean;
   hardBlock: boolean;
   diagnostic: string;
@@ -552,7 +568,7 @@ export interface CrashReportText {
   truncated: boolean;
 }
 
-export type ContentTarget = 'latestLog' | 'logsFolder' | 'crashReportsFolder';
+export type ContentTarget = 'latestLog' | 'logsFolder' | 'crashReportsFolder' | 'modsFolder';
 
 export interface ScreenshotInfo {
   fileName: string;

@@ -296,11 +296,34 @@ pub(crate) fn preloaded_library_sources(path: &str, official_urls: Vec<String>) 
     download_sources::dedup_urls(urls)
 }
 
+pub(crate) fn legacy_preloads(mc_version: &str) -> [String; 3] {
+    let asm = if mc_version.starts_with("1.7") {
+        "5.0.3"
+    } else if ["1.8", "1.9", "1.10", "1.11"]
+        .iter()
+        .any(|prefix| mc_version.starts_with(prefix))
+    {
+        "5.0.4"
+    } else {
+        "5.2"
+    };
+    let lzma = if mc_version.starts_with("1.7") {
+        "lzma/lzma/0.0.1/lzma-0.0.1.jar"
+    } else {
+        "org/tukaani/xz/1.8/xz-1.8.jar"
+    };
+    [
+        "net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar".into(),
+        format!("org/ow2/asm/asm-all/{asm}/asm-all-{asm}.jar"),
+        lzma.into(),
+    ]
+}
+
 pub(crate) async fn download_launchwrapper_library(
     libraries_dir: &Path,
-    _mc_version: &str,
+    mc_version: &str,
 ) -> Result<(), LauncherError> {
-    let path = "net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar";
+    let path = &legacy_preloads(mc_version)[0];
     download_library(
         libraries_dir,
         path,
@@ -320,23 +343,11 @@ pub(crate) async fn download_asm_library(
     libraries_dir: &Path,
     mc_version: &str,
 ) -> Result<(), LauncherError> {
-    let version = if mc_version.starts_with("1.7") {
-        "5.0.3"
-    } else if mc_version.starts_with("1.8")
-        || mc_version.starts_with("1.9")
-        || mc_version.starts_with("1.10")
-        || mc_version.starts_with("1.11")
-    {
-        "5.0.4"
-    } else {
-        "5.2"
-    };
-
-    let path = format!("org/ow2/asm/asm-all/{}/asm-all-{}.jar", version, version);
+    let path = &legacy_preloads(mc_version)[1];
     download_library(
         libraries_dir,
-        &path,
-        preloaded_library_sources(&path, vec![format!("{}/{}", MAVEN_CENTRAL, path)]),
+        path,
+        preloaded_library_sources(path, vec![format!("{}/{}", MAVEN_CENTRAL, path)]),
         "ASM",
     )
     .await
@@ -346,11 +357,7 @@ pub(crate) async fn download_lzma_library(
     libraries_dir: &Path,
     mc_version: &str,
 ) -> Result<(), LauncherError> {
-    let path = if mc_version.starts_with("1.7") {
-        "lzma/lzma/0.0.1/lzma-0.0.1.jar"
-    } else {
-        "org/tukaani/xz/1.8/xz-1.8.jar"
-    };
+    let path = &legacy_preloads(mc_version)[2];
     download_library(
         libraries_dir,
         path,

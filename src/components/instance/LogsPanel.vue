@@ -11,7 +11,9 @@ import { copyText } from '../../utils/clipboard';
 import { formatFileSize, formatTimeAgo, getErrorMessage } from '../../utils/format';
 import { logError } from '../../utils/logger';
 
-const props = defineProps<{ instanceName: string }>();
+import { useGameProcesses } from '../../stores/gameProcesses';
+const games = useGameProcesses();
+const props = defineProps<{ instanceName: string; active?: boolean }>();
 const { t } = useI18n();
 const notificationStore = useNotificationStore();
 const scope = useInstanceScope(() => props.instanceName);
@@ -56,20 +58,41 @@ const OUTCOMES: Record<LaunchOutcome, { label: string; color: string }> = {
 
 const refreshing = computed(() => loadingLatest.value || loadingHistory.value || loadingCrashes.value);
 
-async function loadLatest() {
+let latestRequest = 0;
+watch(
+  () => props.active && subTab.value === 'latest' && games.isWaiting(props.instanceName),
+  (waiting, _, cleanup) => {
+    if (!waiting) return;
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending || loadingLatest.value) return;
+      pending = true;
+      try {
+        await loadLatest(true);
+      } finally {
+        pending = false;
+      }
+    }, 2500);
+    cleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
+
+async function loadLatest(silent = false) {
+  const request = ++latestRequest;
   const task = scope.begin();
-  loadingLatest.value = true;
-  latestError.value = '';
+  if (!silent) loadingLatest.value = true;
   try {
     const result = await logApi.getLatestLog(task.instanceName);
-    if (!scope.isCurrent(task)) return;
+    if (!scope.isCurrent(task) || request !== latestRequest) return;
+    latestError.value = '';
     latest.value = result;
   } catch (e) {
-    if (!scope.isCurrent(task)) return;
+    if (!scope.isCurrent(task) || request !== latestRequest || silent) return;
     logError('Failed to load latest log', e, 'LogsPanel');
     latestError.value = getErrorMessage(e);
   } finally {
-    if (scope.isCurrent(task)) loadingLatest.value = false;
+    if (scope.isCurrent(task) && request === latestRequest) loadingLatest.value = false;
   }
 }
 

@@ -466,7 +466,12 @@ onMounted(async () => {
       </v-card-text>
     </v-card>
 
-    <v-card variant="flat" color="surface-container" class="mb-4">
+    <v-card
+      v-if="catalogLoading || catalogError || downloadOptions.length"
+      variant="flat"
+      color="surface-container"
+      class="mb-4"
+    >
       <v-card-text class="pa-4">
         <div class="d-flex align-center mb-3">
           <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-download</v-icon>

@@ -2,8 +2,8 @@
 export default {
   nav: {
     launch: 'Launch',
-    download: 'Downloads',
-    addInstance: 'Add instance',
+    download: 'Vanilla',
+    addInstance: 'Install game',
     instanceList: 'Instances',
     settings: 'Settings',
     toggleSidebar: 'Toggle sidebar',

@@ -28,6 +28,7 @@ pub(super) struct InstallTargets {
 
 /// 待安装的包：压缩包本体 + 已经解析好的清单
 pub(super) struct ModpackPlan {
+    pub(super) cf_overrides: Option<String>,
     /// 展示用名称（Modrinth 项目名或清单里的 name）
     pub(super) display_name: String,
     /// 展示用版本号（Modrinth 版本号或清单里的 versionId）
@@ -57,6 +58,7 @@ pub(super) fn build_targets(
     }
 
     let game_dir = PathBuf::from(&config.game_dir);
+    file_utils::validate_java_root(&game_dir)?;
     let instance_dir = game_dir.join("versions").join(instance_name);
     let content_root = isolation::content_root(config, &game_dir, instance_name);
 
@@ -164,6 +166,7 @@ impl ModpackInstaller {
             display_name: modpack.title.clone(),
             version_label: selected_version.version_number.clone(),
             source: "modrinth",
+            cf_overrides: None,
             modpack_id: modpack.slug.clone(),
             icon_url: modpack.icon_url.clone(),
             loaders: selected_version.loaders.clone(),
@@ -260,6 +263,7 @@ impl ModpackInstaller {
             display_name: trimmed_or(&title, &manifest.name),
             version_label: trimmed_or(&manifest.version, &selected.display_name),
             source: "curseforge",
+            cf_overrides: manifest.overrides.clone(),
             modpack_id: options.modpack_id.clone(),
             icon_url,
             loaders: deps

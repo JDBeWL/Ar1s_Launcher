@@ -551,11 +551,7 @@ fn game_resource_pack_format(game_dir: &Path, instance_name: &str) -> Option<i64
         .join(instance_name)
         .join(format!("{}.json", instance_name));
     let json: Value = serde_json::from_str(&fs::read_to_string(json_path).ok()?).ok()?;
-    let jar_version = minecraft::find_jar_version(&json, game_dir).ok()?;
-    let jar_path = game_dir
-        .join("versions")
-        .join(&jar_version)
-        .join(format!("{}.jar", jar_version));
+    let (_, jar_path) = minecraft::client_jar(&json, game_dir).ok()?;
 
     let file = fs::File::open(jar_path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;

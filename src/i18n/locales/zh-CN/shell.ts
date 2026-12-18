@@ -2,8 +2,8 @@
 export default {
   nav: {
     launch: '启动游戏',
-    download: '版本下载',
-    addInstance: '添加实例',
+    download: '原版安装',
+    addInstance: '安装游戏',
     instanceList: '实例列表',
     settings: '设置',
     toggleSidebar: '切换侧边栏',

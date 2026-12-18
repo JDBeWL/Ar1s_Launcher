@@ -55,5 +55,6 @@ pub struct CrashReportText {
 pub enum ContentTarget {
     LatestLog,
     LogsFolder,
+    ModsFolder,
     CrashReportsFolder,
 }

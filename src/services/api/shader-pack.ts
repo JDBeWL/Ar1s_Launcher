@@ -1,4 +1,5 @@
 /** 光影包：本地目录管理 + Modrinth 搜索安装 */
+import type { UpdateReport } from '../../types/events';
 import { invokeCommand } from '../invoke';
 import type {
   InstalledShaderPack,
@@ -95,15 +96,21 @@ export const shaderPackApi = {
   },
 
   /** 用本地 zip 的 sha1 反查更新，已是最新的文件不会返回 */
-  async checkUpdates(instanceName: string): Promise<ShaderPackUpdate[]> {
-    return dedupedInvoke<ShaderPackUpdate[]>('check_modrinth_shader_pack_updates', { instanceName });
+  async checkUpdates(instanceName: string): Promise<UpdateReport<ShaderPackUpdate>> {
+    return dedupedInvoke<UpdateReport<ShaderPackUpdate>>('check_modrinth_shader_pack_updates', { instanceName });
   },
 
-  async updateShaderPack(instanceName: string, fileName: string, versionId: string): Promise<InstalledShaderPack> {
+  async updateShaderPack(
+    instanceName: string,
+    fileName: string,
+    versionId: string,
+    expectedSha1: string,
+  ): Promise<InstalledShaderPack> {
     return invokeLong<InstalledShaderPack>('update_modrinth_shader_pack', {
       instanceName,
       fileName,
       versionId,
+      expectedSha1,
     });
   },
 };

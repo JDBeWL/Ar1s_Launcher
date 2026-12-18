@@ -21,16 +21,31 @@ function cfCategoryTitle(slug: string, name: string): string {
   return translated === key ? name : translated;
 }
 
-export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth') {
+export function useModrinth(
+  source: MaybeRefOrGetter<ModpackSource> = 'modrinth',
+  initial: {
+    q?: string;
+    gameVersion?: string;
+    loader?: string;
+    category?: string;
+    sort?: string;
+    page?: number;
+  } = {},
+) {
   const sourceRef = computed(() => toValue(source));
-  const modpackSearchQuery = ref('');
-  const selectedGameVersion = ref<string | null>(null);
-  const selectedLoader = ref<string | null>(null);
-  const selectedCategory = ref<string | null>(null);
-  const sortBy = ref('relevance');
+  const modpackSearchQuery = ref(initial.q ?? '');
+  const selectedGameVersion = ref<string | null>(initial.gameVersion || null);
+  const selectedLoader = ref<string | null>(initial.loader || null);
+  const selectedCategory = ref<string | null>(initial.category || null);
+  const sortBy = ref(initial.sort || 'relevance');
+  const searchFailed = ref(false);
+  const gameVersionsFailed = ref(false);
+  const categoriesFailed = ref(false);
   const modpacks = ref<ModrinthModpack[]>([]);
   const loadingModpacks = ref(false);
-  const modpackCurrentPage = ref(1);
+  const modpackCurrentPage = ref(
+    initial.page && Number.isSafeInteger(initial.page) && initial.page > 0 ? initial.page : 1,
+  );
   const modpackItemsPerPage = 12;
   const modpackTotalHits = ref(0);
   const modpackInitialLoad = ref(true);
@@ -64,6 +79,7 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
 
   async function ensureCfCategories() {
     if (cfCategoryOptions.value.length > 0) return;
+    categoriesFailed.value = false;
     try {
       const list = await api.curseforge.getModpackCategories();
       cfCategoryOptions.value = list.map((category) => ({
@@ -71,6 +87,7 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
         value: category.slug,
       }));
     } catch (error) {
+      categoriesFailed.value = true;
       logError('Failed to fetch CurseForge categories', error, 'useModrinth');
     }
   }
@@ -90,6 +107,7 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
   });
 
   async function fetchGameVersions() {
+    gameVersionsFailed.value = false;
     try {
       const manifest = await api.version.getVersions();
       gameVersions.value = manifest.versions
@@ -97,6 +115,7 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
         .map((v) => v.id)
         .sort(compareVersionDesc);
     } catch (error) {
+      gameVersionsFailed.value = true;
       logError('Failed to fetch game versions for filter', error, 'useModrinth');
     }
   }
@@ -122,12 +141,16 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
       if (candidates.length) break;
     }
     const hits: ModrinthModpack[] = [];
+    let failed = false;
     for (let i = 0; i < candidates.length; i += 4) {
       if (seq !== modpackSearchSeq) return [];
       const batch = candidates.slice(i, i + 4);
       const results = await Promise.allSettled(batch.map((pack) => api.curseforge.getModpackVersions(pack.slug)));
       results.forEach((result, index) => {
-        if (result.status !== 'fulfilled') return;
+        if (result.status !== 'fulfilled') {
+          failed = true;
+          return;
+        }
         const files = result.value.filter(
           (file) =>
             file.game_versions.includes(version) &&
@@ -141,6 +164,7 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
           });
       });
     }
+    if (failed && !hits.length) throw new Error('Could not verify CurseForge candidates');
     return hits;
   }
 
@@ -148,6 +172,7 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
     const seq = ++modpackSearchSeq;
     cfPartialResults.value = false;
     loadingModpacks.value = true;
+    searchFailed.value = false;
 
     if (sourceRef.value === 'curseforge') {
       // 分类选项懒加载：不阻塞搜索，拉回来后下拉框自然更新
@@ -190,6 +215,7 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
       modpackInitialLoad.value = false;
     } catch (error) {
       if (seq !== modpackSearchSeq) return;
+      searchFailed.value = true;
       logError('Failed to search modpacks', error, 'useModrinth');
       modpacks.value = [];
       modpackTotalHits.value = 0;
@@ -215,12 +241,16 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
     if (!value) submitModpackSearch();
   });
 
-  watch([selectedGameVersion, selectedLoader, selectedCategory, sortBy], () => {
-    if (!modpackInitialLoad.value) {
-      modpackCurrentPage.value = 1;
-      searchModpacks();
-    }
-  });
+  watch(
+    [selectedGameVersion, selectedLoader, selectedCategory, sortBy],
+    () => {
+      if (!modpackInitialLoad.value || loadingModpacks.value) {
+        modpackCurrentPage.value = 1;
+        searchModpacks();
+      }
+    },
+    { flush: 'sync' },
+  );
 
   async function onModpackPageChange(page: number) {
     modpackCurrentPage.value = page;
@@ -235,6 +265,10 @@ export function useModrinth(source: MaybeRefOrGetter<ModpackSource> = 'modrinth'
     sortBy,
     modpacks,
     loadingModpacks,
+    searchFailed,
+    gameVersionsFailed,
+    categoriesFailed,
+    ensureCfCategories,
     modpackCurrentPage,
     modpackTotalHits,
     cfPartialResults,

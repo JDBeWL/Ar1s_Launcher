@@ -18,7 +18,7 @@ import { logError } from '../utils/logger';
 import type { GameInstance } from '../types/events';
 
 const { t } = useI18n();
-const { buttonLabel, buttonIcon } = useLaunchButton();
+const { buttonLabel, buttonIcon, isWaiting } = useLaunchButton();
 const { versionLabel } = useInstanceInfo();
 const router = useRouter();
 const accountRoute = '/settings?section=auth';
@@ -106,7 +106,7 @@ async function handleLaunch(name: string) {
   if (launchLoading.value || savingSelection.value) return;
   if (!authStore.isLoggedIn) {
     await selectInstance(name);
-    await router.push(accountRoute);
+    await router.push({ path: '/settings', query: { section: 'auth', resume: name } });
     return;
   }
   selectedInstance.value = name;
@@ -171,6 +171,20 @@ onUnmounted(() => window.removeEventListener('focus', refreshOnFocus));
             </h2>
             <div class="game-summary">
               <span><v-icon size="16">mdi-clock-outline</v-icon>{{ formatLastPlayed(current.lastPlayed) }}</span>
+              <router-link
+                v-if="current.manualDownloads?.length"
+                class="game-link"
+                :to="{ name: 'instance-detail', params: { name: current.name }, query: { from: 'home' } }"
+              >
+                <v-icon size="16">mdi-file-alert-outline</v-icon>
+                {{
+                  t(
+                    'installModpack.viewPending',
+                    { count: current.manualDownloads.length },
+                    current.manualDownloads.length,
+                  )
+                }}
+              </router-link>
               <span v-if="current.modCount"
                 ><v-icon size="16">mdi-puzzle-outline</v-icon
                 >{{ t('home.modCount', { count: current.modCount }, current.modCount) }}</span
@@ -183,14 +197,19 @@ onUnmounted(() => window.removeEventListener('focus', refreshOnFocus));
             <div class="launch-actions">
               <v-btn
                 v-if="authStore.isLoggedIn"
-                :prepend-icon="buttonIcon(current.name, activeInstance === current.name)"
                 class="hero-primary"
                 variant="flat"
-                :disabled="savingSelection || launchLoading"
+                :disabled="savingSelection || launchLoading || isWaiting(current.name)"
                 @click="handleLaunch(current.name)"
                 >{{ buttonLabel(current.name, activeInstance === current.name, 'home.launchGame') }}</v-btn
               >
-              <v-btn v-else :to="accountRoute" prepend-icon="mdi-account-outline" class="hero-primary" variant="flat">
+              <v-btn
+                v-else
+                @click="handleLaunch(current.name)"
+                prepend-icon="mdi-account-outline"
+                class="hero-primary"
+                variant="flat"
+              >
                 {{ accountAction }}
               </v-btn>
               <v-btn
@@ -293,7 +312,7 @@ onUnmounted(() => window.removeEventListener('focus', refreshOnFocus));
                 icon
                 variant="tonal"
                 color="primary"
-                :disabled="savingSelection || launchLoading"
+                :disabled="savingSelection || launchLoading || isWaiting(instance.name)"
                 :aria-label="`${authStore.isLoggedIn ? buttonLabel(instance.name, activeInstance === instance.name, 'home.launch') : accountAction} ${instance.name}`"
                 @click="handleLaunch(instance.name)"
               >

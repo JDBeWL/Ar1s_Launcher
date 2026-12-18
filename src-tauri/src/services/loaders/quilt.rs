@@ -231,7 +231,12 @@ fn base_java_version(game_dir: &Path, mc_version: &str) -> Option<u32> {
 fn asm_gap(profile: &Value, game_dir: &Path, mc_version: &str) -> Option<(String, u32, u32)> {
     let asm = profile_asm_version(profile)?;
     let ceiling = asm_class_ceiling(&asm)?;
-    let java = base_java_version(game_dir, mc_version)?;
+    let java = if crate::utils::minecraft::shared_core(profile).is_some() {
+        java_requirement::declared_major(profile)
+            .or_else(|| java_requirement::infer_java_for_version(mc_version))?
+    } else {
+        base_java_version(game_dir, mc_version)?
+    };
     let required = 44 + java;
 
     (ceiling < required).then_some((asm, ceiling, required))

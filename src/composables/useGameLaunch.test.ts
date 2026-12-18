@@ -67,6 +67,7 @@ vi.mock('../stores/authStore', () => ({
       return mocks.isLoggedIn;
     },
     init: mocks.init,
+    loadAuthStatus: async () => true,
     waitForUsername: async () => true,
     get authType() {
       return mocks.authType;
@@ -94,6 +95,45 @@ describe('useGameLaunch 文件修复', () => {
     mocks.checkJavaCompatibility.mockResolvedValue({ compatible: true });
     mocks.validateVersionFiles.mockResolvedValue(['missing.jar']);
     mocks.confirm.mockResolvedValue(true);
+  });
+
+  it('未登录也可以修复实例，补齐后复检，不启动游戏', async () => {
+    mocks.isLoggedIn = false;
+    mocks.validateVersionFiles.mockResolvedValueOnce(['client.jar']).mockResolvedValueOnce([]);
+    const { checkAndRepair, loading, repairTarget } = setup();
+    expect(await checkAndRepair('Sky')).toBe(true);
+    expect(mocks.init).not.toHaveBeenCalled();
+    expect(mocks.downloadVersion).toHaveBeenCalledWith('Sky', 'auto', 'background', expect.any(String), undefined);
+    expect(mocks.validateVersionFiles).toHaveBeenCalledTimes(2);
+    expect(mocks.success).toHaveBeenCalledWith('launch.repairDone', 'launch.verified');
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    expect(loading.value).toBe(false);
+    expect(repairTarget.value).toBeNull();
+  });
+
+  it('文件完整、拒绝修复和复检失败分别处理', async () => {
+    const { checkAndRepair } = setup();
+    mocks.validateVersionFiles.mockResolvedValueOnce([]);
+    expect(await checkAndRepair('A')).toBe(true);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce(false);
+    expect(await checkAndRepair('A')).toBe(false);
+    expect(mocks.downloadVersion).not.toHaveBeenCalled();
+    expect(await checkAndRepair('A')).toBe(false);
+    expect(mocks.error).toHaveBeenCalledWith('launch.repairFailed', 'launch.stillMissing', true);
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+  });
+
+  it('运行中的实例拒绝修复，独立修复期间禁止并发启动', async () => {
+    const { checkAndRepair, launchInstance } = setup();
+    useGameProcesses().update({ pid: 5, instance: 'A', state: 'running' });
+    expect(await checkAndRepair('A')).toBe(false);
+    expect(mocks.validateVersionFiles).not.toHaveBeenCalled();
+    const pending = checkAndRepair('B');
+    expect(await launchInstance('B')).toBe(false);
+    expect(await checkAndRepair('C')).toBe(false);
+    await pending;
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
   });
 
   it('立即启动先等待最后一次设置落盘，写失败后可以再试', async () => {
@@ -134,10 +174,40 @@ describe('useGameLaunch 文件修复', () => {
     expect(mocks.launchInstance).toHaveBeenCalledWith('A', 'jdk21', undefined);
   });
 
+  it('Java 确定不兼容时只突出推荐操作且不能固定当前路径', async () => {
+    mocks.checkJavaCompatibility.mockResolvedValue({
+      compatible: false,
+      hardBlock: true,
+      currentJavaVersion: 17,
+      currentJavaPath: 'jdk17',
+      recommendedJavaPath: 'jdk21',
+      recommendedJavaVersion: 21,
+    });
+    mocks.choice.mockResolvedValue(null);
+    await setup().launchInstance('A');
+    const options = mocks.choice.mock.calls[0][2];
+    expect(options.filter((o: { advanced: boolean }) => !o.advanced)).toEqual([
+      expect.objectContaining({ id: 'temp' }),
+    ]);
+    expect(options).not.toContainEqual(expect.objectContaining({ id: 'fixed' }));
+  });
+
+  it('不支持自动安装的平台只提供手动选择 Java', async () => {
+    mocks.checkJavaCompatibility.mockResolvedValue({ compatible: false, downloadSupported: false });
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    mocks.choice.mockResolvedValue(null);
+    await setup().launchInstance('A');
+    const choices = mocks.choice.mock.calls[0][2].map((item: { id: string }) => item.id);
+    expect(choices).toContain('manual');
+    expect(choices).not.toContain('download');
+    expect(mocks.catalog).not.toHaveBeenCalled();
+  });
+
   it('没有兼容 Java 时按允许范围下载，复查文件后继续启动', async () => {
     mocks.checkJavaCompatibility.mockResolvedValue({
       compatible: false,
       requiredJavaVersion: 18,
+      downloadSupported: true,
       recommendedMaxJavaVersion: 22,
     });
     mocks.validateVersionFiles.mockResolvedValue([]);
@@ -186,9 +256,10 @@ describe('useGameLaunch 文件修复', () => {
     mocks.confirm.mockResolvedValueOnce(false);
     expect(await launchInstance('A')).toBe(false);
     expect(await launchInstance('B')).toBe(true);
-    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(mocks.confirm).not.toHaveBeenCalled();
     games.update({ pid: 1, instance: 'A', state: 'running' });
     expect(games.waiting).toBeUndefined();
+    expect(await launchInstance('A')).toBe(false);
     expect(await launchInstance('A')).toBe(true);
     expect(mocks.confirm).toHaveBeenCalledTimes(2);
     games.update({ pid: 2, instance: 'A', state: 'running' });
@@ -347,7 +418,7 @@ describe('useGameLaunch 文件修复', () => {
   it('选择固定当前 Java 后写入实例设置并立即启动', async () => {
     mocks.checkJavaCompatibility.mockResolvedValue({
       compatible: false,
-      hardBlock: true,
+      hardBlock: false,
       diagnostic: '要求 Java 21',
       currentJavaVersion: 17,
       currentJavaPath: 'C:/jdk17/bin/java.exe',

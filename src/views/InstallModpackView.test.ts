@@ -2,7 +2,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const route = vi.hoisted(() => ({ query: {} as Record<string, string> }));
+const route = vi.hoisted(() => ({ query: {} as Record<string, string | undefined> }));
 const router = vi.hoisted(() => ({ back: vi.fn(), push: vi.fn() }));
 
 vi.mock('vue-router', () => ({
@@ -19,7 +19,8 @@ const services = vi.hoisted(() => ({
     installLocalModpack: vi.fn(),
     cancelModpackInstall: vi.fn(),
   },
-  instanceApi: { checkInstanceNameAvailable: vi.fn() },
+  instanceApi: { checkInstanceNameAvailable: vi.fn(), checkManualDownloads: vi.fn() },
+  logApi: { openContent: vi.fn() },
   versionApi: {
     validateVersionFiles: vi.fn(),
     downloadVersion: vi.fn(),
@@ -112,7 +113,103 @@ describe('InstallModpackView', () => {
       expect.any(String),
     );
     expect(services.versionApi.validateVersionFiles).toHaveBeenCalledWith('Integrated Pack');
-    expect(router.push).toHaveBeenCalledWith('/instance-manager');
+    expect(router.push).toHaveBeenCalledWith({ name: 'instance-detail', params: { name: 'Integrated Pack' } });
+  });
+
+  it.each([{ loader: 'fabric' }, { gameVersion: '1.20.1' }, { loader: 'Fabric', gameVersion: '1.20.1' }])(
+    '优先选择与筛选条件匹配的单个文件 %o',
+    async (filters) => {
+      route.query = { projectId: 'proj', title: 'Sky', ...filters };
+      services.modpackApi.getModrinthModpackVersions.mockResolvedValue(VERSIONS);
+      const w = mountComponent(InstallModpackView);
+      await settle();
+      await w.get('.install-btn').trigger('click');
+      await settle();
+      expect(services.modpackApi.installModrinthModpack).toHaveBeenCalledWith(
+        expect.objectContaining({ version_id: 'fabric-2' }),
+        expect.any(String),
+      );
+      w.unmount();
+    },
+  );
+
+  it('未标注加载器的整合包按清单安装', async () => {
+    route.query = { projectId: 'proj', title: 'Sky', gameVersion: '1.7.10' };
+    services.modpackApi.getModrinthModpackVersions.mockResolvedValue([
+      makeVersion({ loaders: [], game_versions: ['1.7.10'] }),
+    ]);
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    expect(w.get('.install-btn').attributes('disabled')).toBeUndefined();
+    await w.get('.install-btn').trigger('click');
+    await settle();
+    expect(services.modpackApi.installModrinthModpack).toHaveBeenCalledWith(
+      expect.objectContaining({ version_id: 'version-id' }),
+      expect.any(String),
+    );
+    w.unmount();
+  });
+
+  it('两个条件各有匹配但没有共同文件时不默认安装其他版本', async () => {
+    route.query = { projectId: 'proj', title: 'Sky', loader: 'fabric', gameVersion: '1.19.2', source: 'curseforge' };
+    services.curseforgeApi.getModpackVersions.mockResolvedValue(VERSIONS);
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    expect(w.get('[data-testid="filter-mismatch"]').text()).toContain('1.19.2 · fabric');
+    expect(w.get('.install-btn').attributes('disabled')).toBeDefined();
+    expect(services.curseforgeApi.installModpack).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it('获取整合包版本失败时展示重试，重试成功后可以安装', async () => {
+    route.query = { projectId: 'proj', title: 'Sky' };
+    services.modpackApi.getModrinthModpackVersions
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(VERSIONS);
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    expect(w.text()).not.toContain('无可用版本');
+    await w
+      .findAll('button')
+      .find((b) => b.text().includes('重试'))!
+      .trigger('click');
+    await settle();
+    expect(w.get('.install-btn').attributes('disabled')).toBeUndefined();
+    w.unmount();
+  });
+
+  it('手动下载文件复查通过后才进入游戏文件校验', async () => {
+    route.query = { projectId: 'proj', title: 'Sky', source: 'curseforge' };
+    const pending = [{ name: 'demo.jar', url: 'https://www.curseforge.com/projects/1/files/2' }];
+    services.curseforgeApi.getModpackVersions.mockResolvedValue(VERSIONS);
+    services.curseforgeApi.installModpack.mockResolvedValue(pending);
+    services.instanceApi.checkManualDownloads.mockResolvedValueOnce(pending).mockResolvedValueOnce([]);
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    await w.get('.install-btn').trigger('click');
+    await settle();
+    expect(w.text()).not.toContain('100%');
+    await w
+      .findAll('button')
+      .find((b) => b.text().includes('打开 mods'))!
+      .trigger('click');
+    expect(services.logApi.openContent).toHaveBeenCalledWith('Sky', 'modsFolder');
+    const check = () =>
+      w
+        .findAll('button')
+        .find((b) => b.text().includes('重新检查文件'))!
+        .trigger('click');
+    await check();
+    await settle();
+    expect(services.instanceApi.checkManualDownloads).toHaveBeenCalledWith('Sky', {});
+    expect(services.versionApi.validateVersionFiles).not.toHaveBeenCalled();
+    expect(w.text()).toContain('demo.jar');
+    expect(router.push).not.toHaveBeenCalled();
+    await check();
+    await settle();
+    expect(services.versionApi.validateVersionFiles).toHaveBeenCalledWith('Sky');
+    expect(router.push).toHaveBeenCalledWith({ name: 'instance-detail', params: { name: 'Sky' } });
+    w.unmount();
   });
 
   it('整合包补全使用独立的取消通道', async () => {
@@ -124,6 +221,27 @@ describe('InstallModpackView', () => {
     await wrapper.find('.install-btn').trigger('click');
     await settle();
     expect(services.versionApi.downloadVersion.mock.calls[0]?.[2]).toBe('pack');
+  });
+
+  it('补齐后仍有缺失文件时停留在当前页并允许重试', async () => {
+    route.query = { projectId: 'proj', title: 'Sky' };
+    services.modpackApi.getModrinthModpackVersions.mockResolvedValue(VERSIONS);
+    services.versionApi.validateVersionFiles
+      .mockResolvedValueOnce(['client.jar'])
+      .mockResolvedValueOnce(['client.jar']);
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    await w.get('.install-btn').trigger('click');
+    await settle();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(w.text()).toContain('自动补齐未完成');
+    await w
+      .findAll('button')
+      .find((b) => b.text().includes('重试补齐'))!
+      .trigger('click');
+    await settle();
+    expect(router.push).toHaveBeenCalledWith({ name: 'instance-detail', params: { name: 'Sky' } });
+    w.unmount();
   });
 
   it('安装失败时提示错误，停留在当前页面', async () => {

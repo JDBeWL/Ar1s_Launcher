@@ -30,6 +30,7 @@ pub struct InstalledResourcePack {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourcePackUpdate {
+    pub expected_sha1: String,
     pub file_name: String,
     pub version_id: String,
     pub project_id: String,
@@ -150,11 +151,16 @@ impl ResourcePackInstaller {
     pub async fn check_updates(
         &self,
         instance_name: String,
-    ) -> Result<Vec<ResourcePackUpdate>, LauncherError> {
+    ) -> Result<crate::models::UpdateReport<ResourcePackUpdate>, LauncherError> {
         let context = resolve_context(&instance_name).await?;
         let files = list_local_packs(&context.packs_dir);
-        if files.is_empty() {
-            return Ok(Vec::new());
+        let total = files.len();
+        if total == 0 {
+            return Ok(crate::models::UpdateReport {
+                total,
+                matched: 0,
+                updates: Vec::new(),
+            });
         }
 
         // 并行分片算哈希：串行循环只用得上一个核；指纹没变的文件沿用上次结论
@@ -172,11 +178,13 @@ impl ResourcePackInstaller {
             )
             .await?;
 
+        let mut matched = 0;
         let mut updates = Vec::new();
         for (hash, version) in versions {
             let Some(file_name) = by_hash.get(&hash) else {
                 continue;
             };
+            matched += 1;
             let already_latest = version
                 .files
                 .iter()
@@ -185,6 +193,7 @@ impl ResourcePackInstaller {
                 continue;
             }
             updates.push(ResourcePackUpdate {
+                expected_sha1: hash,
                 file_name: file_name.clone(),
                 version_id: version.id,
                 project_id: version.project_id,
@@ -193,7 +202,11 @@ impl ResourcePackInstaller {
         }
 
         updates.sort_by(|a, b| a.file_name.cmp(&b.file_name));
-        Ok(updates)
+        Ok(crate::models::UpdateReport {
+            total,
+            matched,
+            updates,
+        })
     }
 
     pub async fn update(
@@ -201,6 +214,7 @@ impl ResourcePackInstaller {
         instance_name: String,
         file_name: String,
         version_id: String,
+        expected_sha1: String,
     ) -> Result<InstalledResourcePack, LauncherError> {
         let context = resolve_context(&instance_name).await?;
         fs::create_dir_all(&context.packs_dir)?;
@@ -237,9 +251,13 @@ impl ResourcePackInstaller {
                 "下载期间游戏目录或隔离设置已变更".into(),
             ));
         }
-        file_utils::commit_pack_update(&old_path, &staged_path, &final_path, || {
-            crate::services::resourcepack::rename_selection(&root, &file_name, &staged_name)
-        })?;
+        file_utils::commit_pack_update(
+            &old_path,
+            &staged_path,
+            &final_path,
+            &expected_sha1,
+            || crate::services::resourcepack::rename_selection(&root, &file_name, &staged_name),
+        )?;
 
         info!("资源包更新: {} -> {}", file_name, staged_name);
 

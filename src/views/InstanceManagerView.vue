@@ -26,10 +26,10 @@ const {
   activeInstance,
   loading: launchBusy,
   launchInstance: startInstance,
-} = useGameLaunch(() => void router.push('/settings?section=auth'));
+} = useGameLaunch((name) => void router.push({ path: '/settings', query: { section: 'auth', resume: name } }));
 const { exportDiagnostics } = useDiagnosticsExport();
 const { t } = useI18n();
-const { buttonLabel, buttonIcon } = useLaunchButton();
+const { buttonLabel, buttonIcon, isWaiting } = useLaunchButton();
 const { instanceMeta, filterInstances } = useInstanceInfo();
 
 const loadFailed = ref(false);
@@ -162,19 +162,25 @@ async function openDeleteDialog(instance: GameInstance) {
 }
 
 const deleteConfirmed = computed(() => {
-  return !loadingDeletionInfo.value && deleteConfirmName.value === currentInstance.value?.name;
+  return (
+    !!deletionInfo.value?.target &&
+    !loadingDeletionInfo.value &&
+    deleteConfirmName.value === currentInstance.value?.name
+  );
 });
 
 async function deleteInstance() {
-  if (!currentInstance.value || !deleteConfirmed.value) return;
+  if (!currentInstance.value || !deletionInfo.value || !deleteConfirmed.value) return;
 
   try {
-    await instanceApi.deleteInstance(currentInstance.value.name);
+    await instanceApi.deleteInstance(currentInstance.value.name, deletionInfo.value.target);
     deleteDialog.value = false;
     notificationStore.success(t('instanceManager.deleteSuccess'));
     await loadInstances();
   } catch (error) {
     logError('Failed to delete instance', error, 'InstanceManagerView');
+    deleteDialog.value = false;
+    await loadInstances();
     notificationStore.error(t('instanceManager.deleteFailed'), getErrorMessage(error));
   }
 }
@@ -327,7 +333,7 @@ onUnmounted(() => {
             variant="tonal"
             color="primary"
             size="small"
-            :disabled="launchBusy"
+            :disabled="launchBusy || isWaiting(instance.name)"
             :aria-label="`${buttonLabel(instance.name, activeInstance === instance.name)} ${instance.name}`"
             @click="launchInstance(instance)"
           >

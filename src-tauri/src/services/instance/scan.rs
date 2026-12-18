@@ -52,7 +52,9 @@ pub async fn get_instance_info(instance_name: &str) -> Result<InstanceInfo, Laun
 
 /// instance.json 里记录的整合包元数据
 pub(super) struct InstanceMetadata {
+    is_modpack: bool,
     minecraft: String,
+    manual_downloads: Vec<crate::services::curseforge::CfManualFile>,
     loader: Option<String>,
     icon_url: Option<String>,
 }
@@ -63,7 +65,7 @@ pub(super) fn read_instance_metadata(instance_dir: &Path) -> Option<InstanceMeta
         return None;
     }
     let content = fs::read_to_string(&meta_path).ok()?;
-    let json: Value = serde_json::from_str(&content).ok()?;
+    let mut json: Value = serde_json::from_str(&content).ok()?;
 
     let mc_version = json["minecraft"]
         .as_str()
@@ -71,7 +73,10 @@ pub(super) fn read_instance_metadata(instance_dir: &Path) -> Option<InstanceMeta
         .map(String::from)?;
 
     Some(InstanceMetadata {
+        is_modpack: json["type"] == "modpack" || json["modpack_id"].is_string(),
         minecraft: mc_version,
+        manual_downloads: serde_json::from_value(json["manual_downloads"].take())
+            .unwrap_or_default(),
         loader: json["loader"].as_str().map(String::from),
         icon_url: json["icon_url"].as_str().map(String::from),
     })
@@ -143,6 +148,9 @@ pub(crate) fn find_real_minecraft_version(
             return None;
         }
         let dir = crate::utils::file_utils::version_dir(versions, &current).ok()?;
+        if let Some(mc) = crate::utils::minecraft::shared_core(&profile) {
+            return Some(mc.to_owned());
+        }
         if let Some(mc) = parse_fml_arguments(&profile)
             .2
             .or_else(|| parse_patches(&profile).2)
@@ -210,6 +218,7 @@ pub(super) fn get_instances_filtered_sync(
         .unwrap_or_default();
 
     // 关闭隔离时所有实例共用根目录的 mods：20 个实例 × 500 个模组 = 1 万次完全重复的遍历
+    let mut dependencies: HashMap<String, Vec<String>> = HashMap::new();
     let mut mod_count_cache: HashMap<PathBuf, Option<u32>> = HashMap::new();
 
     if let Ok(entries) = fs::read_dir(versions_dir) {
@@ -231,6 +240,22 @@ pub(super) fn get_instances_filtered_sync(
                         .as_ref()
                         .and_then(|c| serde_json::from_str::<Value>(c).ok());
 
+                    if only.is_none()
+                        && let Some(profile) = &json_value
+                        && crate::utils::minecraft::shared_core(profile).is_none()
+                    {
+                        for key in ["inheritsFrom", "jar"] {
+                            if let Some(parent) = profile[key].as_str()
+                                && !parent.eq_ignore_ascii_case(&name)
+                            {
+                                let users =
+                                    dependencies.entry(parent.to_ascii_lowercase()).or_default();
+                                if users.last() != Some(&name) {
+                                    users.push(name.clone());
+                                }
+                            }
+                        }
+                    }
                     let version_id = json_value
                         .as_ref()
                         .and_then(|v| v["id"].as_str().map(String::from))
@@ -269,7 +294,11 @@ pub(super) fn get_instances_filtered_sync(
                         }
                     }
 
-                    if let Some(meta) = read_instance_metadata(&path) {
+                    let mut manual_downloads = Vec::new();
+                    let metadata = read_instance_metadata(&path);
+                    let is_modpack = metadata.as_ref().is_some_and(|m| m.is_modpack);
+                    if let Some(meta) = metadata {
+                        manual_downloads = meta.manual_downloads;
                         if icon_url.is_none() {
                             icon_url = meta.icon_url;
                         }
@@ -395,11 +424,20 @@ pub(super) fn get_instances_filtered_sync(
                         game_version,
                         last_played,
                         mod_count,
+                        manual_downloads,
                         icon_url,
                         auto_memory_mb,
+                        is_modpack,
+                        required_by: Vec::new(),
                     });
                 }
             }
+        }
+    }
+    for instance in &mut instances {
+        if let Some(names) = dependencies.get(&instance.name.to_ascii_lowercase()) {
+            instance.required_by = names.clone();
+            instance.required_by.sort();
         }
     }
     Ok(instances)

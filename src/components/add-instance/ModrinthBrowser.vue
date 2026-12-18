@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CatalogSearch from '../CatalogSearch.vue';
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useModrinth } from '../../composables/useModrinth';
 import { curseforgeApi } from '../../services';
@@ -12,6 +12,8 @@ import ModpackCard from './ModpackCard.vue';
 const source = defineModel<'modrinth' | 'curseforge'>('source', { required: true });
 
 const router = useRouter();
+const { query } = useRoute();
+const readFilter = (key: string) => (typeof query[key] === 'string' ? query[key] : undefined);
 const { t } = useI18n();
 const selectedModpack = ref<ModrinthModpack | null>(null);
 
@@ -23,6 +25,10 @@ const {
   sortBy,
   modpacks,
   loadingModpacks,
+  searchFailed,
+  gameVersionsFailed,
+  categoriesFailed,
+  ensureCfCategories,
   modpackCurrentPage,
   modpackTotalHits,
   cfPartialResults,
@@ -36,7 +42,14 @@ const {
   searchModpacks,
   submitModpackSearch,
   onModpackPageChange,
-} = useModrinth(() => source.value);
+} = useModrinth(() => source.value, {
+  q: readFilter('q'),
+  category: readFilter('category'),
+  gameVersion: readFilter('gameVersion'),
+  loader: readFilter('loader'),
+  sort: readFilter('sort'),
+  page: Number(readFilter('page')),
+});
 
 function onSearchEnter(event: KeyboardEvent) {
   // 中文输入法选词时的回车不是提交搜索
@@ -63,15 +76,10 @@ async function installFromDirectRef() {
   resolvingDirectRef.value = true;
   directRefError.value = '';
   try {
-    const resolved = await curseforgeApi.resolveModpackRef(directRefInput.value);
-    router.push({
-      path: '/install-modpack',
-      query: {
-        projectId: resolved.projectId,
-        title: resolved.title,
-        source: 'curseforge',
-      },
-    });
+    const input = directRefInput.value;
+    const resolved = await curseforgeApi.resolveModpackRef(input);
+    if (input !== directRefInput.value || router.currentRoute.value.path !== '/add-instance') return;
+    await openInstall(resolved.projectId, resolved.title);
   } catch (error) {
     directRefError.value = String(error);
     logError('Failed to resolve CurseForge modpack ref', error, 'ModrinthBrowser');
@@ -96,17 +104,30 @@ watch(
   },
 );
 
-function selectModpack(modpack: ModrinthModpack) {
-  selectedModpack.value = modpack;
-  router.push({
-    path: '/install-modpack',
+async function openInstall(projectId: string, title: string) {
+  const filters = {
+    source: source.value,
+    gameVersion: selectedGameVersion.value || undefined,
+    loader: selectedLoader.value || undefined,
+  };
+  // 在进入安装页前保存这一条历史记录，返回时按原条件和页码重新查询。
+  await router.replace({
+    path: '/add-instance',
     query: {
-      projectId: modpack.slug,
-      title: modpack.title,
-      source: source.value,
-      ...(cfPartialResults.value && { gameVersion: selectedGameVersion.value, loader: selectedLoader.value }),
+      tab: 'online',
+      ...filters,
+      q: modpackSearchQuery.value || undefined,
+      category: selectedCategory.value || undefined,
+      sort: sortBy.value,
+      page: modpackCurrentPage.value,
     },
   });
+  await router.push({ path: '/install-modpack', query: { projectId, title, ...filters } });
+}
+
+function selectModpack(modpack: ModrinthModpack) {
+  selectedModpack.value = modpack;
+  void openInstall(modpack.slug, modpack.title);
 }
 
 onMounted(async () => {
@@ -126,6 +147,20 @@ onMounted(async () => {
       @enter="onSearchEnter"
       @submit="submitModpackSearch"
     />
+    <v-alert v-if="gameVersionsFailed" type="warning" variant="tonal" density="compact" class="mb-3">
+      {{ t('customInstall.versionsFailed') }}
+      <v-btn size="small" variant="text" @click="fetchGameVersions">{{ t('common.retry') }}</v-btn>
+    </v-alert>
+    <v-alert
+      v-if="source === 'curseforge' && categoriesFailed"
+      type="warning"
+      variant="tonal"
+      density="compact"
+      class="mb-3"
+    >
+      {{ t('modpackBrowser.categoriesFailed') }}
+      <v-btn size="small" variant="text" @click="ensureCfCategories">{{ t('common.retry') }}</v-btn>
+    </v-alert>
     <div class="pack-filters">
       <v-select
         v-model="selectedGameVersion"
@@ -179,6 +214,10 @@ onMounted(async () => {
       <div class="text-body-medium text-on-surface-variant mt-4">{{ t('modpackBrowser.searching') }}</div>
     </div>
 
+    <v-alert v-else-if="searchFailed && !directRefInput" type="error" variant="tonal">
+      {{ t('modpackBrowser.searchFailed') }}
+      <v-btn size="small" variant="text" @click="searchModpacks">{{ t('common.retry') }}</v-btn>
+    </v-alert>
     <div v-else-if="modpacks.length === 0 && !directRefInput" class="text-center py-12">
       <v-avatar size="80" color="surface-container-high" class="mb-4">
         <v-icon size="40" color="on-surface-variant">mdi-package-variant</v-icon>

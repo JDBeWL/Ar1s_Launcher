@@ -186,11 +186,15 @@ pub struct CfCategory {
 }
 
 /// 解析不到直链的文件：受限或上游缺失，提示用户手动下载
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CfManualFile {
     pub name: String,
     pub url: String,
+    #[serde(default)]
+    pub sha1: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 /// 由链接/slug/数字 ID 解析出的项目引用。
@@ -702,7 +706,12 @@ fn manual_file(file: &CfFile, body: &Value) -> CfManualFile {
                 file.project_id, file.id
             )
         });
-    CfManualFile { name, url }
+    CfManualFile {
+        name,
+        url,
+        sha1: file.sha1.clone(),
+        size: file.file_length,
+    }
 }
 
 /// cfwidget GET；path 是数字 ID 或 `minecraft/{modpacks|mc-mods}/{slug}` 形式。

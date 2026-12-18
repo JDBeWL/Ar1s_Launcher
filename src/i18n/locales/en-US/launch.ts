@@ -1,6 +1,18 @@
 /** Game launch, crash diagnostics and global error reporting */
 export default {
   launch: {
+    moreOptions: 'More options',
+    pending: 'Ready to launch {name}. Confirm your account or enter a player name to continue.',
+    resume: 'Continue launch',
+    baseVersion: 'Base for {count} instance(s)',
+    requiredBy: 'Required by {names}. Renaming and deleting this version are unavailable.',
+    updateRisk: 'Updating mods may break this pack. You can export it first. Back up saves separately.',
+    backup: 'Export pack first',
+    updateAnyway: 'Continue update',
+    needLoader:
+      'No supported loader detected. Create an instance with Forge, NeoForge, Fabric or Quilt to install or update mods online.',
+    updateResults: 'Modrinth update check',
+    updateStats: 'Scanned {total} files. Current {current}, updates {available}, unconfirmed {unknown}.',
     nameSaveFailed: 'Could not save your player name. Enter it again in account settings.',
     busy: 'Launching',
     again: 'Launch again',
@@ -23,9 +35,14 @@ export default {
     missingFilesTitle: 'Missing or damaged files',
     missingFilesContent:
       '{count} game file is missing or damaged. Repair it now? | {count} game files are missing or damaged. Repair them now?',
+    repair: 'Repair instance',
+    repairConfirm:
+      'Found {count} missing or damaged game files in {name}. Repair and verify them? Your mods, worlds and settings will stay unchanged.',
+    verified: 'Game files verified for {name}',
+    closeBeforeRepair: 'Close the running game for {name} before repairing it.',
     repairDone: 'Repair complete',
     repairDoneHint: 'Files verified. Resuming launch.',
-    stillMissing: 'Launch stopped because {count} files still failed verification after repair.',
+    stillMissing: '{count} game files still failed verification after repair.',
     repairFailed: 'Repair failed',
     starting: 'Minecraft is starting',
     launchFailed: 'Launch failed',
@@ -37,7 +54,7 @@ export default {
       'The current Java cannot run this instance. The backend reported:\n\n{diagnostic}\n\nHow would you like to proceed?',
     javaMismatch:
       'The current Java ({current}) does not meet the requirement of Minecraft {instance} (needs {required}).{note}\n\nHow would you like to proceed?',
-    useTempJava: 'Use Java {version} for now',
+    useTempJava: 'Launch once with Java {version}',
     enableAutoMatch: 'Enable auto-match',
     chooseManualJava: 'Choose Java manually',
     fixCurrentJava: 'Always use Java {version} for this instance',

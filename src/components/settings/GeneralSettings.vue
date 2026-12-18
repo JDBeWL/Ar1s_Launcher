@@ -30,8 +30,10 @@ const downloadMirrorOptions = computed(() => [
   { title: t('settings.general.mirrorMirror'), value: 'mirror' },
 ]);
 
-const gameLanguage = ref('zh_cn');
-const gameLanguages = [
+const gameLanguage = ref('keep');
+const gameLanguages = computed(() => [
+  { title: t('settings.general.keepLanguage'), value: 'keep' },
+  { title: t('settings.general.followLanguage'), value: 'launcher' },
   { title: '简体中文', value: 'zh_cn' },
   { title: '繁體中文', value: 'zh_tw' },
   { title: 'English (US)', value: 'en_us' },
@@ -44,7 +46,7 @@ const gameLanguages = [
   { title: 'Italiano', value: 'it_it' },
   { title: 'Português (BR)', value: 'pt_br' },
   { title: 'Русский', value: 'ru_ru' },
-];
+]);
 
 let unlistenGameDirChanged: UnlistenFn | null = null;
 

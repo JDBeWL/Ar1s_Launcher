@@ -66,7 +66,7 @@ describe('ModsPanel', () => {
     services.configApi.loadConfigKey.mockResolvedValue('true');
     services.instanceApi.getMods.mockResolvedValue(MODS.map((mod) => ({ ...mod })));
     services.instanceApi.setModEnabled.mockResolvedValue(undefined);
-    services.modApi.checkModUpdates.mockResolvedValue([]);
+    services.modApi.checkModUpdates.mockResolvedValue({ total: 2, matched: 0, updates: [] });
     services.modApi.updateMod.mockResolvedValue({
       versionId: 'sodium-new',
       projectId: 'sodium',
@@ -92,9 +92,11 @@ describe('ModsPanel', () => {
     await settle();
     expect(services.instanceApi.getMods).toHaveBeenCalledWith('Custom Pack');
     expect(services.modApi.checkModUpdates).not.toHaveBeenCalled();
-    services.modApi.checkModUpdates.mockResolvedValue([
-      { fileName: 'sodium.jar', versionId: 'new', projectId: 'sodium', versionNumber: '0.6.0' },
-    ]);
+    services.modApi.checkModUpdates.mockResolvedValue({
+      total: 2,
+      matched: 1,
+      updates: [{ fileName: 'sodium.jar', versionId: 'new', projectId: 'sodium', versionNumber: '0.6.0' }],
+    });
     await wrapper
       .findAll('button')
       .find((button) => button.text().includes('检查更新'))!
@@ -137,14 +139,19 @@ describe('ModsPanel', () => {
   });
 
   it('启停后仍保留更新标记，全部更新使用改名后的文件', async () => {
-    services.modApi.checkModUpdates.mockResolvedValue([
-      {
-        fileName: 'sodium.jar',
-        versionId: 'sodium-new',
-        projectId: 'sodium',
-        versionNumber: '0.6.0',
-      },
-    ]);
+    services.modApi.checkModUpdates.mockResolvedValue({
+      total: 2,
+      matched: 1,
+      updates: [
+        {
+          fileName: 'sodium.jar',
+          versionId: 'sodium-new',
+          expectedSha1: 'source-hash',
+          projectId: 'sodium',
+          versionNumber: '0.6.0',
+        },
+      ],
+    });
     const wrapper = mountPanel();
     await settle();
 
@@ -163,18 +170,28 @@ describe('ModsPanel', () => {
     await updateAllButton.trigger('click');
     await settle();
 
-    expect(services.modApi.updateMod).toHaveBeenCalledWith('Test Instance', 'sodium.jar.disabled', 'sodium-new');
+    expect(services.modApi.updateMod).toHaveBeenCalledWith(
+      'Test Instance',
+      'sodium.jar.disabled',
+      'sodium-new',
+      'source-hash',
+    );
   });
 
   it('更新单个模组期间禁用该模组的启停和删除', async () => {
-    services.modApi.checkModUpdates.mockResolvedValue([
-      {
-        fileName: 'sodium.jar',
-        versionId: 'sodium-new',
-        projectId: 'sodium',
-        versionNumber: '0.6.0',
-      },
-    ]);
+    services.modApi.checkModUpdates.mockResolvedValue({
+      total: 2,
+      matched: 1,
+      updates: [
+        {
+          fileName: 'sodium.jar',
+          versionId: 'sodium-new',
+          expectedSha1: 'source-hash',
+          projectId: 'sodium',
+          versionNumber: '0.6.0',
+        },
+      ],
+    });
     let finishUpdate!: () => void;
     services.modApi.updateMod.mockImplementationOnce(
       () =>
@@ -208,6 +225,48 @@ describe('ModsPanel', () => {
     await settle();
   });
 
+  it('网络错误允许重试，文件变更则移除过期结果并刷新', async () => {
+    services.modApi.checkModUpdates.mockResolvedValue({
+      total: 2,
+      matched: 1,
+      updates: [
+        { fileName: 'sodium.jar', expectedSha1: 'old', versionId: 'new', projectId: 'sodium', versionNumber: '0.6.0' },
+      ],
+    });
+    services.modApi.updateMod
+      .mockRejectedValueOnce({ code: 'http' })
+      .mockRejectedValueOnce({ code: 'update_source_changed' });
+    const wrapper = mountPanel();
+    try {
+      await settle();
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text().includes('检查更新'))!
+        .trigger('click');
+      await settle();
+      const selector = 'button[aria-label="更新 Sodium"]';
+      await wrapper.get(selector).trigger('click');
+      await settle();
+      await wrapper.get(selector).trigger('click');
+      await settle();
+      expect(wrapper.find(selector).exists()).toBe(false);
+      expect(services.instanceApi.getMods).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('原版保留本地模组列表，提前禁用不支持的在线操作', async () => {
+    const wrapper = mountPanel();
+    await wrapper.setProps({ loader: 'None' });
+    await settle();
+    expect(wrapper.text()).toContain('未检测到受支持的模组加载器');
+    expect(wrapper.text()).toContain('Sodium');
+    for (const icon of ['mdi-plus', 'mdi-update']) {
+      expect(wrapper.get('.' + icon).element.closest('button')?.disabled).toBe(true);
+    }
+    wrapper.unmount();
+  });
   it('搜索框按名称过滤列表', async () => {
     const wrapper = mountPanel();
     await settle();

@@ -51,6 +51,7 @@ struct LogContext {
     history_path: PathBuf,
     archive_dir: PathBuf,
     logs_dir: PathBuf,
+    mods_dir: PathBuf,
     crash_dir: PathBuf,
 }
 
@@ -65,6 +66,7 @@ impl LogContext {
             history_path: state_dir.join(HISTORY_FILE_NAME),
             archive_dir: state_dir.join(ARCHIVE_DIR_NAME),
             logs_dir: content_root.join("logs"),
+            mods_dir: content_root.join("mods"),
             crash_dir: content_root.join("crash-reports"),
         })
     }
@@ -109,7 +111,6 @@ fn write_history_file(
     path: &Path,
     history: &LaunchHistoryFile,
 ) -> Result<(), LauncherError> {
-    fs::create_dir_all(state_dir)?;
     let json = serde_json::to_string_pretty(history)?;
     let mut tmp = tempfile::NamedTempFile::new_in(state_dir)?;
     tmp.write_all(json.as_bytes())?;
@@ -193,15 +194,14 @@ pub(crate) fn record_launch_started(instance_dir: &Path, now_ms: i64) -> Option<
     Some(id)
 }
 
-pub(crate) struct LaunchFinish {
+pub(crate) struct LaunchFinish<'a> {
     pub(crate) instance_dir: PathBuf,
-    pub(crate) content_root: PathBuf,
+    pub(crate) output: &'a [String],
     pub(crate) history_id: i64,
     pub(crate) started_at_ms: i64,
     pub(crate) exit_code: Option<i32>,
     pub(crate) duration_secs: u64,
     pub(crate) crash_report: Option<String>,
-    pub(crate) archive_log: bool,
 }
 
 fn now_millis() -> i64 {
@@ -219,32 +219,31 @@ pub(crate) fn outcome_for(exit_code: Option<i32>) -> LaunchOutcome {
     }
 }
 
+// latest.log 属于工作目录，多个 JVM 会互相覆盖。历史只使用该子进程自己的输出。
 fn archive_session_log(
-    content_root: &Path,
+    output: &[String],
     archive_dir: &Path,
     id: i64,
-    started_at_ms: i64,
 ) -> Result<Option<String>, LauncherError> {
-    let source = content_root.join("logs").join("latest.log");
-    let Ok(metadata) = fs::metadata(&source) else {
-        return Ok(None);
-    };
-
-    let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let started_at = SystemTime::UNIX_EPOCH + Duration::from_millis(started_at_ms.max(0) as u64);
-    // 文件系统 mtime 精度不一致，留 1 秒余量，避免把上一次会话的日志归档进来
-    if modified + Duration::from_secs(1) < started_at {
+    if output.is_empty() {
         return Ok(None);
     }
-
-    fs::create_dir_all(archive_dir)?;
+    if !archive_dir.is_dir() {
+        fs::create_dir(archive_dir)?;
+    }
     let file_name = format!("{}.log.gz", id);
     let target = archive_dir.join(&file_name);
-    let mut reader = File::open(&source)?;
+
     let temp = tempfile::NamedTempFile::new_in(archive_dir)?;
     {
         let mut encoder = GzEncoder::new(temp.as_file(), Compression::default());
-        io::copy(&mut reader, &mut encoder)?;
+        for line in output {
+            if line.contains("--accessToken") || line.contains("--session") {
+                writeln!(encoder, "[已省略包含登录参数的输出]")?;
+            } else {
+                writeln!(encoder, "{line}")?;
+            }
+        }
         encoder.finish()?;
     }
     temp.persist(&target).map_err(|error| error.error)?;
@@ -253,8 +252,7 @@ fn archive_session_log(
 
 pub(crate) fn record_launch_finished(finish: LaunchFinish) {
     let state_dir = finish.instance_dir.join(".ar1s");
-    if let Err(error) = fs::create_dir_all(&state_dir) {
-        log::warn!("创建实例状态目录失败，本次退出未记录: {}", error);
+    if !state_dir.join(HISTORY_FILE_NAME).is_file() {
         return;
     }
 
@@ -269,11 +267,11 @@ pub(crate) fn record_launch_finished(finish: LaunchFinish) {
 
     let history_path = state_dir.join(HISTORY_FILE_NAME);
     let mut history = read_history_file(&history_path);
-    let Some(record) = history
-        .records
-        .iter_mut()
-        .find(|record| record.id == finish.history_id)
-    else {
+    let Some(record) = history.records.iter_mut().find(|record| {
+        record.id == finish.history_id
+            && record.started_at == finish.started_at_ms
+            && record.ended_at.is_none()
+    }) else {
         log::warn!(
             "启动历史里找不到本次记录 {}，跳过退出收尾",
             finish.history_id
@@ -281,17 +279,10 @@ pub(crate) fn record_launch_finished(finish: LaunchFinish) {
         return;
     };
 
-    if finish.archive_log {
-        match archive_session_log(
-            &finish.content_root,
-            &archive_dir,
-            finish.history_id,
-            finish.started_at_ms,
-        ) {
-            Ok(Some(name)) => record.log_file = Some(name),
-            Ok(None) => {}
-            Err(error) => log::warn!("归档本次游戏日志失败: {}", error),
-        }
+    match archive_session_log(finish.output, &archive_dir, finish.history_id) {
+        Ok(Some(name)) => record.log_file = Some(name),
+        Ok(None) => {}
+        Err(error) => log::warn!("归档本次游戏日志失败: {}", error),
     }
 
     record.ended_at = Some(now_millis());
@@ -526,6 +517,15 @@ pub fn open_content(instance_name: &str, target: ContentTarget) -> Result<(), La
             }
             path
         }
+        ContentTarget::ModsFolder => {
+            if !config::is_version_isolated() {
+                return Err(LauncherError::Custom(
+                    "请先开启版本隔离，再补齐整合包文件".into(),
+                ));
+            }
+            fs::create_dir_all(&context.mods_dir)?;
+            context.mods_dir
+        }
         ContentTarget::LogsFolder => {
             fs::create_dir_all(&context.logs_dir)?;
             context.logs_dir
@@ -628,7 +628,7 @@ mod tests {
         let (instance_dir, content_root) = sample_instance(&dir);
         std::fs::write(
             content_root.join("logs").join("latest.log"),
-            "hello\nworld\n",
+            "other session\n",
         )
         .unwrap();
 
@@ -636,13 +636,12 @@ mod tests {
         let id = record_launch_started(&instance_dir, started).unwrap();
         record_launch_finished(LaunchFinish {
             instance_dir: instance_dir.clone(),
-            content_root: content_root.clone(),
+            output: &["hello".into(), "world".into()],
             history_id: id,
             started_at_ms: started,
             exit_code: Some(1),
             duration_secs: 5,
             crash_report: Some("crash-1.txt".to_string()),
-            archive_log: true,
         });
 
         let history = read_history_file(&instance_dir.join(".ar1s").join(HISTORY_FILE_NAME));
@@ -665,26 +664,70 @@ mod tests {
     }
 
     #[test]
-    fn finish_skips_archive_when_latest_log_is_stale() {
+    fn overlapping_games_archive_their_own_output() {
+        let dir = TempDir::new().unwrap();
+        let (instance_dir, root) = sample_instance(&dir);
+        let first = record_launch_started(&instance_dir, 100).unwrap();
+        let second = record_launch_started(&instance_dir, 101).unwrap();
+        fs::write(root.join("logs/latest.log"), "second").unwrap();
+        for (id, text) in [(first, "first"), (second, "second")] {
+            record_launch_finished(LaunchFinish {
+                instance_dir: instance_dir.clone(),
+                output: &[text.into(), "--accessToken example".into()],
+                history_id: id,
+                started_at_ms: id,
+                exit_code: Some(0),
+                duration_secs: 1,
+                crash_report: None,
+            });
+            let archive = instance_dir
+                .join(".ar1s")
+                .join(ARCHIVE_DIR_NAME)
+                .join(format!("{id}.log.gz"));
+            let (lines, _) = read_gzip_tail(&archive, 5000).unwrap();
+            assert_eq!(lines[0], text);
+            assert!(!lines[1].contains("example"));
+        }
+    }
+
+    #[test]
+    fn finish_skips_shared_log_without_process_output() {
         let dir = TempDir::new().unwrap();
         let (instance_dir, content_root) = sample_instance(&dir);
         std::fs::write(content_root.join("logs").join("latest.log"), "old\n").unwrap();
 
-        let started = now_millis() + 3_600_000;
+        let started = now_millis();
         let id = record_launch_started(&instance_dir, started).unwrap();
         record_launch_finished(LaunchFinish {
             instance_dir: instance_dir.clone(),
-            content_root,
+            output: &[],
             history_id: id,
             started_at_ms: started,
             exit_code: Some(0),
             duration_secs: 1,
             crash_report: None,
-            archive_log: true,
         });
 
         let history = read_history_file(&instance_dir.join(".ar1s").join(HISTORY_FILE_NAME));
         assert!(history.records[0].log_file.is_none());
+    }
+
+    #[test]
+    fn late_finish_does_not_recreate_old_instance() {
+        let tmp = TempDir::new().unwrap();
+        let (instance_dir, _) = sample_instance(&tmp);
+        let history_id = record_launch_started(&instance_dir, 42).unwrap();
+        fs::rename(&instance_dir, tmp.path().join("moved")).unwrap();
+        record_launch_finished(LaunchFinish {
+            instance_dir: instance_dir.clone(),
+            output: &["hello".into()],
+            history_id,
+            started_at_ms: 42,
+            exit_code: Some(0),
+            duration_secs: 1,
+            crash_report: None,
+        });
+        assert!(!instance_dir.exists());
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod java_requirement;
 mod natives;
 mod overrides;
 mod process;
+pub(crate) use process::monitoring;
 pub(crate) mod version_json;
 
 use crate::errors::LauncherError;
@@ -171,6 +172,10 @@ pub async fn launch_minecraft(
     let explicit_java = effective.java_path.is_some();
 
     let game_dir = java::resolve_game_dir(&config.game_dir);
+    file_utils::validate_java_root(&game_dir)?;
+    if cfg!(windows) && options.version.contains(';') {
+        return Err(LauncherError::Custom("实例名称包含分号，请先重命名".into()));
+    }
     let version_dir = file_utils::version_dir(&game_dir.join("versions"), &options.version)?;
 
     // 共享运行锁贯穿启动准备和游戏进程：同一实例可多开，但删除/重命名必须等全部退出
@@ -482,7 +487,6 @@ pub async fn launch_minecraft(
                 &version_json,
                 &libraries_base_dir,
                 &version_dir,
-                &version,
                 &emit,
             )?;
 
@@ -692,7 +696,7 @@ pub async fn launch_minecraft(
 
     let working_dir = isolation::content_root_of(&config, &game_dir, &version_dir);
 
-    if let Some(ref lang) = config.language
+    if let Some(lang) = crate::services::config::game_language(&config)
         && let Err(e) = crate::utils::minecraft::set_game_language(&working_dir, lang)
     {
         emit("log-warning", format!("无法设置游戏语言: {}", e));

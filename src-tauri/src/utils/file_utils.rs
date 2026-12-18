@@ -86,10 +86,34 @@ pub fn validate_instance_name(name: &str) -> InstanceNameValidation {
 // 旧实例仍允许读取和迁出。新建、导入、改名不能覆盖实例元数据或设置。
 fn check_new_instance_name(name: &str) -> Result<(), String> {
     validate_safe_component(name, "实例名称", 64)?;
+    if cfg!(windows) && name.contains(';') {
+        return Err("实例名称不能包含 Java 类路径分隔符 ;".into());
+    }
     if name.eq_ignore_ascii_case("instance") || name.eq_ignore_ascii_case("instance-settings") {
         return Err("实例名称与启动器配置文件重名，请更换名称".into());
     }
     Ok(())
+}
+
+pub fn validate_java_root(path: &Path) -> Result<(), LauncherError> {
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .contains(&if cfg!(windows) { b';' } else { b':' })
+    {
+        return Err(LauncherError::Custom(
+            "游戏目录含 Java 类路径分隔符，请迁移到其他目录".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn classpath_separator_blocks_new_names_but_allows_rename_source() {
+    assert!(validate_new_instance_name("A;B").is_err());
+    assert!(instance_dir(Path::new("versions"), "A;B").is_ok());
+    assert!(validate_java_root(Path::new("D:/A;B")).is_err());
 }
 
 pub fn validate_new_instance_name(name: &str) -> Result<(), LauncherError> {
@@ -151,6 +175,17 @@ pub(crate) fn digest_to_hex(digest: &[u8]) -> String {
         hex.push(HEX_DIGITS[(byte & 0x0f) as usize] as char);
     }
     hex
+}
+
+pub(crate) fn verify_update_source(path: &Path, expected: &str) -> Result<(), LauncherError> {
+    if !sha1_file(path)?.eq_ignore_ascii_case(expected) {
+        return Err(LauncherError::localized(
+            "update_source_changed",
+            "本地文件已改变，请重新检查更新",
+            vec![],
+        ));
+    }
+    Ok(())
 }
 
 pub fn sha1_hex(bytes: &[u8]) -> String {
@@ -437,11 +472,13 @@ pub(crate) fn commit_pack_update(
     old: &Path,
     staged: &Path,
     target: &Path,
+    expected_sha1: &str,
     select: impl FnOnce() -> Result<(), LauncherError>,
 ) -> Result<(), LauncherError> {
     if !old.is_file() {
         return Err(LauncherError::Custom("原文件已删除，更新已取消".into()));
     }
+    verify_update_source(old, expected_sha1)?;
     if old == target {
         return replace_file_atomically(staged, target);
     }
@@ -482,7 +519,12 @@ fn pack_update_rolls_back_on_config_error() {
     let staged = dir.path().join("stage");
     fs::write(&old, "old").unwrap();
     fs::write(&staged, "new").unwrap();
-    assert!(commit_pack_update(&old, &staged, &new, || Err(LauncherError::Cancelled)).is_err());
+    assert!(
+        commit_pack_update(&old, &staged, &new, &sha1_hex(b"old"), || Err(
+            LauncherError::Cancelled
+        ))
+        .is_err()
+    );
     assert!(!new.exists());
     assert_eq!(fs::read(old).unwrap(), b"old");
 }
@@ -1074,7 +1116,12 @@ fn locked_pack_keeps_selection() {
         .share_mode(1)
         .open(&old)
         .unwrap();
-    assert!(commit_pack_update(&old, &stage, &new, || panic!("selection changed")).is_err());
+    assert!(
+        commit_pack_update(&old, &stage, &new, &sha1_hex(b"old"), || panic!(
+            "selection changed"
+        ))
+        .is_err()
+    );
     assert!(delete_pack(&old, || panic!("selection changed")).is_err());
     assert!(old.exists() && !new.exists());
 }
@@ -1087,4 +1134,18 @@ fn regression_last_backup() {
     fs::write(&saved, b"original").unwrap();
     assert!(replace_file_atomically(&d.path().join("missing"), &target).is_err());
     assert_eq!(fs::read(target).unwrap(), b"original");
+}
+
+#[test]
+fn stale_pack_update_never_changes_selection_or_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("pack.zip");
+    let stage = dir.path().join("stage");
+    fs::write(&old, b"edit").unwrap();
+    fs::write(&stage, b"new").unwrap();
+    for target in [&old, &dir.path().join("other.zip")] {
+        assert!(commit_pack_update(&old, &stage, target, &sha1_hex(b"orig"), || panic!()).is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"edit");
+        assert!(stage.exists());
+    }
 }

@@ -28,6 +28,7 @@ export default {
       modpack_index_too_large: '{0} 超过 {1} 字节上限，已拒绝。',
       modpack_index_invalid: '解析 {0} 失败：{1}',
       mod_file_not_found: '未找到指定的模组文件。',
+      update_source_changed: '本地文件已改变，已取消替换。请重新检查更新。',
       mod_file_conflict: '已存在同名或已禁用的文件「{0}」。请在模组列表中检查后重试。',
       mod_dependency_limit: '一次最多安装 {0} 个模组（含依赖），本次安装已取消。',
       mod_version_conflict: '模组 {0} 的依赖版本冲突（{1} 和 {2}），本次安装已取消。',

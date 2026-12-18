@@ -90,7 +90,7 @@ pub struct MicrosoftLoginResult {
 
 #[tauri::command]
 pub fn get_auth_status() -> Result<AuthStatus, LauncherError> {
-    let config = load_config()?;
+    let config = reload_config_from_disk()?;
     let auth_type = match config.auth_type {
         AuthType::Microsoft => "microsoft",
         AuthType::Offline => "offline",

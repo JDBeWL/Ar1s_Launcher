@@ -120,7 +120,7 @@ it('保存的实例失效时优先显示最近游玩的实例，未登录快捷�
     await wrapper.get('.recent-item:last-child button').trigger('click');
     await settle();
     expect(mocks.setLastSelectedVersion).toHaveBeenCalledWith('Valley');
-    expect(router.currentRoute.value.fullPath).toBe('/settings?section=auth');
+    expect(router.currentRoute.value.fullPath).toBe('/settings?section=auth&resume=Valley');
     expect(mocks.launchInstance).not.toHaveBeenCalled();
   } finally {
     wrapper.unmount();
@@ -178,4 +178,47 @@ it('输入玩家名后立即离开，首页等写入结束再读，不会恢复�
   await loading;
   expect(auth.username).toBe('Alex');
   expect(mocks.getSavedUsername).toHaveBeenCalledTimes(2);
+});
+
+it('设置离线名称后手动继续启动原实例，成功后打开其详情', async () => {
+  const component = { template: '<div />' };
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/settings', component },
+      { path: '/instance/:name', name: 'instance-detail', component },
+    ],
+  });
+  await router.push('/settings?section=auth&resume=Valley');
+  mocks.getSavedUsername.mockResolvedValue(null);
+  mocks.launchInstance.mockResolvedValue(true);
+  const wrapper = mountComponent(AuthSettings, { props: { resume: 'Valley' }, global: { plugins: [router] } });
+  try {
+    await settle();
+    const button = () => wrapper.findAll('button').find((b) => b.text().includes('继续启动'))!;
+    expect(button().attributes('disabled')).toBeDefined();
+    await wrapper.get('input').setValue('Steve');
+    await settle();
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    await button().trigger('click');
+    await settle();
+    expect(mocks.setSavedUsername).toHaveBeenCalledWith('Steve');
+    expect(mocks.launchInstance).toHaveBeenCalledExactlyOnceWith('Valley');
+    expect(router.currentRoute.value.path).toBe('/instance/Valley');
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('聚焦刷新离线身份，同时保留尚未提交的输入', async () => {
+  const wrapper = mountComponent(AuthSettings);
+  await settle();
+  const auth = useAuthStore();
+  mocks.getAuthStatus.mockResolvedValue({ authType: 'offline', username: 'Alex' });
+  await auth.loadAuthStatus();
+  expect(auth.displayName).toBe('Alex');
+  await wrapper.get('input').setValue('Draft');
+  await auth.loadAuthStatus();
+  expect(auth.username).toBe('Draft');
+  wrapper.unmount();
 });

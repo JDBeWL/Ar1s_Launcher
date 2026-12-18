@@ -2,7 +2,7 @@
 
 use crate::errors::LauncherError;
 use crate::services::config::load_config;
-use crate::utils::{file_utils, library::resolve_library_files, minecraft::find_jar_version};
+use crate::utils::{file_utils, library::resolve_library_files, minecraft};
 use serde_json::Value;
 use std::{collections::HashSet, fs, path::Path};
 
@@ -203,6 +203,16 @@ pub(crate) fn validate_for_arch(
             break;
         }
         let json: Value = serde_json::from_slice(&fs::read(path)?)?;
+        if let Some(mc) = minecraft::shared_core(&json) {
+            let Ok(core) = minecraft::read_core(game_dir, mc) else {
+                missing.push(format!("共享核心 {mc} 配置缺失或损坏"));
+                return Ok(missing);
+            };
+            let mc = mc.to_owned();
+            chain.push((id, json));
+            chain.push((mc, core));
+            break;
+        }
         let parent = json["inheritsFrom"].as_str().map(str::to_owned);
         chain.push((id, json));
         let Some(parent) = parent else { break };
@@ -210,11 +220,11 @@ pub(crate) fn validate_for_arch(
     }
 
     if let Some((_, version)) = chain.first() {
-        let jar = find_jar_version(version, game_dir)?;
-        let path = file_utils::version_dir(&versions, &jar)?.join(format!("{jar}.jar"));
+        let (jar, path) = minecraft::client_jar(version, game_dir)?;
         // 子版本的客户端通常来自父版本，不能拿子版本的下载信息去校验父 JAR。
         let client = chain
             .iter()
+            .rev()
             .find(|(_, v)| v["id"].as_str() == Some(&jar))
             .map(|(_, v)| &v["downloads"]["client"])
             .unwrap_or(&Value::Null);

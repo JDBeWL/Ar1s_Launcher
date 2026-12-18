@@ -45,7 +45,14 @@ pub(crate) fn load_for_java(
         let versions_base = game_dir.join("versions");
         let mut visited = HashSet::new();
         visited.insert(version.to_string());
+        let mut shared = crate::utils::minecraft::shared_core(&version_json).is_some();
         while !parent_id.is_empty() {
+            if shared {
+                let mut core = crate::utils::minecraft::read_core(game_dir, &parent_id)?;
+                super::adapt_java_arch(&mut core, arch);
+                merge_parent(&mut version_json, &parent_id, &core);
+                break;
+            }
             if !visited.insert(parent_id.clone()) {
                 return Err(LauncherError::Custom(format!(
                     "版本继承链存在循环，{} 重复出现",
@@ -62,6 +69,7 @@ pub(crate) fn load_for_java(
             let mut parent_json: serde_json::Value = serde_json::from_str(&parent_str)?;
             super::adapt_java_arch(&mut parent_json, arch);
 
+            shared = crate::utils::minecraft::shared_core(&parent_json).is_some();
             merge_parent(&mut version_json, &parent_id, &parent_json);
 
             if let Some(next_parent) = parent_json.get("inheritsFrom").and_then(|v| v.as_str()) {
@@ -79,6 +87,12 @@ pub(crate) fn merge_parent(
     parent_id: &str,
     parent: &serde_json::Value,
 ) {
+    // 外部实例可以继承新实例。合并后的内存配置仍需让 classpath 指向同一个共享核心。
+    if let Some(mc) = crate::utils::minecraft::shared_core(parent)
+        && child["jar"].is_null()
+    {
+        child["inheritsFrom"] = serde_json::json!(mc);
+    }
     if parent["inheritsFrom"].is_null() && parent["jar"].is_null() && child["jar"].is_null() {
         child["jar"] = serde_json::json!(parent_id);
     }
@@ -556,7 +570,6 @@ mod tests {
             &m,
             &dir.path().join("libraries"),
             &dir.path().join("versions/Sky"),
-            "Sky",
             &|_, _| {},
         )
         .unwrap();
@@ -565,4 +578,83 @@ mod tests {
         println!("classpath={cp:?} incomplete={missing:?}");
         assert!(missing.is_empty());
     }
+}
+
+#[test]
+fn shared_client_is_used_for_launch_java_and_repair_even_when_a_legacy_base_exists() {
+    use crate::services::{
+        file_verification,
+        launcher::{classpath, java_requirement},
+    };
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let client = file_utils::test_jar_bytes();
+    let base = json!({"id":"1.20.1","mainClass":"Main","javaVersion":{"majorVersion":17},
+        "downloads":{"client":{"url":"https://example.invalid/client.jar","sha1":file_utils::sha1_hex(&client)}}});
+    for (dir, id, profile) in [
+        (".ar1s/cores", "1.20.1", base),
+        (
+            "versions",
+            "1.20.1",
+            json!({"id":"1.20.1","mainClass":"Custom","javaVersion":{"majorVersion":21}}),
+        ),
+        (
+            "versions",
+            "Old",
+            json!({"id":"Old","inheritsFrom":"1.20.1"}),
+        ),
+        (
+            "versions",
+            "Nested",
+            json!({"id":"Nested","inheritsFrom":"New"}),
+        ),
+        (
+            "versions",
+            "New",
+            json!({"id":"New","inheritsFrom":"1.20.1","jar":"1.20.1","ar1sSharedCore":"1.20.1"}),
+        ),
+    ] {
+        let folder = root.join(dir).join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("{id}.json")), profile.to_string()).unwrap();
+    }
+    for (name, storage, java, main) in [
+        ("Old", "versions", 21, "Custom"),
+        ("New", ".ar1s/cores", 17, "Main"),
+        ("Nested", ".ar1s/cores", 17, "Main"),
+    ] {
+        let jar = root.join(storage).join("1.20.1/1.20.1.jar");
+        fs::write(&jar, &client).unwrap();
+        let profile = load_and_merge_version_json(root, name).unwrap();
+        assert_eq!(profile["mainClass"], main);
+        let path = classpath::build_classpath(
+            &profile,
+            &root.join("libraries"),
+            &root.join("versions").join(name),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(path, vec![jar]);
+        assert_eq!(
+            java_requirement::analyze(name, root).declared_java,
+            Some(java)
+        );
+        assert!(
+            file_verification::validate_files(root, name)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    fs::remove_file(root.join(".ar1s/cores/1.20.1/1.20.1.jar")).unwrap();
+    assert!(
+        !file_verification::validate_files(root, "New")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        file_verification::validate_files(root, "Old")
+            .unwrap()
+            .is_empty()
+    );
 }
