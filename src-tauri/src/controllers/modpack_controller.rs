@@ -44,12 +44,17 @@ pub async fn get_modrinth_modpack_versions(
 
 #[tauri::command]
 pub async fn install_modrinth_modpack(
+    operation_id: Option<String>,
     options: ModpackInstallOptions,
     window: tauri::Window,
 ) -> Result<(), LauncherError> {
-    modpack_installer::get_installer()
-        .install_modrinth_modpack(options, &window)
-        .await
+    crate::services::download::batch::with_progress(
+        &window,
+        "pack",
+        operation_id,
+        modpack_installer::get_installer().install_modrinth_modpack(options, &window),
+    )
+    .await
 }
 
 /// 读取本地 .mrpack 的清单，安装页在用户选完文件后先展示这些信息
@@ -64,12 +69,17 @@ pub async fn preview_local_modpack(
 
 #[tauri::command]
 pub async fn install_local_modpack(
+    operation_id: Option<String>,
     options: LocalModpackInstallOptions,
     window: tauri::Window,
 ) -> Result<Vec<CfManualFile>, LauncherError> {
-    modpack_installer::get_installer()
-        .install_local_modpack(options, &window)
-        .await
+    crate::services::download::batch::with_progress(
+        &window,
+        "pack",
+        operation_id,
+        modpack_installer::get_installer().install_local_modpack(options, &window),
+    )
+    .await
 }
 
 #[tauri::command]

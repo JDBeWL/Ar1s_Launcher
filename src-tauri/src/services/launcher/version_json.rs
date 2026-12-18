@@ -13,6 +13,15 @@ pub fn load_and_merge_version_json(
     game_dir: &Path,
     version: &str,
 ) -> Result<serde_json::Value, LauncherError> {
+    load_for_java(game_dir, version, super::java::JavaArch::Unknown)
+}
+
+/// 在子库覆盖父库之前处理当前 JVM 位数，避免被禁用的子库遮住可用的父库。
+pub(crate) fn load_for_java(
+    game_dir: &Path,
+    version: &str,
+    arch: super::java::JavaArch,
+) -> Result<serde_json::Value, LauncherError> {
     file_utils::validate_version_id_or_error(version)?;
     let version_dir = file_utils::version_dir(&game_dir.join("versions"), version)?;
     let version_json_path = version_dir.join(format!("{}.json", version));
@@ -26,6 +35,7 @@ pub fn load_and_merge_version_json(
 
     let version_json_str = fs::read_to_string(&version_json_path)?;
     let mut version_json: serde_json::Value = serde_json::from_str(&version_json_str)?;
+    super::adapt_java_arch(&mut version_json, arch);
 
     if let Some(mut parent_id) = version_json
         .get("inheritsFrom")
@@ -49,7 +59,8 @@ pub fn load_and_merge_version_json(
                 break;
             }
             let parent_str = fs::read_to_string(&parent_json_path)?;
-            let parent_json: serde_json::Value = serde_json::from_str(&parent_str)?;
+            let mut parent_json: serde_json::Value = serde_json::from_str(&parent_str)?;
+            super::adapt_java_arch(&mut parent_json, arch);
 
             if parent_json["inheritsFrom"].is_null()
                 && parent_json["jar"].is_null()

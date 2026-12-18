@@ -23,7 +23,7 @@ pub(super) struct InstallTargets {
     pub(super) instance_dir: PathBuf,
     pub(super) content_root: PathBuf,
     pub(super) temp_dir: PathBuf,
-    pub(super) extract_dir: PathBuf,
+    pub(super) marker: PathBuf,
 }
 
 /// 待安装的包：压缩包本体 + 已经解析好的清单
@@ -61,14 +61,14 @@ pub(super) fn build_targets(
     let content_root = isolation::content_root(config, &game_dir, instance_name);
 
     let temp_dir = game_dir.join("temp");
-    let extract_dir = temp_dir.join(format!("{}_extract", instance_name));
+    let marker = instance_dir.join(format!(".install-{}", file_utils::unique_suffix()));
 
     Ok(InstallTargets {
         game_dir,
         instance_dir,
         content_root,
         temp_dir,
-        extract_dir,
+        marker,
     })
 }
 

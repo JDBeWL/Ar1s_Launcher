@@ -33,6 +33,7 @@ impl SaveBackupKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveBackupInfo {
+    pub isolated: Option<bool>,
     pub world: String,
     pub file_name: String,
     pub display_name: String,

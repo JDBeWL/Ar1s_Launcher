@@ -99,10 +99,15 @@ pub async fn get_curseforge_modpack_versions(
 /// 返回值是需手动下载的受限文件清单；安装本体成功时清单可以为空
 #[tauri::command]
 pub async fn install_curseforge_modpack(
+    operation_id: Option<String>,
     options: ModpackInstallOptions,
     window: tauri::Window,
 ) -> Result<Vec<CfManualFile>, LauncherError> {
-    modpack_installer::get_installer()
-        .install_curseforge_modpack(options, &window)
-        .await
+    crate::services::download::batch::with_progress(
+        &window,
+        "pack",
+        operation_id,
+        modpack_installer::get_installer().install_curseforge_modpack(options, &window),
+    )
+    .await
 }

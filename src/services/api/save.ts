@@ -16,8 +16,14 @@ export const saveApi = {
     return invokeLong<SaveBackupInfo>('backup_save', { instanceName, world });
   },
 
-  async restore(instanceName: string, world: string, fileName: string): Promise<void> {
-    await invokeLong('restore_save_backup', { instanceName, world, fileName });
+  async restore(
+    instanceName: string,
+    world: string,
+    fileName: string,
+    expectedIsolation: boolean,
+    allowTransfer: boolean,
+  ): Promise<void> {
+    await invokeLong('restore_save_backup', { expectedIsolation, allowTransfer, instanceName, world, fileName });
   },
 
   async deleteBackup(instanceName: string, world: string, fileName: string): Promise<void> {

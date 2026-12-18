@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { listen } from '@tauri-apps/api/event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const route = vi.hoisted(() => ({ query: {} as Record<string, string> }));
@@ -101,12 +102,15 @@ describe('InstallModpackView', () => {
     await wrapper.find('.install-btn').trigger('click');
     await settle();
 
-    expect(services.modpackApi.installModrinthModpack).toHaveBeenCalledWith({
-      modpack_id: 'proj-1',
-      version_id: 'forge-1',
-      instance_name: 'Integrated Pack',
-      install_path: '',
-    });
+    expect(services.modpackApi.installModrinthModpack).toHaveBeenCalledWith(
+      {
+        modpack_id: 'proj-1',
+        version_id: 'forge-1',
+        instance_name: 'Integrated Pack',
+        install_path: '',
+      },
+      expect.any(String),
+    );
     expect(services.versionApi.validateVersionFiles).toHaveBeenCalledWith('Integrated Pack');
     expect(router.push).toHaveBeenCalledWith('/instance-manager');
   });
@@ -177,10 +181,13 @@ describe('InstallModpackView', () => {
     await wrapper.find('.install-btn').trigger('click');
     await settle();
 
-    expect(services.modpackApi.installLocalModpack).toHaveBeenCalledWith({
-      filePath: 'D:/packs/demo.mrpack',
-      instanceName: 'Demo Pack',
-    });
+    expect(services.modpackApi.installLocalModpack).toHaveBeenCalledWith(
+      {
+        filePath: 'D:/packs/demo.mrpack',
+        instanceName: 'Demo Pack',
+      },
+      expect.any(String),
+    );
   });
 
   it('实例名被占用时禁用安装按钮', async () => {
@@ -196,5 +203,69 @@ describe('InstallModpackView', () => {
 
     expect(wrapper.text()).toContain('实例名称已存在');
     expect(wrapper.find('.install-btn').attributes('disabled')).toBeDefined();
+  });
+
+  it('补齐文件时按 KB/s 换算网速，忽略其他任务进度', async () => {
+    route.query = { projectId: 'proj-1', title: 'Demo Pack' };
+    services.modpackApi.getModrinthModpackVersions.mockResolvedValue(VERSIONS);
+    services.versionApi.validateVersionFiles.mockResolvedValueOnce(['client.jar']);
+    services.versionApi.downloadVersion.mockImplementationOnce(() => new Promise(() => {}));
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    await w.find('.install-btn').trigger('click');
+    await settle();
+    const cb = vi.mocked(listen).mock.calls.find((c) => c[0] === 'download-progress')![1] as unknown as (event: {
+      payload: unknown;
+    }) => void;
+    cb({
+      payload: {
+        owner: 'pack',
+        operation_id: services.versionApi.downloadVersion.mock.calls[0][3],
+        speed: 1024,
+        status: 'downloading',
+        percent: 50,
+        bytes_downloaded: 1024,
+        total_bytes: 2048,
+      },
+    });
+    await settle();
+    expect(w.text()).toContain('1.00 MB/s');
+    cb({ payload: { owner: 'pack', operation_id: 'stale', speed: 2048, percent: 12, status: 'downloading' } });
+    await settle();
+    expect(w.text()).toContain('1.00 MB/s');
+  });
+  it('等待手动下载时可以稍后启动，无需取消已完成的任务', async () => {
+    route.query = { file: 'D:/packs/demo.mrpack' };
+    services.modpackApi.previewLocalModpack.mockResolvedValue(PREVIEW);
+    services.modpackApi.installLocalModpack.mockResolvedValue([{ name: 'demo.jar', url: '' }]);
+    services.modpackApi.cancelModpackInstall.mockResolvedValue(undefined);
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    await w.find('.install-btn').trigger('click');
+    await settle();
+    expect(w.text()).toContain('demo.jar');
+    const cancel = w.findAll('button').find((b) => b.text().trim() === '稍后启动')!;
+    await cancel.trigger('click');
+    await settle();
+    expect(services.modpackApi.cancelModpackInstall).not.toHaveBeenCalled();
+    expect(router.push).toHaveBeenCalledWith('/instance-manager');
+    expect(w.text()).not.toContain('继续完成安装');
+  });
+  it('取消请求失败后可以再次取消', async () => {
+    route.query = { projectId: 'proj-1', title: 'Demo Pack' };
+    services.modpackApi.getModrinthModpackVersions.mockResolvedValue(VERSIONS);
+    services.modpackApi.installModrinthModpack.mockImplementationOnce(() => new Promise(() => {}));
+    services.modpackApi.cancelModpackInstall.mockRejectedValueOnce(new Error('ipc'));
+    const w = mountComponent(InstallModpackView);
+    await settle();
+    await w.find('.install-btn').trigger('click');
+    await settle();
+    const btn = w.findAll('button').find((b) => b.text().trim() === '取消')!;
+    await btn.trigger('click');
+    await settle();
+    expect(services.modpackApi.cancelModpackInstall).toHaveBeenCalled();
+    expect(btn.attributes('disabled')).toBeUndefined();
+    await btn.trigger('click');
+    expect(services.modpackApi.cancelModpackInstall).toHaveBeenCalledTimes(2);
   });
 });

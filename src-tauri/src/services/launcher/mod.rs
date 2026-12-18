@@ -261,43 +261,27 @@ pub async fn launch_minecraft(
         other => other,
     })?;
 
-    // Quilt 老版本自带的 ASM 读不了新游戏的类，这种实例放它启动只会秒崩；
-    // 能就地升级就升级，升级失败也不拦启动，交给崩溃诊断去解释
-    match crate::services::loaders::quilt::repair_if_unusable(&options.version, &game_dir, &window)
-        .await
-    {
-        Ok(Some(message)) => emit("log-warning", message),
-        Ok(None) => {}
-        Err(e) => {
-            return Err(LauncherError::Custom(format!(
-                "Quilt 与游戏不兼容，升级失败：{e}"
-            )));
-        }
-    }
-
     emit("log-debug", format!("尝试启动版本: {}", options.version));
     emit("log-debug", format!("游戏目录: {}", game_dir.display()));
 
     // 版本 JSON 要沿 inheritsFrom 递归读盘解析，是纯同步活
     let legacy_root = isolation::content_root_of(&config, &game_dir, &version_dir);
-    let version_json = {
+    let (version_json, loader_warning) = {
         let game_dir_clone = game_dir.clone();
         let version = options.version.clone();
         tokio::task::spawn_blocking(move || {
             let json = version_json::load_and_merge_version_json(&game_dir_clone, &version)?;
             prepare_legacy_assets(&game_dir_clone, &json, &legacy_root)?;
-            let broken = crate::services::loaders::artifacts::check_profile(&game_dir_clone, &json);
-            if !broken.is_empty() {
-                return Err(LauncherError::Custom(format!(
-                    "加载器文件缺失或损坏，请修复实例：{}",
-                    broken.join(", ")
-                )));
-            }
-            Ok(json)
+            let warning = crate::services::loaders::quilt::launch_warning(&json, &game_dir_clone);
+            Ok::<_, LauncherError>((json, warning))
         })
         .await
         .map_err(|e| LauncherError::Custom(format!("读取版本 JSON 任务异常终止: {}", e)))??
     };
+
+    if let Some(message) = loader_warning {
+        emit("log-warning", message);
+    }
 
     let libraries_base_dir = game_dir.join("libraries");
     let assets_base_dir = game_dir.join("assets");
@@ -360,59 +344,6 @@ pub async fn launch_minecraft(
     }
 
     info!("[Launch] 版本配置完成 +{}ms", started.elapsed().as_millis());
-    let prepare_natives = natives::extract_natives(
-        &version_json,
-        &game_dir,
-        &version_dir,
-        &libraries_base_dir,
-        current_os,
-        &window,
-    );
-
-    // classpath 要为每个库 stat 一次，LaunchWrapper 预检还会整树递归找 jar，同样是同步活
-    let prepare_classpath = async {
-        let version_json = version_json.clone();
-        let libraries_base_dir = libraries_base_dir.clone();
-        let version_dir = version_dir.clone();
-        let version = options.version.clone();
-        let window = window.clone();
-        tokio::task::spawn_blocking(move || -> Result<(Vec<PathBuf>, String), LauncherError> {
-            let emit = |event: &str, msg: String| {
-                let _ = tauri::Emitter::emit(&window, event, msg);
-            };
-            let mut classpath = classpath::build_classpath(
-                &version_json,
-                &libraries_base_dir,
-                &version_dir,
-                &version,
-                &emit,
-            )?;
-
-            let main_class = version_json["mainClass"]
-                .as_str()
-                .filter(|name| !name.trim().is_empty())
-                .ok_or_else(|| {
-                    LauncherError::Custom(format!(
-                        "实例 '{}' 及其父版本的配置中找不到有效的 'mainClass' 字段",
-                        version
-                    ))
-                })?
-                .to_string();
-
-            if main_class == "net.minecraft.launchwrapper.Launch" {
-                classpath::precheck_launchwrapper_libraries(
-                    &mut classpath,
-                    &libraries_base_dir,
-                    &emit,
-                )?;
-            }
-
-            Ok((classpath, main_class))
-        })
-        .await
-        .map_err(|e| LauncherError::Custom(format!("构建 classpath 任务异常终止: {}", e)))?
-    };
-
     // 判据要打开 mods 下每个 jar 抽样读 class 版本，大型实例是秒级纯同步读盘
     let prepare_profile = async {
         let version = options.version.clone();
@@ -425,26 +356,7 @@ pub async fn launch_minecraft(
         .map_err(|e| LauncherError::Custom(format!("模组扫描任务异常终止: {}", e)))
     };
 
-    // 等待所有阻塞任务结束，失败时也不提前释放运行锁。
-    let (natives, paths, profile) =
-        tokio::join!(prepare_natives, prepare_classpath, prepare_profile);
-    let natives_dir = natives?;
-    let (classpath, main_class) = paths?;
-    let profile = profile?;
-    info!(
-        "[Launch] 本地库、类路径和模组分析完成 +{}ms",
-        started.elapsed().as_millis()
-    );
-    let main_class = main_class.as_str();
-
-    let assets_index = version_json["assetIndex"]["id"]
-        .as_str()
-        .unwrap_or(&options.version);
-
-    // build_arguments 与后面的 --width/--height 兜底都只读 options，这里统一换成生效值
-    options.window_width = effective.window_width;
-    options.window_height = effective.window_height;
-
+    let profile = prepare_profile.await?;
     let mut java_path = if let Some(ref override_path) = effective.java_path {
         if options.override_java_path.is_some() {
             emit(
@@ -577,10 +489,115 @@ pub async fn launch_minecraft(
         );
     }
 
+    let root = game_dir.clone();
+    let id = options.version.clone();
+    let version_json = tokio::task::spawn_blocking(move || {
+        let json = if java_arch == java::JavaArch::Unknown {
+            version_json
+        } else {
+            version_json::load_for_java(&root, &id, java_arch)?
+        };
+        let broken = crate::services::loaders::artifacts::check_profile(&root, &json);
+        if !broken.is_empty() {
+            return Err(LauncherError::Custom(format!(
+                "加载器文件缺失或损坏，请修复实例：{}",
+                broken.join(", ")
+            )));
+        }
+        Ok(json)
+    })
+    .await??;
+    if java_arch != java::JavaArch::Unknown
+        && (java_arch == java::JavaArch::Bits32) != cfg!(target_pointer_width = "32")
+    {
+        crate::services::download::ensure_declared_libraries(
+            &game_dir,
+            &version_json,
+            &window,
+            Default::default(),
+        )
+        .await?;
+    }
+    let native_target = version_dir.join(match java_arch {
+        java::JavaArch::Bits32 => "natives-32",
+        java::JavaArch::Bits64 => "natives-64",
+        java::JavaArch::Unknown => "natives",
+    });
+    let prepare_natives = natives::extract_natives(
+        &version_json,
+        &game_dir,
+        &native_target,
+        &libraries_base_dir,
+        current_os,
+        &window,
+    );
+
+    // classpath 要为每个库 stat 一次，LaunchWrapper 预检还会整树递归找 jar，同样是同步活
+    let prepare_classpath = async {
+        let version_json = version_json.clone();
+        let libraries_base_dir = libraries_base_dir.clone();
+        let version_dir = version_dir.clone();
+        let version = options.version.clone();
+        let window = window.clone();
+        tokio::task::spawn_blocking(move || -> Result<(Vec<PathBuf>, String), LauncherError> {
+            let emit = |event: &str, msg: String| {
+                let _ = tauri::Emitter::emit(&window, event, msg);
+            };
+            let mut classpath = classpath::build_classpath(
+                &version_json,
+                &libraries_base_dir,
+                &version_dir,
+                &version,
+                &emit,
+            )?;
+
+            let main_class = version_json["mainClass"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| {
+                    LauncherError::Custom(format!(
+                        "实例 '{}' 及其父版本的配置中找不到有效的 'mainClass' 字段",
+                        version
+                    ))
+                })?
+                .to_string();
+
+            if main_class == "net.minecraft.launchwrapper.Launch" {
+                classpath::precheck_launchwrapper_libraries(
+                    &mut classpath,
+                    &libraries_base_dir,
+                    &emit,
+                )?;
+            }
+
+            Ok((classpath, main_class))
+        })
+        .await
+        .map_err(|e| LauncherError::Custom(format!("构建 classpath 任务异常终止: {}", e)))?
+    };
+
+    let (natives, paths) = tokio::join!(prepare_natives, prepare_classpath);
+    let natives_dir = natives?;
+    let (classpath, main_class) = paths?;
+    info!(
+        "[Launch] 本地库、类路径和模组分析完成 +{}ms",
+        started.elapsed().as_millis()
+    );
+    let main_class = main_class.as_str();
+
+    let assets_index = version_json["assetIndex"]["id"]
+        .as_str()
+        .unwrap_or(&options.version);
+
+    // build_arguments 与后面的 --width/--height 兜底都只读 options，这里统一换成生效值
+    options.window_width = effective.window_width;
+    options.window_height = effective.window_height;
+
     // build_arguments 会打开多个 jar 判 F3 实现、读 classpath 文件，也是同步活
     let (jvm_args, game_args_vec) = {
-        let mut version_json = version_json.clone();
+        let version_json = version_json.clone();
         let config = config.clone();
+        let natives_dir = natives_dir.clone();
         let options_clone = LaunchOptions {
             version: options.version.clone(),
             username: options.username.clone(),
@@ -606,45 +623,13 @@ pub async fn launch_minecraft(
             let emit = |event: &str, msg: String| {
                 let _ = tauri::Emitter::emit(&window, event, msg);
             };
-            // JVM 参数按最终选中的 Java 位数匹配，库文件仍按宿主平台解析。
-            if cfg!(any(target_arch = "x86", target_arch = "x86_64"))
-                && java_arch != java::JavaArch::Unknown
-            {
-                for section in ["jvm", "game"] {
-                    for arg in version_json
-                        .get_mut("arguments")
-                        .and_then(|a| a.get_mut(section))
-                        .and_then(|v| v.as_array_mut())
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let Some(rules) = arg.get_mut("rules").and_then(|v| v.as_array_mut()) {
-                            for rule in rules {
-                                if let Some(os) = rule.get_mut("os").and_then(|v| v.as_object_mut())
-                                    && let Some(arch) = os.get("arch").and_then(|v| v.as_str())
-                                {
-                                    let matches = match arch {
-                                        "x86" | "i386" => java_arch == java::JavaArch::Bits32,
-                                        "amd64" | "x86_64" => java_arch == java::JavaArch::Bits64,
-                                        _ => continue,
-                                    };
-                                    if matches {
-                                        os.remove("arch");
-                                    } else {
-                                        os.insert("name".into(), serde_json::json!("unsupported"));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             arguments::build_arguments(
                 &version_json,
                 &config,
                 &options_clone,
                 &uuid,
                 &version_dir,
+                &natives_dir,
                 &game_dir,
                 &assets_base_dir,
                 &assets_index,
@@ -861,7 +846,15 @@ fn prepare_legacy_assets(
             }
             let dest = base.join(name);
             let hash = obj["hash"].as_str().unwrap();
-            if dest.try_exists()? {
+            let managed = base.starts_with(assets.join("virtual"));
+            if dest.try_exists()?
+                && (!managed
+                    || file_utils::verify_file(
+                        &dest,
+                        Some(hash),
+                        obj["size"].as_u64().unwrap_or(0),
+                    )?)
+            {
                 continue;
             }
             let parent = dest.parent().unwrap();
@@ -871,8 +864,161 @@ fn prepare_legacy_assets(
                 &mut std::fs::File::open(assets.join("objects").join(&hash[..2]).join(hash))?,
                 &mut stage,
             )?;
-            stage.persist_noclobber(dest).map_err(|e| e.error)?;
+            if managed {
+                stage.persist(dest).map_err(|e| e.error)?;
+            } else {
+                stage.persist_noclobber(dest).map_err(|e| e.error)?;
+            }
         }
     }
     Ok(())
+}
+
+pub(crate) fn adapt_java_arch(version_json: &mut serde_json::Value, java_arch: java::JavaArch) {
+    if !cfg!(any(target_arch = "x86", target_arch = "x86_64"))
+        || java_arch == java::JavaArch::Unknown
+    {
+        return;
+    }
+    let bits = if java_arch == java::JavaArch::Bits32 {
+        "32"
+    } else {
+        "64"
+    };
+    let adapt = |arg: &mut serde_json::Value| {
+        if let Some(rules) = arg.get_mut("rules").and_then(|v| v.as_array_mut()) {
+            for rule in rules {
+                if let Some(os) = rule.get_mut("os").and_then(|v| v.as_object_mut())
+                    && let Some(arch) = os.get("arch").and_then(|v| v.as_str())
+                {
+                    let matches = match arch {
+                        "x86" | "i386" => java_arch == java::JavaArch::Bits32,
+                        "amd64" | "x86_64" => java_arch == java::JavaArch::Bits64,
+                        _ => continue,
+                    };
+                    if matches {
+                        os.remove("arch");
+                    } else {
+                        os.insert("name".into(), serde_json::json!("unsupported"));
+                    }
+                }
+            }
+        }
+    };
+    for section in ["jvm", "game"] {
+        if let Some(args) = version_json
+            .get_mut("arguments")
+            .and_then(|a| a.get_mut(section))
+            .and_then(|v| v.as_array_mut())
+        {
+            for arg in args {
+                adapt(arg);
+            }
+        }
+    }
+    for lib in version_json
+        .get_mut("libraries")
+        .and_then(|v| v.as_array_mut())
+        .into_iter()
+        .flatten()
+    {
+        adapt(lib);
+        if let Some(value) = lib
+            .get_mut("natives")
+            .and_then(|n| n.get_mut(crate::utils::minecraft::get_mc_os_name()))
+            && let Some(raw) = value.as_str()
+            && raw.contains("${arch}")
+        {
+            *value = raw.replace("${arch}", bits).into();
+        }
+    }
+}
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn native_classifier_matches_selected_java() {
+    let os = crate::utils::minecraft::get_mc_os_name();
+    for (arch, bits) in [
+        (java::JavaArch::Bits32, "32"),
+        (java::JavaArch::Bits64, "64"),
+    ] {
+        let mut json = serde_json::json!({"libraries":[{"natives":{(os):"native-${arch}"},"downloads":{"classifiers":{"native-32":{"path":"32"},"native-64":{"path":"64"}}}}]});
+        adapt_java_arch(&mut json, arch);
+        assert_eq!(
+            crate::utils::library::resolve_library_files(&json)[0].relative_path,
+            bits
+        );
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn regression_arch_merge() {
+    let d = tempfile::tempdir().unwrap();
+    for (id, profile) in [
+        (
+            "base",
+            serde_json::json!({"id":"base","libraries":[{"name":"org.ow2.asm:asm:9.5"}]}),
+        ),
+        (
+            "child",
+            serde_json::json!({"id":"child","inheritsFrom":"base","libraries":[{"name":"org.ow2.asm:asm:9.6","rules":[{"action":"allow","os":{"arch":"amd64"}}]}]}),
+        ),
+    ] {
+        let v = d.path().join("versions").join(id);
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(v.join(format!("{id}.json")), profile.to_string()).unwrap();
+    }
+    let profile = version_json::load_for_java(d.path(), "child", java::JavaArch::Bits32).unwrap();
+    for (arch, want, forbidden) in [
+        (java::JavaArch::Bits32, "asm-9.5.jar", "asm-9.6.jar"),
+        (java::JavaArch::Bits64, "asm-9.6.jar", "asm-9.5.jar"),
+    ] {
+        let missing =
+            crate::services::file_verification::validate_for_arch(d.path(), "child", arch).unwrap();
+        assert!(
+            missing.iter().any(|m| m.contains(want))
+                && !missing.iter().any(|m| m.contains(forbidden)),
+            "{missing:?}"
+        );
+    }
+    let libs = crate::utils::library::resolve_library_files(&profile);
+    assert!(
+        libs.iter()
+            .any(|l| l.relative_path.ends_with("asm-9.5.jar")),
+        "resolved {libs:?}"
+    );
+}
+
+#[test]
+fn regression_virtual_assets() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let h = crate::utils::file_utils::sha1_hex(b"correct");
+    let obj = root.join("assets/objects").join(&h[..2]).join(&h);
+    let dest = root.join("assets/virtual/legacy/test.ogg");
+    for p in [
+        obj.parent().unwrap(),
+        dest.parent().unwrap(),
+        &root.join("assets/indexes"),
+    ] {
+        std::fs::create_dir_all(p).unwrap()
+    }
+    std::fs::write(&obj, b"correct").unwrap();
+    std::fs::write(&dest, b"damaged").unwrap();
+    let custom = root.join("resources/test.ogg");
+    std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+    std::fs::write(&custom, b"local").unwrap();
+    std::fs::write(
+        root.join("assets/indexes/legacy.json"),
+        serde_json::json!({"virtual":true,"map_to_resources":true,"objects":{"test.ogg":{"hash":h,"size":7}}}).to_string(),
+    )
+    .unwrap();
+    prepare_legacy_assets(
+        root,
+        &serde_json::json!({"assetIndex":{"id":"legacy"}}),
+        root,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(dest).unwrap(), "correct");
+    assert_eq!(std::fs::read(custom).unwrap(), b"local");
 }

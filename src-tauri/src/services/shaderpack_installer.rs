@@ -3,17 +3,15 @@
 //! 与资源包安装同源，但 Modrinth 上光影包挂在 `iris` / `optifine` 两个 loader 下，
 //! 一个包通常两个都标。这里按实例实际装的光影加载器挑 loader，落盘位置是实例的 `shaderpacks` 目录。
 
+use super::pack_install::{download_version, install_pack};
 use crate::errors::LauncherError;
-use crate::models::DownloadJob;
 use crate::models::modpack::*;
-use crate::services::{config, download, launcher, modrinth};
+use crate::services::{config, launcher, modrinth};
 use crate::utils::file_utils;
 use log::info;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
 
 /// Modrinth 给光影包标的两个 loader；搜索时两个一起传，等于「Iris 或 OptiFine 能用的」
 const SHADER_LOADERS: [&str; 2] = ["iris", "optifine"];
@@ -93,7 +91,7 @@ impl ShaderPackInstaller {
             &context.game_version,
         )
         .await?;
-        install_version(&instance_name, &context.packs_dir, version).await
+        install_version(&instance_name, &context, version).await
     }
 
     pub async fn search(
@@ -159,7 +157,7 @@ impl ShaderPackInstaller {
                 })?,
         };
 
-        install_version(&instance_name, &context.packs_dir, version).await
+        install_version(&instance_name, &context, version).await
     }
 
     /// 用本地文件的 sha1 反查最新版本；已是最新的文件不会出现在结果里
@@ -292,11 +290,17 @@ async fn resolve_context(instance_name: &str) -> Result<PackContext, LauncherErr
 
 async fn install_version(
     instance_name: &str,
-    target: &Path,
+    context: &PackContext,
     version: ModrinthModpackVersion,
 ) -> Result<InstalledShaderPack, LauncherError> {
-    fs::create_dir_all(target)?;
-    let file_name = download_version(&version, target).await?;
+    let file_name = install_pack(
+        instance_name,
+        &context.game_dir,
+        &context.packs_dir,
+        "shaderpacks",
+        &version,
+    )
+    .await?;
     info!(
         "实例 {} 安装光影包 {} ({})",
         instance_name, version.name, file_name
@@ -308,49 +312,6 @@ async fn install_version(
         version_number: version.version_number,
         file_name,
     })
-}
-
-async fn download_version(
-    version: &ModrinthModpackVersion,
-    target_dir: &Path,
-) -> Result<String, LauncherError> {
-    let file = version
-        .files
-        .iter()
-        .find(|file| file.primary)
-        .or_else(|| version.files.first())
-        .ok_or_else(|| {
-            LauncherError::Custom(format!("版本 {} 没有可下载的文件", version.version_number))
-        })?;
-
-    file_utils::validate_file_name_or_error(&file.filename)?;
-
-    let job = DownloadJob {
-        url: file.url.clone(),
-        fallback_urls: Vec::new(),
-        path: target_dir.join(&file.filename),
-        size: file.size,
-        hash: (!file.hashes.sha1.trim().is_empty()).then(|| file.hashes.sha1.clone()),
-    };
-
-    let http = download::get_http_client();
-    let state = Arc::new(AtomicBool::new(true));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let since_last = Arc::new(AtomicU64::new(0));
-
-    download::download_file(
-        &http,
-        &job,
-        &file.url,
-        &state,
-        &cancel,
-        &downloaded,
-        &since_last,
-    )
-    .await?;
-
-    Ok(file.filename.clone())
 }
 
 /// shaderpacks 目录下的 zip，返回绝对路径与文件名
@@ -409,10 +370,8 @@ mod tests {
             .await
             .unwrap();
         let hash = version.files[0].hashes.sha1.clone();
-        let installed = super::install_version("test", dir.path(), version)
-            .await
-            .unwrap();
-        let path = dir.path().join(installed.file_name);
+        let name = super::download_version(&version, dir.path()).await.unwrap();
+        let path = dir.path().join(name);
         assert_eq!(crate::utils::file_utils::sha1_file(&path).unwrap(), hash);
         assert!(zip::ZipArchive::new(std::fs::File::open(path).unwrap()).is_ok());
     }

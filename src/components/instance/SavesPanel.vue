@@ -91,20 +91,22 @@ async function backupSave(save: SaveInfo) {
 }
 
 async function confirmRestore(backup: SaveBackupInfo) {
+  const task = scope.begin();
+  const isolated = versionIsolation.value;
+  const transfer = backup.isolated !== isolated;
   const confirmed = await notificationStore.confirm(
     t('saves.restoreTitle'),
-    t('saves.restoreConfirm', {
-      name: backup.displayName,
-      time: formatTimeAgo(backup.createdAt),
-    }),
+    (transfer ? t(isolated ? 'saves.transferLocal' : 'saves.transferShared') + ' ' : '') +
+      t('saves.restoreConfirm', {
+        name: backup.displayName,
+        time: formatTimeAgo(backup.createdAt),
+      }),
     'warning',
   );
-  if (!confirmed) return;
-
-  const task = scope.begin();
+  if (!confirmed || !scope.isCurrent(task)) return;
   busyKey.value = `restore:${backup.world}:${backup.fileName}`;
   try {
-    await saveApi.restore(task.instanceName, backup.world, backup.fileName);
+    await saveApi.restore(task.instanceName, backup.world, backup.fileName, isolated, transfer);
     if (!scope.isCurrent(task)) return;
     notificationStore.success(t('saves.restoreSuccess'), t('saves.restoreSuccessHint', { name: backup.displayName }));
     await load();

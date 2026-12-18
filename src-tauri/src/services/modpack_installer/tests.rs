@@ -122,10 +122,9 @@ fn test_sanitize_instance_name_falls_back_for_unusable_names() {
 }
 
 #[test]
-fn test_sanitize_instance_name_truncates_to_the_byte_limit() {
-    // 校验按字节算上限，64 个汉字有 192 字节，必须先截短
+fn test_sanitize_instance_name_truncates_to_the_character_limit() {
     let long = sanitize_instance_name(&"名".repeat(100));
-    assert!(long.len() <= 64);
+    assert_eq!(long.chars().count(), 64);
     assert!(file_utils::validate_instance_name(&long).is_valid);
 
     let ascii = sanitize_instance_name(&"a".repeat(100));

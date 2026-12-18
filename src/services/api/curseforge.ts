@@ -82,12 +82,17 @@ export const curseforgeApi = {
   },
 
   /** 返回需手动下载的受限文件清单，安装本体成功时为空数组 */
-  async installModpack(options: {
-    modpack_id: string;
-    version_id: string;
-    instance_name: string;
-    install_path: string;
-  }): Promise<CfManualFile[]> {
-    return withGameDirInfoInvalidation(() => invokeLong<CfManualFile[]>('install_curseforge_modpack', { options }));
+  async installModpack(
+    options: {
+      modpack_id: string;
+      version_id: string;
+      instance_name: string;
+      install_path: string;
+    },
+    operationId = crypto.randomUUID(),
+  ): Promise<CfManualFile[]> {
+    return withGameDirInfoInvalidation(() =>
+      invokeLong<CfManualFile[]>('install_curseforge_modpack', { options, operationId }),
+    );
   },
 };

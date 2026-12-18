@@ -43,13 +43,16 @@ export const modpackApi = {
     });
   },
 
-  async installModrinthModpack(options: {
-    modpack_id: string;
-    version_id: string;
-    instance_name: string;
-    install_path: string;
-  }): Promise<void> {
-    return withGameDirInfoInvalidation(() => invokeLong('install_modrinth_modpack', { options }));
+  async installModrinthModpack(
+    options: {
+      modpack_id: string;
+      version_id: string;
+      instance_name: string;
+      install_path: string;
+    },
+    operationId = crypto.randomUUID(),
+  ): Promise<void> {
+    return withGameDirInfoInvalidation(() => invokeLong('install_modrinth_modpack', { options, operationId }));
   },
 
   /** 读取本地 .mrpack 的清单，安装页据此展示包信息 */
@@ -59,9 +62,13 @@ export const modpackApi = {
 
   /** 从本地压缩包安装（.mrpack 与 CurseForge zip 自动识别），压缩包不会被移动或删除；
    * 返回值是 CurseForge 受限文件的手动下载清单，Modrinth 格式恒为空 */
-  async installLocalModpack(options: { filePath: string; instanceName: string }): Promise<CfManualFile[]> {
+  async installLocalModpack(
+    options: { filePath: string; instanceName: string },
+    operationId = crypto.randomUUID(),
+  ): Promise<CfManualFile[]> {
     return withGameDirInfoInvalidation(() =>
       invokeLong<CfManualFile[]>('install_local_modpack', {
+        operationId,
         options: { file_path: options.filePath, instance_name: options.instanceName },
       }),
     );

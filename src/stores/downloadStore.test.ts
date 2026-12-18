@@ -65,13 +65,16 @@ describe('DownloadStore', () => {
     await store.startDownload('B');
     await store.startDownload('C');
     store.removeQueued('C');
-    handler({ payload: progress({ bytes_downloaded: 20, total_bytes: 100 }) });
+    const operation_id = download.mock.calls[0][3];
+    handler({ payload: progress({ owner: 'queue', operation_id, bytes_downloaded: 20, total_bytes: 100 }) });
+    handler({ payload: progress({ owner: 'queue', operation_id: 'old', bytes_downloaded: 92, total_bytes: 100 }) });
+    handler({ payload: progress({ owner: 'pack', bytes_downloaded: 98, total_bytes: 100 }) });
     expect(store.percentage).toBe(20);
     handler({ payload: progress({ status: 'completed' }) });
     expect(download).toHaveBeenCalledTimes(1);
     expect(store.queue).toHaveLength(1);
     first.resolve();
-    await vi.waitFor(() => expect(download).toHaveBeenLastCalledWith('B', 'mirror'));
+    await vi.waitFor(() => expect(download).toHaveBeenLastCalledWith('B', 'mirror', 'queue', expect.any(String)));
     expect(store.percentage).toBeNull();
     next.resolve();
     await run;
@@ -102,18 +105,22 @@ describe('DownloadStore', () => {
     expect(api.api.version.cancelDownload).toHaveBeenCalledOnce();
     first.reject({ code: 'cancelled' });
     await run;
-    expect(download).toHaveBeenLastCalledWith('B', 'auto');
+    expect(download).toHaveBeenLastCalledWith('B', 'auto', 'queue', expect.any(String));
     expect(store.downloadError).toBeNull();
   });
-  it('外部下载期间只排队，不接管进度', async () => {
-    const store = useDownloadStore(),
-      handler = await getDownloadHandler();
+  it('两个同类任务均完成后才开始排队的下载', async () => {
+    const store = useDownloadStore();
+    await store.init();
+    const handler = vi.mocked(listen).mock.calls.find((c) => c[0] === 'download-activity')![1];
+    const activity = (operation_id: string, active: boolean) =>
+      handler({ event: 'download-activity', id: 1, payload: { owner: 'background', operation_id, active } });
     download.mockResolvedValue(undefined);
-    handler({ payload: progress() });
+    activity('a', true);
+    activity('b', true);
     await store.startDownload('A');
-    expect(store.isDownloading).toBe(false);
+    activity('a', false);
     expect(download).not.toHaveBeenCalled();
-    handler({ payload: progress({ status: 'completed' }) });
+    activity('b', false);
     expect(download).toHaveBeenCalledOnce();
   });
 });

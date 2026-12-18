@@ -17,6 +17,62 @@ use tauri::async_runtime;
 use tauri::{Emitter, Window};
 use tokio::sync::Mutex;
 
+tokio::task_local! { static PROGRESS: (String,String); }
+
+fn progress_context() -> (String, String) {
+    PROGRESS.with(Clone::clone)
+}
+
+pub(crate) async fn with_progress<T>(
+    window: &Window,
+    owner: &str,
+    id: Option<String>,
+    future: impl Future<Output = T>,
+) -> T {
+    let id = id.unwrap_or_else(crate::utils::file_utils::unique_suffix);
+    struct Activity<'a> {
+        window: &'a Window,
+        owner: &'a str,
+        id: &'a str,
+    }
+    impl Activity<'_> {
+        fn emit(&self, active: bool) {
+            let _ = self.window.emit(
+                "download-activity",
+                serde_json::json!({"owner":self.owner,"operation_id":self.id,"active":active}),
+            );
+        }
+    }
+    impl Drop for Activity<'_> {
+        fn drop(&mut self) {
+            self.emit(false);
+        }
+    }
+    let activity = Activity {
+        window,
+        owner,
+        id: &id,
+    };
+    activity.emit(true);
+    PROGRESS.scope((owner.into(), id.clone()), future).await
+}
+
+#[tokio::test]
+async fn concurrent_progress_scopes_do_not_leak() {
+    let task = async || {
+        tokio::task::yield_now().await;
+        progress_context()
+    };
+    let a = ("background".into(), "first".into());
+    let b = ("background".into(), "second".into());
+    let result = tokio::join!(
+        PROGRESS.scope(a.clone(), task()),
+        PROGRESS.scope(b.clone(), task())
+    );
+    assert_eq!(result, (a, b));
+    assert!(PROGRESS.try_with(Clone::clone).is_err());
+}
+
 // 每个取消入口只持有当前任务的弱引用，旧任务退出后取消状态随之失效。
 #[derive(Default)]
 pub(crate) struct CancelSlot(std::sync::Mutex<std::sync::Weak<AtomicBool>>);
@@ -52,6 +108,53 @@ pub(super) fn check_cancelled(cancel: &AtomicBool) -> Result<(), LauncherError> 
 }
 
 pub(super) async fn download_batch(
+    game_dir: &std::path::Path,
+    jobs: Vec<DownloadJob>,
+    window: &Window,
+    global_cancel: Arc<AtomicBool>,
+    staging: Option<(&std::path::Path, &std::path::Path)>,
+) -> Result<(), LauncherError> {
+    let batch = run_batch(game_dir, jobs, window, global_cancel, staging);
+    if PROGRESS.try_with(|_| ()).is_ok() {
+        batch.await
+    } else {
+        with_progress(window, "internal", None, batch).await
+    }
+}
+
+fn batch_lock_dir(
+    game_dir: &std::path::Path,
+    jobs: &[DownloadJob],
+) -> Result<std::path::PathBuf, LauncherError> {
+    if jobs.iter().any(|job| !job.path.starts_with(game_dir)) {
+        return Err(LauncherError::Custom(
+            "下载目标与当前任务的游戏目录不一致".into(),
+        ));
+    }
+    Ok(crate::services::instance::lock_dir(game_dir))
+}
+
+#[test]
+fn batch_uses_original_root_after_settings_change() {
+    let root = tempfile::tempdir().unwrap();
+    let original = root.path().join("first");
+    let changed = root.path().join("second");
+    let jobs = [DownloadJob {
+        path: original.join("libraries/example.jar"),
+        size: 1,
+        url: "demo".into(),
+        hash: None,
+        fallback_urls: vec![],
+    }];
+    assert_eq!(
+        batch_lock_dir(&original, &jobs).unwrap(),
+        original.join(".ar1s")
+    );
+    assert!(batch_lock_dir(&changed, &jobs).is_err());
+}
+
+async fn run_batch(
+    game_dir: &std::path::Path,
     jobs: Vec<DownloadJob>,
     window: &Window,
     global_cancel: Arc<AtomicBool>,
@@ -68,8 +171,7 @@ pub(super) async fn download_batch(
 
     let http = get_http_client();
 
-    let game_dir = std::path::PathBuf::from(&config.game_dir);
-    let lock_dir = crate::services::instance::lock_dir(&game_dir);
+    let lock_dir = batch_lock_dir(game_dir, &jobs)?;
     let state_dir = lock_dir.join("download_state");
     let state_file = state_dir.join(manifest_name(&jobs, staging));
 
@@ -85,7 +187,6 @@ pub(super) async fn download_batch(
     let total_size: u64 = jobs.iter().map(|j| j.size).sum();
     let mut filtered_jobs = jobs;
     order_jobs_for_dispatch(&mut filtered_jobs);
-    crate::utils::disk_space::ensure_space_for_download(&game_dir, &filtered_jobs)?;
 
     let download_state = Arc::new(Mutex::new(
         DownloadState::load_from_file(&state_file).unwrap_or_default(),
@@ -108,6 +209,7 @@ pub(super) async fn download_batch(
         filter_verified(&mut filtered_jobs, &verified, &mut snapshot)
     };
 
+    crate::utils::disk_space::ensure_space_for_download(game_dir, &filtered_jobs)?;
     // 预校验这一轮算出来的指纹必须落盘，下次才能跳过读盘
     crate::utils::file_utils::flush_verify_cache();
 
@@ -454,6 +556,7 @@ fn spawn_progress_reporter(
     window: Window,
     total_size: u64,
 ) -> tauri::async_runtime::JoinHandle<()> {
+    let (owner, operation_id) = progress_context();
     let report_interval = Duration::from_millis(200);
 
     async_runtime::spawn(async move {
@@ -478,6 +581,8 @@ fn spawn_progress_reporter(
             };
 
             let progress = DownloadProgress {
+                owner: owner.clone(),
+                operation_id: operation_id.clone(),
                 bytes_downloaded: current_bytes,
                 total_bytes: total_size,
                 speed,
@@ -649,9 +754,12 @@ fn emit_cancelled_progress(window: &Window, bytes: u64, total: u64) {
         0
     };
 
+    let (owner, operation_id) = progress_context();
     let _ = window.emit(
         "download-progress",
         &DownloadProgress {
+            owner,
+            operation_id,
             bytes_downloaded: bytes,
             total_bytes: total,
             speed: 0.0,
@@ -669,9 +777,12 @@ fn emit_error_progress(window: &Window, bytes: u64, total: u64, error_msg: &str)
         0
     };
 
+    let (owner, operation_id) = progress_context();
     let _ = window.emit(
         "download-progress",
         &DownloadProgress {
+            owner,
+            operation_id,
             bytes_downloaded: bytes,
             total_bytes: total,
             speed: 0.0,
@@ -683,9 +794,12 @@ fn emit_error_progress(window: &Window, bytes: u64, total: u64, error_msg: &str)
 }
 
 fn emit_completed_progress(window: &Window, bytes: u64, total: u64) {
+    let (owner, operation_id) = progress_context();
     let _ = window.emit(
         "download-progress",
         &DownloadProgress {
+            owner,
+            operation_id,
             bytes_downloaded: bytes,
             total_bytes: total,
             speed: 0.0,

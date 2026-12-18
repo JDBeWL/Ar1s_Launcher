@@ -95,11 +95,38 @@ describe('useGameLaunch 文件修复', () => {
     expect(mocks.launchInstance).toHaveBeenCalledOnce();
   });
 
+  it('先选择临时 Java 再检查依赖', async () => {
+    const path = 'C:/java32/bin/java.exe';
+    mocks.checkJavaCompatibility.mockResolvedValue({
+      compatible: false,
+      recommendedJavaPath: path,
+      recommendedJavaVersion: 17,
+    });
+    mocks.choice.mockResolvedValueOnce('temp');
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    const { launchInstance } = setup();
+    expect(await launchInstance('A')).toBe(true);
+    expect(mocks.validateVersionFiles.mock.calls).toEqual([['A', path]]);
+    expect(mocks.launchInstance).toHaveBeenCalledWith('A', path, undefined);
+  });
+
+  it('更换 Java 重启时按临时 JVM 校验、修复并复查', async () => {
+    mocks.validateVersionFiles.mockResolvedValueOnce(['native.jar']).mockResolvedValue([]);
+    const { relaunchWithJava } = setup();
+    const path = 'C:/java32/bin/java.exe';
+    expect(await relaunchWithJava('A', path)).toBe(true);
+    expect(mocks.validateVersionFiles.mock.calls).toEqual([
+      ['A', path],
+      ['A', path],
+    ]);
+    expect(mocks.downloadVersion).toHaveBeenCalledWith('A', 'auto', 'background', expect.any(String), path);
+  });
+
   it('修复后仍有缺失时不循环修复也不启动', async () => {
     const { launchInstance } = setup();
     expect(await launchInstance('A')).toBe(false);
     expect(mocks.downloadVersion).toHaveBeenCalledOnce();
-    expect(mocks.downloadVersion).toHaveBeenCalledWith('A', 'auto', 'background');
+    expect(mocks.downloadVersion).toHaveBeenCalledWith('A', 'auto', 'background', expect.any(String), undefined);
     expect(mocks.validateVersionFiles).toHaveBeenCalledTimes(2);
     expect(mocks.launchInstance).not.toHaveBeenCalled();
     expect(mocks.error).toHaveBeenCalledOnce();

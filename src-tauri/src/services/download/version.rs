@@ -23,12 +23,13 @@ use tauri::{Emitter, Window};
 ///
 /// Fabric/Quilt 的「安装」只写一份 profile、库文件没人下；Forge/NeoForge 已下过自己那批，这里按在位跳过
 pub async fn ensure_declared_libraries(
+    game_dir: &Path,
     version_json: &serde_json::Value,
     window: &Window,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
     let config = load_config()?;
-    let libraries_base_dir = PathBuf::from(&config.game_dir).join("libraries");
+    let libraries_base_dir = game_dir.join("libraries");
     let source = DownloadSource::from_setting(config.download_mirror.as_deref());
 
     let mut downloads = Vec::new();
@@ -39,26 +40,35 @@ pub async fn ensure_declared_libraries(
     }
 
     info!("补下载加载器库文件: {} 个", downloads.len());
-    download_batch(downloads, window, cancel, None).await
+    download_batch(game_dir, downloads, window, cancel, None).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VersionDownloadScope {
-    Full,
+    Full(crate::services::java::JavaArch),
     Core,
 }
 
 pub async fn process_and_download_version(
+    java_path: Option<String>,
     version_id: String,
     mirror: Option<String>,
     window: &Window,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
+    let config = load_config()?;
+    let root = crate::services::launcher::java::resolve_game_dir(&config.game_dir);
+    let id = version_id.clone();
+    let arch = tokio::task::spawn_blocking(move || {
+        crate::services::launcher::java::preflight_arch(&config, &id, java_path.as_deref())
+    })
+    .await??;
     download_version(
+        root,
         version_id,
         mirror,
         window,
-        VersionDownloadScope::Full,
+        VersionDownloadScope::Full(arch),
         cancel,
     )
     .await
@@ -66,12 +76,14 @@ pub async fn process_and_download_version(
 
 /// 只准备加载器安装和启动校验需要的原版核心：版本 JSON + client jar
 pub async fn ensure_version_core(
+    game_dir: &Path,
     version_id: String,
     mirror: Option<String>,
     window: &Window,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
     download_version(
+        game_dir.to_owned(),
         version_id,
         mirror,
         window,
@@ -82,6 +94,7 @@ pub async fn ensure_version_core(
 }
 
 async fn download_version(
+    game_dir: PathBuf,
     version_id: String,
     mirror: Option<String>,
     window: &Window,
@@ -90,7 +103,13 @@ async fn download_version(
 ) -> Result<(), LauncherError> {
     let mut visited = std::collections::HashSet::new();
 
-    let game_dir = PathBuf::from(&load_config()?.game_dir);
+    // 核心下载的调用方已持锁，加载器修复会自行重新加锁。
+    let guard = match scope {
+        VersionDownloadScope::Full(_) => {
+            Some(crate::services::instance::acquire_instance_lock(&game_dir).await?)
+        }
+        VersionDownloadScope::Core => None,
+    };
     download_version_inner(
         version_id.clone(),
         mirror,
@@ -102,19 +121,21 @@ async fn download_version(
     )
     .await?;
     check_cancelled(&cancel)?;
-    if scope == VersionDownloadScope::Full {
+    drop(guard);
+    if let VersionDownloadScope::Full(arch) = scope {
         crate::services::loaders::artifacts::repair(&game_dir, &version_id, &cancel).await?;
-    }
-    // 父子层可能引用相同路径。所有层落盘后再确认最终的继承链。
-    if scope == VersionDownloadScope::Full {
-        tokio::task::spawn_blocking(move || confirm_inherited_files(&game_dir, &version_id))
+        tokio::task::spawn_blocking(move || confirm_inherited_files(&game_dir, &version_id, arch))
             .await??;
     }
     check_cancelled(&cancel)
 }
 
-fn confirm_inherited_files(game_dir: &Path, id: &str) -> Result<(), LauncherError> {
-    let missing = crate::services::file_verification::validate_files(game_dir, id)?;
+fn confirm_inherited_files(
+    game_dir: &Path,
+    id: &str,
+    arch: crate::services::java::JavaArch,
+) -> Result<(), LauncherError> {
+    let missing = crate::services::file_verification::validate_for_arch(game_dir, id, arch)?;
     if let Some(first) = missing.first() {
         return Err(LauncherError::Custom(format!(
             "版本 {id} 仍有 {} 个文件需要修复，{first}",
@@ -159,11 +180,14 @@ async fn download_version_inner(
     // 整合包/mod 加载器版本：本地 JSON 存在且有 inheritsFrom
     let local_version_json_path = version_dir.join(format!("{}.json", version_id));
     let has_profile = local_version_json_path.try_exists()?;
-    let (version_json, text, download_source) = if has_profile {
+    let (mut version_json, text, download_source) = if has_profile {
         let local_text = fs::read_to_string(&local_version_json_path)?;
-        let local_json: serde_json::Value = serde_json::from_str(&local_text)
+        let mut local_json: serde_json::Value = serde_json::from_str(&local_text)
             .map_err(|e| LauncherError::Custom(format!("解析本地版本JSON失败: {}", e)))?;
 
+        if scope == VersionDownloadScope::Core {
+            check_base_identity(game_dir, &version_id, &local_json)?;
+        }
         if let Some(inherits_from) = local_json["inheritsFrom"].as_str() {
             file_utils::validate_version_id_or_error(inherits_from)?;
             info!("版本 {} 继承自 {}", version_id, inherits_from);
@@ -179,10 +203,11 @@ async fn download_version_inner(
             .await?;
 
             check_cancelled(cancel)?;
-            if scope == VersionDownloadScope::Full {
+            if let VersionDownloadScope::Full(arch) = scope {
+                crate::services::launcher::adapt_java_arch(&mut local_json, arch);
                 let jobs = collect_dependencies(&client, &local_json, game_dir, source).await?;
                 if !jobs.is_empty() {
-                    download_batch(jobs, window, cancel.clone(), None).await?;
+                    download_batch(game_dir, jobs, window, cancel.clone(), None).await?;
                 }
             }
             return check_cancelled(cancel);
@@ -199,12 +224,13 @@ async fn download_version_inner(
         verify_orphan(&core).await?;
     }
     let mut downloads = vec![core.clone()];
-    if scope == VersionDownloadScope::Full {
+    if let VersionDownloadScope::Full(arch) = scope {
+        crate::services::launcher::adapt_java_arch(&mut version_json, arch);
         downloads
             .extend(collect_dependencies(&client, &version_json, game_dir, download_source).await?);
     }
     let mapping = staging.as_ref().map(|dir| (dir.path(), target.as_path()));
-    download_batch(downloads, window, cancel.clone(), mapping).await?;
+    download_batch(game_dir, downloads, window, cancel.clone(), mapping).await?;
     check_cancelled(cancel)?;
     if !has_profile {
         publish_version(staging, &target, &version_id, &text, core, cancel).await?;
@@ -736,7 +762,10 @@ mod tests {
         let profile = json!({"id":"child","inheritsFrom":"base","assetIndex":{"id":"custom","url":url},
             "libraries":[{"downloads":{"artifact":{"path":"lib.jar","size":4,"sha1":hash}}}]});
         fs::write(root.join("versions/child/child.json"), profile.to_string()).unwrap();
-        assert!(super::confirm_inherited_files(root, "child").is_err());
+        assert!(
+            super::confirm_inherited_files(root, "child", crate::services::java::JavaArch::Unknown)
+                .is_err()
+        );
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(std::time::Duration::from_secs(5))
@@ -748,12 +777,16 @@ mod tests {
         server.await.unwrap();
         assert_eq!(jobs.len(), 2);
         assert!(root.join("assets/indexes/custom.json").is_file());
-        assert!(super::confirm_inherited_files(root, "child").is_err());
+        assert!(
+            super::confirm_inherited_files(root, "child", crate::services::java::JavaArch::Unknown)
+                .is_err()
+        );
         for job in jobs {
             fs::create_dir_all(job.path.parent().unwrap()).unwrap();
             fs::write(job.path, b"data").unwrap();
         }
-        super::confirm_inherited_files(root, "child").unwrap();
+        super::confirm_inherited_files(root, "child", crate::services::java::JavaArch::Unknown)
+            .unwrap();
         assert!(
             super::collect_dependencies(
                 &client,
@@ -992,4 +1025,54 @@ mod tests {
             format!("{}/maven/com/example/tool/1.0/tool-1.0.jar", BMCL_BASE)
         );
     }
+}
+
+fn check_base_identity(
+    root: &Path,
+    id: &str,
+    json: &serde_json::Value,
+) -> Result<(), LauncherError> {
+    let actual =
+        crate::services::instance::find_real_minecraft_version(id, json, &root.join("versions"));
+    if crate::services::instance::client_version(&root.join("versions"), id)
+        .is_some_and(|jar| jar != id)
+        || json["inheritsFrom"].is_string()
+        || actual.as_deref() != Some(id)
+        || json["id"] != id
+    {
+        return Err(LauncherError::Custom(format!(
+            "基础版本 {id} 已被其他实例占用，请先重命名该实例"
+        )));
+    }
+    Ok(())
+}
+#[test]
+fn core_rejects_version_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("versions/1.21.1");
+    fs::create_dir_all(&base).unwrap();
+    let profile = serde_json::json!({"id":"1.21.1"});
+    assert!(check_base_identity(dir.path(), "1.21.1", &profile).is_ok());
+    fs::write(base.join("instance.json"), r#"{"minecraft":"1.20.1"}"#).unwrap();
+    assert!(check_base_identity(dir.path(), "1.21.1", &profile).is_err());
+}
+
+#[test]
+fn regression_alias_with_metadata() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("versions/1.21.1");
+    fs::create_dir_all(&base).unwrap();
+    let mut jar = zip::ZipWriter::new(fs::File::create(base.join("1.21.1.jar")).unwrap());
+    jar.start_file("version.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    jar.write_all(br#"{"id":"1.20.1"}"#).unwrap();
+    drop(jar.finish().unwrap());
+    let profile = serde_json::json!({"id":"1.21.1"});
+    assert!(check_base_identity(root.path(), "1.21.1", &profile).is_err());
+    fs::write(base.join("instance.json"), r#"{"minecraft":"1.21.1"}"#).unwrap();
+    assert!(
+        check_base_identity(root.path(), "1.21.1", &profile).is_err(),
+        "metadata hid conflicting jar"
+    );
 }

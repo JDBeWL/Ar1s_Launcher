@@ -10,7 +10,7 @@ export default {
     autoBackupDefaultOff: 'Off by default',
     retentionLabel: 'Keep automatic backups',
     retentionSuffix: 'per world',
-    retentionHint: 'Range 1–50; only automatic and pre-restore backups count, manual backups are never pruned.',
+    retentionHint: 'Keep 1–50 backups per world for each category separately. Manual backups are never pruned.',
     isolationWarning:
       'Version isolation is off: every instance shares these saves, but backups are still stored per instance.',
     emptyTitle: 'No saves',
@@ -27,9 +27,12 @@ export default {
     backupSuccessHint: 'Backed up “{name}”',
     backupFailed: 'Backup failed',
     restoreTitle: 'Restore save',
-    restoreConfirm: 'Replace “{name}” with the backup from {time}? The current save will be backed up first.',
+    transferLocal: 'Shared or unknown backup source. This writes to the isolated world.',
+    transferShared: 'Isolated or unknown backup source. This writes to the world shared by all instances.',
+    restoreConfirm:
+      'Replace “{name}” with the backup from {time}? The current save will be backed up or kept in saves/.old-* if level.dat is missing.',
     restoreSuccess: 'Restore complete',
-    restoreSuccessHint: 'Restored “{name}”; the previous save was backed up automatically',
+    restoreSuccessHint: 'Restored “{name}”; any existing save was preserved',
     restoreFailed: 'Restore failed',
     deleteBackupTitle: 'Delete backup',
     deleteBackupConfirm: 'Delete the backup of “{name}” from {time}?',

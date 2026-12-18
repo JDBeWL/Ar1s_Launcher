@@ -334,6 +334,26 @@ pub async fn set_shaders_enabled(
     list_shader_packs(&instance_name)
 }
 
+fn clear_deleted_shader(context: &ShaderContext, name: &str) -> Result<(), LauncherError> {
+    let Some(path) = context.config_path.as_deref() else {
+        return Ok(());
+    };
+    // 列表读取可以忽略配置错误，删除操作必须让错误触发文件回滚。
+    let mut properties = PropertiesFile::load(path)?;
+    if !properties
+        .get("shaderPack")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(name))
+    {
+        return Ok(());
+    }
+    match context.backend {
+        Backend::Iris | Backend::Oculus => properties.set("shaderPack", ""),
+        Backend::OptiFine => properties.set("shaderPack", "OFF"),
+        Backend::Unknown => return Ok(()),
+    }
+    properties.save()
+}
+
 pub async fn delete_shader_pack(
     instance_name: String,
     file_name: String,
@@ -350,27 +370,7 @@ pub async fn delete_shader_pack(
         )));
     }
 
-    // 删的正是配置里选中的包时，先把选择清掉，否则游戏会对着一个空名字报错
-    if read_state(&context)
-        .selected
-        .as_deref()
-        .is_some_and(|name| name.eq_ignore_ascii_case(&file_name))
-        && let Some(config_path) = context.config_path.as_deref()
-    {
-        let mut properties = PropertiesFile::load(config_path)?;
-        match context.backend {
-            Backend::Iris | Backend::Oculus => properties.set("shaderPack", ""),
-            Backend::OptiFine => properties.set("shaderPack", "OFF"),
-            Backend::Unknown => {}
-        }
-        properties.save()?;
-    }
-
-    if path.is_dir() {
-        fs::remove_dir_all(&path)?;
-    } else {
-        fs::remove_file(&path)?;
-    }
+    file_utils::delete_pack(&path, || clear_deleted_shader(&context, &file_name))?;
     info!("已删除光影包: {}", path.display());
     Ok(())
 }
@@ -680,7 +680,7 @@ impl PropertiesFile {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        // 先写临时文件再走 .bak 回滚替换：中途失败不会留下半截配置
+        // 先写临时文件再原子替换：中途失败不会留下半截配置
         let file_name = self
             .path
             .file_name()
@@ -820,6 +820,23 @@ mod tests {
             backend,
             config_path: backend.config_path(root),
         }
+    }
+
+    #[test]
+    fn deleting_shader_restores_file_when_config_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path(), Backend::OptiFine);
+        fs::create_dir_all(ctx.config_path.as_ref().unwrap()).unwrap();
+        fs::create_dir_all(&ctx.packs_dir).unwrap();
+        let pack = ctx.packs_dir.join("a.zip");
+        fs::write(&pack, "shader").unwrap();
+        assert!(
+            crate::utils::file_utils::delete_pack(&pack, || super::clear_deleted_shader(
+                &ctx, "a.zip"
+            ))
+            .is_err()
+        );
+        assert_eq!(fs::read(pack).unwrap(), b"shader");
     }
 
     #[test]

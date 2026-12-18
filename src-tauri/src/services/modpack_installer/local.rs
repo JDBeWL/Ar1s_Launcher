@@ -109,15 +109,8 @@ pub(super) fn sanitize_instance_name(raw: &str) -> String {
         });
     }
 
-    // 实例名上限 64，校验函数量的是字节数，所以先按字符裁再按字节收缩
-    let mut candidate: String = cleaned.chars().take(64).collect();
-    candidate = candidate
-        .trim_matches(|c: char| c == ' ' || c == '.')
-        .to_string();
-    while candidate.len() > 64 {
-        candidate.pop();
-    }
-    let candidate = candidate.trim_end_matches([' ', '.']).to_string();
+    let candidate: String = cleaned.chars().take(64).collect();
+    let candidate = candidate.trim_matches([' ', '.']).to_owned();
 
     // 长度之外还不合法（CON、NUL 之类的保留名）就没救了，直接用兜底名
     if candidate.is_empty() || !file_utils::validate_instance_name(&candidate).is_valid {

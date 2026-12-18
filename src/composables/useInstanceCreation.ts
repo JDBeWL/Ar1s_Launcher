@@ -242,7 +242,9 @@ export function useInstanceCreation() {
     progressIndeterminate.value = progressData.indeterminate;
   });
 
+  let operationId = crypto.randomUUID();
   const downloadProgressSub = useEventSubscription<DownloadProgress>('download-progress', (event) => {
+    if (event.payload.owner !== 'creation' || event.payload.operation_id !== operationId) return;
     const data = event.payload;
     if (data.status === 'downloading') {
       progressValue.value = data.percent;
@@ -335,7 +337,8 @@ export function useInstanceCreation() {
         try {
           await downloadProgressSub.subscribe();
           const mirror = settingsStore.downloadMirror || undefined;
-          await api.version.downloadVersion(finalInstanceName, mirror, 'background');
+          operationId = crypto.randomUUID();
+          await api.version.downloadVersion(finalInstanceName, mirror, 'creation', operationId);
           progressText.value = translate('customInstall.validatingFiles');
           const remaining = await api.version.validateVersionFiles(finalInstanceName);
           if (remaining.length) {

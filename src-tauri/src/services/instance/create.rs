@@ -67,6 +67,7 @@ pub async fn create_instance(
     send_progress(10, "准备基础版本核心...", true);
     let config = config::load_config()?;
     download::ensure_version_core(
+        &game_dir,
         base_version_id.clone(),
         config.download_mirror.clone(),
         window,
@@ -109,8 +110,13 @@ pub async fn create_instance(
             .and_then(|content| serde_json::from_str::<Value>(&content).ok())
         {
             Some(json) => {
-                if let Err(e) =
-                    download::ensure_declared_libraries(&json, window, Default::default()).await
+                if let Err(e) = download::ensure_declared_libraries(
+                    &game_dir,
+                    &json,
+                    window,
+                    Default::default(),
+                )
+                .await
                 {
                     warn!("加载器库文件没补全，首次启动前可能需要「修复实例」: {}", e);
                 }

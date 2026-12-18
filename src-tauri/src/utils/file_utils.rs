@@ -23,7 +23,7 @@ fn validate_safe_component(name: &str, label: &str, max_len: usize) -> Result<()
         return Err(format!("{label}不能为空"));
     }
 
-    if name.len() > max_len {
+    if name.chars().count() > max_len {
         return Err(format!("{label}不能超过 {max_len} 个字符"));
     }
 
@@ -380,41 +380,56 @@ fn copy_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// 用 `staged` 覆盖 `target`，尽量不出现「旧文件已删、新文件还没就位」的窗口。
-///
-/// 直接 remove + rename 在 Windows 上有真实风险：杀软扫描、索引器或用户开着文件都会让第二步失败，
-/// 而旧文件这时已经没了。所以先把旧文件改名成 `.bak`（同卷 rename 是原子的），失败就把 `.bak` 改回去
+/// 同卷文件直接替换。旧版崩溃遗留的备份只能在新文件就位后清除。
 pub fn replace_file_atomically(staged: &Path, target: &Path) -> Result<(), LauncherError> {
     let backup = backup_path_for(target);
-
-    // 上一轮崩溃可能留下同名 .bak，先清掉，否则下面的 rename 会失败
-    if backup.exists() {
-        let _ = fs::remove_file(&backup);
+    if !target.try_exists()? && backup.is_file() {
+        fs::rename(&backup, target)?;
     }
+    fs::rename(staged, target).map_err(|e| {
+        LauncherError::Custom(format!("无法写入新文件 {}: {}", target.display(), e))
+    })?;
+    let _ = fs::remove_file(backup);
+    Ok(())
+}
 
-    let had_old = target.exists();
-    if had_old {
-        fs::rename(target, &backup).map_err(|e| {
-            LauncherError::Custom(format!("无法暂存旧文件 {}: {}", target.display(), e))
-        })?;
-    }
-
-    if let Err(e) = fs::rename(staged, target) {
-        // 新文件没就位，把旧文件还回去，别让调用方看到「文件没了」
-        if had_old {
-            let _ = fs::rename(&backup, target);
+/// 先将包移出游戏目录，配置提交失败时恢复。移走失败不会触碰配置。
+pub(crate) fn delete_pack(
+    path: &Path,
+    deselect: impl FnOnce() -> Result<(), LauncherError>,
+) -> Result<(), LauncherError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| LauncherError::Custom("无效的包路径".into()))?;
+    let trash = tempfile::tempdir_in(parent.parent().unwrap_or(parent))?;
+    let saved = trash.path().join("pack");
+    fs::rename(path, &saved)?;
+    if let Err(err) = deselect() {
+        if let Err(reason) = fs::rename(&saved, path) {
+            let backup = trash.keep();
+            return Err(LauncherError::Custom(format!(
+                "{err}，原包保留于 {}: {reason}",
+                backup.display()
+            )));
         }
-        return Err(LauncherError::Custom(format!(
-            "无法写入新文件 {}: {}",
-            target.display(),
-            e
-        )));
+        return Err(err);
     }
-
-    if had_old {
-        let _ = fs::remove_file(&backup);
+    if let Err(err) = trash.close() {
+        log::warn!("清理已移出的包失败: {err}");
     }
     Ok(())
+}
+
+#[test]
+fn pack_delete_preserves_selection_on_move_failure_and_restores_on_write_failure() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("local.zip");
+    assert!(delete_pack(&path, || panic!("selection changed")).is_err());
+    fs::write(&path, b"user").unwrap();
+    assert!(delete_pack(&path, || Err(LauncherError::Cancelled)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"user");
+    delete_pack(&path, || Ok(())).unwrap();
+    assert!(!path.exists());
 }
 
 /// 配置写入失败时保留旧包，撤销新文件。
@@ -430,14 +445,32 @@ pub(crate) fn commit_pack_update(
     if old == target {
         return replace_file_atomically(staged, target);
     }
+    if target.try_exists()? {
+        return Err(LauncherError::Custom("目标文件已存在".into()));
+    }
+    // 旧包无法移走时不能更改游戏配置。暂存文件和原包位于同一卷。
+    let rollback = tempfile::tempdir_in(old.parent().unwrap_or(Path::new(".")))?;
+    let saved = rollback.path().join("original");
     tempfile::TempPath::try_from_path(staged)?
         .persist_noclobber(target)
         .map_err(|e| e.error)?;
+
+    if let Err(error) = fs::rename(old, &saved) {
+        fs::remove_file(target)?;
+        return Err(error.into());
+    }
     if let Err(error) = select() {
+        if let Err(reason) = fs::rename(&saved, old) {
+            let path = rollback.keep();
+            let _ = fs::remove_file(target);
+            return Err(LauncherError::Custom(format!(
+                "{error}，旧包保留于 {}: {reason}",
+                path.display()
+            )));
+        }
         fs::remove_file(target)?;
         return Err(error);
     }
-    fs::remove_file(old)?;
     Ok(())
 }
 
@@ -489,7 +522,7 @@ pub fn verify_file(
         return Ok(false);
     }
 
-    if expected_hash.is_none() && jar_path(path) {
+    if expected_hash.is_none() && archive_path(path) {
         return Ok(intact_jar(path));
     }
     if verify_cache::matches(path, &metadata, expected_hash) {
@@ -533,12 +566,15 @@ impl Drop for TempPathGuard {
     }
 }
 
-pub(crate) fn jar_path(path: &Path) -> bool {
+pub(crate) fn archive_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
             let name = name.to_ascii_lowercase();
-            name.ends_with(".jar") || name.ends_with(".jar.part")
+            let name = name.strip_suffix(".part").unwrap_or(&name);
+            [".jar", ".zip", ".mrpack"]
+                .iter()
+                .any(|ext| name.ends_with(ext))
         })
 }
 pub(crate) fn intact_jar(path: &Path) -> bool {
@@ -1016,4 +1052,39 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert!(!dir.path().join("mod.jar.ar1s-bak").exists());
     }
+}
+
+#[test]
+fn unicode_instance_length() {
+    assert!(validate_instance_name(&"界".repeat(64)).is_valid);
+    assert!(!validate_instance_name(&"界".repeat(65)).is_valid);
+}
+#[cfg(windows)]
+#[test]
+fn locked_pack_keeps_selection() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.zip");
+    let new = dir.path().join("new.zip");
+    let stage = dir.path().join("stage");
+    fs::write(&old, "old").unwrap();
+    fs::write(&stage, "new").unwrap();
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&old)
+        .unwrap();
+    assert!(commit_pack_update(&old, &stage, &new, || panic!("selection changed")).is_err());
+    assert!(delete_pack(&old, || panic!("selection changed")).is_err());
+    assert!(old.exists() && !new.exists());
+}
+
+#[test]
+fn regression_last_backup() {
+    let d = tempfile::tempdir().unwrap();
+    let target = d.path().join("options.txt");
+    let saved = backup_path_for(&target);
+    fs::write(&saved, b"original").unwrap();
+    assert!(replace_file_atomically(&d.path().join("missing"), &target).is_err());
+    assert_eq!(fs::read(target).unwrap(), b"original");
 }

@@ -4,7 +4,7 @@
 
 一个基于Tauri框架构建的现代化Minecraft启动器，使用Vuetify提供Material Design 3风格的用户界面。
 
-![Version](https://img.shields.io/badge/version-1.2.0-blue)
+![Version](https://img.shields.io/badge/version-1.2.1-blue)
 ![Tauri](https://img.shields.io/badge/Tauri-2.12-orange)
 ![Vue](https://img.shields.io/badge/Vue-3.5-green)
 ![Rust](https://img.shields.io/badge/Rust-1.95+-red)
@@ -19,6 +19,7 @@
 - **实例系统**: 独立的游戏实例，支持创建、重命名、删除，并提供实例详情页
 - **Mod加载器支持**: 支持 Forge、Fabric、Quilt、NeoForge 四种主流加载器
 - **整合包安装**支持 Modrinth 和 CurseForge（实验性），也可导入本地 .mrpack 和 CurseForge ZIP 文件。
+- **整合包本地修改**：启动时保留当前加载器和本地模组。可以直接在实例的 `mods` 目录添加、禁用或移除模组，无需修改整合包清单。游戏文件校验不会按原清单还原模组，检查更新后也需要手动选择安装。
 - **模组管理**: 按实例版本与加载器搜索安装 Modrinth 和 CurseForge 模组。Modrinth 支持自动补齐依赖，CurseForge 搜索无结果时自动改查 [MCIM 索引](https://www.mcimirror.top/guide/platform/curseforge)。
 - **光影包管理**: 按实例版本从 Modrinth 或 CurseForge（通过 MCIM）搜索安装光影包，一键启用并写回 Iris / Oculus / OptiFine 的配置。更新检查支持 Modrinth 能识别的文件。
 - **多语言界面**: 简体中文与英文，可在设置中即时切换，无需重启；首次启动跟随系统语言

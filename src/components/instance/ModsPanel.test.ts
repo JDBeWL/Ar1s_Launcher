@@ -85,6 +85,26 @@ describe('ModsPanel', () => {
     expect(wrapper.text()).toContain('Iris Shaders');
   });
 
+  it('打开或切换实例只读取本地模组，检查更新也不会自动安装', async () => {
+    const wrapper = mountPanel();
+    await settle();
+    await wrapper.setProps({ instanceName: 'Custom Pack' });
+    await settle();
+    expect(services.instanceApi.getMods).toHaveBeenCalledWith('Custom Pack');
+    expect(services.modApi.checkModUpdates).not.toHaveBeenCalled();
+    services.modApi.checkModUpdates.mockResolvedValue([
+      { fileName: 'sodium.jar', versionId: 'new', projectId: 'sodium', versionNumber: '0.6.0' },
+    ]);
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('检查更新'))!
+      .trigger('click');
+    await settle();
+    expect(services.modApi.checkModUpdates).toHaveBeenCalledOnce();
+    expect(services.modApi.updateMod).not.toHaveBeenCalled();
+    expect(services.instanceApi.setModEnabled).not.toHaveBeenCalled();
+  });
+
   it('切换开关时按相反状态写回并通知父级刷新', async () => {
     const wrapper = mountPanel();
     await settle();

@@ -78,7 +78,7 @@ pub(super) fn read_instance_metadata(instance_dir: &Path) -> Option<InstanceMeta
 }
 
 /// 旧版自定义原版可能只有改名后的 id，优先使用客户端自身记录的发行版本。
-fn client_version(versions_dir: &Path, id: &str) -> Option<String> {
+pub(crate) fn client_version(versions_dir: &Path, id: &str) -> Option<String> {
     let dir = crate::utils::file_utils::version_dir(versions_dir, id).ok()?;
     let path = dir.join(format!("{id}.jar"));
     let file = fs::File::open(&path).ok()?;

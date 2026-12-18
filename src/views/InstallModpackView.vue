@@ -115,7 +115,7 @@
                     </span>
                     <span v-else>{{ t('installModpack.preparingCompletion') }}</span>
                     <span v-if="versionDownload">
-                      {{ formatSpeed(versionDownload.speed) }} · {{ versionDownload.percent }}%
+                      {{ formatSpeed(versionDownload.speed * 1024) }} · {{ versionDownload.percent }}%
                     </span>
                   </div>
                   <v-progress-linear
@@ -212,7 +212,7 @@
                     {{ formatBytes(versionDownload.bytes_downloaded) }} /
                     {{ formatBytes(versionDownload.total_bytes) }}
                   </span>
-                  <span>{{ formatSpeed(versionDownload.speed) }} · {{ versionDownload.percent }}%</span>
+                  <span>{{ formatSpeed(versionDownload.speed * 1024) }} · {{ versionDownload.percent }}%</span>
                 </div>
                 <v-progress-linear
                   :model-value="versionDownload.percent"
@@ -248,6 +248,9 @@
                     </v-btn>
                   </template>
                 </template>
+                <v-btn v-else-if="manualDownloads.length" variant="text" @click="finishLater">{{
+                  t('installModpack.finishLater')
+                }}</v-btn>
                 <v-btn
                   v-else
                   variant="text"
@@ -569,6 +572,7 @@ const installProgress = ref<InstallProgressPayload>({
   indeterminate: false,
 });
 const fileProgress = ref<ModpackFilesProgress | null>(null);
+let operationId = crypto.randomUUID();
 const versionDownload = ref<DownloadProgress | null>(null);
 const versionDownloadDone = ref(false);
 const validatingFiles = ref(false);
@@ -626,6 +630,7 @@ installSubscriptions.add<ModpackFilesProgress>('modpack-file-progress', (event) 
   fileProgress.value = event.payload;
 });
 installSubscriptions.add<DownloadProgress>('download-progress', (event) => {
+  if (event.payload.owner !== 'pack' || event.payload.operation_id !== operationId) return;
   versionDownload.value = event.payload;
   if (event.payload.status === 'completed') {
     versionDownloadDone.value = true;
@@ -700,7 +705,7 @@ const canInstall = computed(() => {
 });
 
 onBeforeRouteLeave(() => {
-  if (installing.value && !cancelling.value) {
+  if (installing.value) {
     notificationStore.warning(t('installModpack.installInProgress'), t('installModpack.installInProgressHint'));
     return false;
   }
@@ -708,7 +713,7 @@ onBeforeRouteLeave(() => {
 });
 
 function goBack() {
-  if (installing.value && !cancelling.value) {
+  if (installing.value) {
     notificationStore.warning(t('installModpack.installInProgress'), t('installModpack.installInProgressHint'));
     return;
   }
@@ -722,6 +727,8 @@ async function cancelInstall() {
     await modpackApi.cancelModpackInstall();
     notificationStore.info(t('installModpack.cancelling'), t('installModpack.cancellingHint'));
   } catch (e) {
+    cancelling.value = false;
+    notificationStore.error(t('downloadStatus.cancelFailed'), getErrorMessage(e));
     logError('Failed to cancel install', e, 'InstallModpackView');
   }
 }
@@ -843,12 +850,16 @@ async function install() {
 
   try {
     // 订阅失败也要走 catch/finally，别让 installing 一直停在任务中
+    operationId = crypto.randomUUID();
     await installSubscriptions.subscribeAll();
     if (isLocal.value) {
-      const warnings = await modpackApi.installLocalModpack({
-        filePath: localFilePath,
-        instanceName: effectiveInstanceName.value,
-      });
+      const warnings = await modpackApi.installLocalModpack(
+        {
+          filePath: localFilePath,
+          instanceName: effectiveInstanceName.value,
+        },
+        operationId,
+      );
       manualDownloads.value = warnings || [];
     } else {
       const installOptions = {
@@ -858,9 +869,9 @@ async function install() {
         install_path: '',
       };
       // CF 安装返回受限文件清单；Modrinth 安装没有返回值
-      manualDownloads.value = isCurseforge ? await curseforgeApi.installModpack(installOptions) : [];
+      manualDownloads.value = isCurseforge ? await curseforgeApi.installModpack(installOptions, operationId) : [];
       if (!isCurseforge) {
-        await modpackApi.installModrinthModpack(installOptions);
+        await modpackApi.installModrinthModpack(installOptions, operationId);
       }
     }
 
@@ -943,7 +954,8 @@ async function completeMissingFiles() {
 
   try {
     const mirror = settingsStore.downloadMirror || undefined;
-    await versionApi.downloadVersion(effectiveInstanceName.value, mirror, 'pack');
+    operationId = crypto.randomUUID();
+    await versionApi.downloadVersion(effectiveInstanceName.value, mirror, 'pack', operationId);
     finishInstall(t('installModpack.installDoneCompleted', { name: effectiveInstanceName.value }));
   } catch (e) {
     installProgress.value = { progress: 100, message: t('installModpack.filesNotCompleted'), indeterminate: false };
@@ -981,7 +993,9 @@ function finishInstall(message: string) {
 function finishLater() {
   notificationStore.warning(
     t('installModpack.installFinished'),
-    t('installModpack.finishLaterHint', { name: effectiveInstanceName.value }),
+    manualDownloads.value.length && !postInstallChecked.value
+      ? t('installModpack.manualLaterHint')
+      : t('installModpack.finishLaterHint', { name: effectiveInstanceName.value }),
   );
   closeInstallPanel();
   router.push('/instance-manager');

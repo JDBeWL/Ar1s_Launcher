@@ -53,29 +53,20 @@ pub fn ensure_free_space(path: &Path, needed: u64) -> Result<(), LauncherError> 
     ))
 }
 
-/// 一批下载任务还差多少字节：小文件按目标长度抵扣，大文件按续传临时文件抵扣
+/// 只统计校验后仍待下载的任务。替换期间旧目标仍占空间。
 pub fn missing_download_bytes(jobs: &[DownloadJob]) -> u64 {
     jobs.iter()
         .map(|job| {
-            if job.size == 0 {
-                return 0;
-            }
-            let mut existing = std::fs::metadata(&job.path)
-                .map(|meta| meta.len())
-                .unwrap_or(0);
-            if !is_small_file(job) {
-                existing = existing.max(
-                    std::fs::metadata(part_path(&job.path))
-                        .map(|meta| meta.len())
-                        .unwrap_or(0),
-                );
-                existing = existing.max(
-                    std::fs::metadata(job.path.with_extension("part"))
-                        .map(|meta| meta.len())
-                        .unwrap_or(0),
-                );
-            }
-            job.size.saturating_sub(existing)
+            let reusable = job.hash.is_some() && (!is_small_file(job) || job.path.exists());
+            let credit = if reusable {
+                std::fs::metadata(part_path(&job.path))
+                    .ok()
+                    .filter(|m| m.is_file() && m.len() < job.size)
+                    .map_or(0, |m| m.len())
+            } else {
+                0
+            };
+            job.size - credit
         })
         .sum()
 }
@@ -185,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn test_missing_download_bytes_credits_existing_files() {
+    fn test_missing_download_bytes_ignores_unverified_targets() {
         let dir = tempfile::TempDir::new().unwrap();
         let present = dir.path().join("present.jar");
         std::fs::write(&present, vec![0u8; 100]).unwrap();
@@ -193,13 +184,11 @@ mod tests {
         let jobs = vec![
             job(present, 100),
             job(dir.path().join("absent.jar"), 300),
-            // 小文件直写目标路径，已下载的部分直接抵扣
             job(dir.path().join("partial.jar"), 1000),
         ];
         std::fs::write(dir.path().join("partial.jar"), vec![0u8; 400]).unwrap();
 
-        // 完整文件不计入；缺失的 300 字节 + 只下了 400/1000 的剩余 600 字节
-        assert_eq!(missing_download_bytes(&jobs), 900);
+        assert_eq!(missing_download_bytes(&jobs), 1400);
     }
 
     #[test]
@@ -208,7 +197,9 @@ mod tests {
         let target = dir.path().join("large.jar");
         std::fs::write(format!("{}.part", target.display()), vec![0u8; 768 * 1024]).unwrap();
 
-        let jobs = vec![job(target, 2 * 1024 * 1024)];
+        let mut jobs = vec![job(target, 2 * 1024 * 1024)];
+        assert_eq!(missing_download_bytes(&jobs), 2 * 1024 * 1024);
+        jobs[0].hash = Some("0".repeat(40));
 
         assert_eq!(missing_download_bytes(&jobs), 1280 * 1024);
     }
@@ -229,4 +220,22 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         assert!(ensure_free_space(dir.path(), 1024).is_ok());
     }
+}
+
+#[test]
+fn regression_disk_repair() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("demo.jar");
+    std::fs::write(&path, vec![0; 300]).unwrap();
+    let job = DownloadJob {
+        url: "demo".into(),
+        fallback_urls: vec![],
+        path,
+        size: 300,
+        hash: Some("0".repeat(40)),
+    };
+    assert!(
+        !crate::utils::file_utils::verify_file(&job.path, job.hash.as_deref(), job.size).unwrap()
+    );
+    assert_eq!(missing_download_bytes(&[job]), 300);
 }

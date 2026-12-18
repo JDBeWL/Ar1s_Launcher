@@ -82,9 +82,12 @@ pub async fn test_proxy(settings: ProxySettings) -> Result<ProxyTestResult, Laun
 
 /// 预检包含资源索引解析和文件校验，在阻塞线程池执行
 #[tauri::command]
-pub async fn validate_version_files(version_id: String) -> Result<Vec<String>, LauncherError> {
+pub async fn validate_version_files(
+    version_id: String,
+    java_path: Option<String>,
+) -> Result<Vec<String>, LauncherError> {
     run_blocking(move || {
-        crate::services::file_verification::validate_version_files_sync(version_id)
+        crate::services::file_verification::validate_version_files_sync(version_id, java_path)
     })
     .await
 }

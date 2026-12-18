@@ -13,17 +13,21 @@ export const versionApi = {
   async downloadVersion(
     versionId: string,
     mirror?: string,
-    owner: 'queue' | 'pack' | 'background' = 'queue',
+    owner: 'queue' | 'pack' | 'background' | 'creation' = 'queue',
+    operationId = crypto.randomUUID(),
+    javaPath?: string,
   ): Promise<void> {
     // 下载不去重，每次都是新请求
-    return withGameDirInfoInvalidation(() => invokeLong('download_version', { versionId, mirror, owner }));
+    return withGameDirInfoInvalidation(() =>
+      invokeLong('download_version', { versionId, mirror, owner, operationId, javaPath }),
+    );
   },
 
   async cancelDownload(owner: 'queue' | 'pack' = 'queue'): Promise<void> {
     return invokeCommand('cancel_download', { owner });
   },
 
-  async validateVersionFiles(versionId: string): Promise<string[]> {
-    return dedupedInvokeLong<string[]>('validate_version_files', { versionId });
+  async validateVersionFiles(versionId: string, javaPath?: string): Promise<string[]> {
+    return dedupedInvokeLong<string[]>('validate_version_files', { versionId, javaPath });
   },
 };

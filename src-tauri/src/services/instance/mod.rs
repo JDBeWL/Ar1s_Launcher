@@ -16,7 +16,7 @@ mod lifecycle;
 mod maintenance;
 mod mods;
 mod scan;
-pub(crate) use scan::find_real_minecraft_version;
+pub(crate) use scan::{client_version, find_real_minecraft_version};
 
 #[cfg(test)]
 mod tests;

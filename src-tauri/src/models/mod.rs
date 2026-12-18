@@ -302,6 +302,8 @@ pub enum DownloadStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadProgress {
+    pub owner: String,
+    pub operation_id: String,
     pub bytes_downloaded: u64,
     pub total_bytes: u64,
     pub speed: f64,

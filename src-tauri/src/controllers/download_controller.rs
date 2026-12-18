@@ -16,6 +16,7 @@ pub enum DownloadOwner {
     Queue,
     Pack,
     Background,
+    Creation,
 }
 
 #[tauri::command]
@@ -29,6 +30,8 @@ pub async fn download_version(
     mirror: Option<String>,
     window: Window,
     owner: Option<DownloadOwner>,
+    java_path: Option<String>,
+    operation_id: Option<String>,
 ) -> Result<(), LauncherError> {
     let (flag, listener) = match owner.unwrap_or_default() {
         DownloadOwner::Queue => {
@@ -42,9 +45,21 @@ pub async fn download_version(
             (flag, Some(id))
         }
         DownloadOwner::Pack => (PACK.start()?, None),
-        DownloadOwner::Background => (Default::default(), None),
+        DownloadOwner::Background | DownloadOwner::Creation => (Default::default(), None),
     };
-    let result = download::process_and_download_version(version_id, mirror, &window, flag).await;
+    let source = match owner.unwrap_or_default() {
+        DownloadOwner::Queue => "queue",
+        DownloadOwner::Pack => "pack",
+        DownloadOwner::Background => "background",
+        DownloadOwner::Creation => "creation",
+    };
+    let result = download::batch::with_progress(
+        &window,
+        source,
+        operation_id,
+        download::process_and_download_version(java_path, version_id, mirror, &window, flag),
+    )
+    .await;
     if let Some(id) = listener {
         window.unlisten(id);
     }
@@ -56,7 +71,7 @@ pub async fn cancel_download(owner: Option<DownloadOwner>) -> Result<(), Launche
     match owner.unwrap_or_default() {
         DownloadOwner::Queue => QUEUE.cancel(),
         DownloadOwner::Pack => PACK.cancel(),
-        DownloadOwner::Background => {}
+        DownloadOwner::Background | DownloadOwner::Creation => {}
     }
     Ok(())
 }

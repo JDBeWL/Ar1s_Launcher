@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 pub async fn extract_natives(
     version_json: &serde_json::Value,
     game_dir: &Path,
-    version_dir: &Path,
+    natives_dir: &Path,
     libraries_base_dir: &Path,
     current_os: &str,
     window: &tauri::Window,
@@ -29,7 +29,7 @@ pub async fn extract_natives(
             .await?;
 
     let version_json = version_json.clone();
-    let version_dir = version_dir.to_path_buf();
+    let natives_dir = natives_dir.to_path_buf();
     let libraries_base_dir = libraries_base_dir.to_path_buf();
     let current_os = current_os.to_string();
     let window = window.clone();
@@ -40,7 +40,7 @@ pub async fn extract_natives(
         };
         extract_natives_sync(
             &version_json,
-            &version_dir,
+            &natives_dir,
             &libraries_base_dir,
             &current_os,
             &emit,
@@ -53,12 +53,12 @@ pub async fn extract_natives(
 /// 同步解压实现，调用方负责加锁并放进阻塞线程池
 fn extract_natives_sync(
     version_json: &serde_json::Value,
-    version_dir: &Path,
+    natives_dir: &Path,
     libraries_base_dir: &Path,
     current_os: &str,
     emit: &impl Fn(&str, String),
 ) -> Result<PathBuf, LauncherError> {
-    let natives_dir = version_dir.join("natives");
+    let natives_dir = natives_dir.to_owned();
     emit(
         "log-debug",
         format!("Natives目录: {}", natives_dir.display()),
@@ -105,7 +105,11 @@ fn extract_natives_sync(
         return Ok(natives_dir);
     }
     // 全部解压成功后才替换旧目录，失败时保留上次可用的文件。
-    let stage = tempfile::tempdir_in(version_dir)?;
+    let stage = tempfile::tempdir_in(
+        natives_dir
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+    )?;
     let fresh = stage.path().join("fresh");
     fs::create_dir(&fresh)?;
     for (path, lib) in jobs {
@@ -253,7 +257,7 @@ mod tests {
         let profile = serde_json::json!({"libraries":[lib("a"),lib("b")]});
         create_jar("a");
         fs::write(dir.join("b.jar"), b"bad").unwrap();
-        let extract = || extract_natives_sync(&profile, dir, dir, os, &|_, _| {});
+        let extract = || extract_natives_sync(&profile, &dir.join("natives"), dir, os, &|_, _| {});
         assert!(extract().is_err());
         create_jar("b");
         let natives = extract().unwrap();
@@ -287,7 +291,7 @@ mod tests {
             .unwrap();
         z.write_all(b"fixture").unwrap();
         z.finish().unwrap();
-        let res = extract_natives_sync(&profile, dir, dir, os, &|_, _| {});
+        let res = extract_natives_sync(&profile, &dir.join("natives"), dir, os, &|_, _| {});
         assert!(
             res.is_ok(),
             "解析得到的文件 {:?} 已存在，解压却返回 {:?}",

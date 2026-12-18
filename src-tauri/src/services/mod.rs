@@ -23,6 +23,7 @@ pub mod modpack_exporter;
 pub mod modpack_format;
 pub mod modpack_installer;
 pub mod modrinth;
+mod pack_install;
 pub mod proxy;
 pub mod resourcepack;
 pub mod resourcepack_installer;

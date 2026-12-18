@@ -157,7 +157,19 @@ export default defineConfig(async () => ({
     },
   },
 
-  build: { target: 'es2024' },
+  build: {
+    target: 'es2024',
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vuetify', test: /node_modules[\\/]vuetify[\\/]/ },
+            { name: 'vue-runtime', test: /node_modules[\\/](?:@vue|vue|vue-router|pinia)[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   clearScreen: false,
   // Tauri 要求固定端口，端口被占用时必须直接失败
   server: {

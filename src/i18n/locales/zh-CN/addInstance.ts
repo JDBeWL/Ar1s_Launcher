@@ -186,6 +186,7 @@ export default {
     stoppingHint: '当前文件完成后停止补齐',
     installSuccess: '安装成功',
     installFinished: '安装完成',
+    manualLaterHint: '首次启动前请自行安装清单中的文件，启动器无法自动下载这些文件。',
     finishLaterHint: '{name} 已安装完成；游戏文件未补齐，首次启动时会继续补齐',
     loadFailed: '加载失败',
     loadFailedHint: '无法获取整合包版本信息',

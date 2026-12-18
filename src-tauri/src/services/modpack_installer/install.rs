@@ -66,20 +66,13 @@ impl ModpackInstaller {
         send_progress(35, "解压整合包...", false);
         check_cancelled()?;
 
-        if targets.extract_dir.exists() {
-            // 删除整个解压临时目录耗时不可控，不能放在 async worker 上
-            let extract_dir_owned = targets.extract_dir.clone();
-            tokio::task::spawn_blocking(move || fs::remove_dir_all(&extract_dir_owned))
-                .await
-                .map_err(|e| LauncherError::Custom(format!("清理旧目录失败: {}", e)))?
-                .map_err(|e| LauncherError::Custom(format!("清理旧目录失败: {}", e)))?;
-        }
-        fs::create_dir_all(&targets.extract_dir)?;
+        fs::create_dir_all(&targets.temp_dir)?;
+        let extraction = tempfile::tempdir_in(&targets.temp_dir)?;
 
         // 解压是纯同步阻塞活，几百 MB 的包会占住 async worker 几十秒：
         // 期间进度心跳和取消响应都会跟着卡住，必须挪到阻塞线程池
         let archive = plan.archive_path.clone();
-        let extract_dir = targets.extract_dir.clone();
+        let extract_dir = extraction.path().to_owned();
         tokio::task::spawn_blocking(move || {
             modpack_format::extract_archive(&archive, &extract_dir, MAX_EXTRACTED_BYTES)
         })
@@ -90,12 +83,12 @@ impl ModpackInstaller {
         send_progress(45, "处理整合包配置...", false);
         check_cancelled()?;
 
-        fs::create_dir_all(&targets.instance_dir)?;
+        reserve_instance(targets)?;
 
         send_progress(50, "复制整合包文件...", false);
         check_cancelled()?;
 
-        let extract_dir = targets.extract_dir.clone();
+        let extract_dir = extraction.path().to_owned();
         let content_root = targets.content_root.clone();
         tokio::task::spawn_blocking(move || copy_overrides(&extract_dir, &content_root))
             .await
@@ -156,11 +149,7 @@ impl ModpackInstaller {
         let config_path = targets.instance_dir.join("instance.json");
         fs::write(config_path, serde_json::to_string_pretty(&instance_config)?)?;
 
-        if targets.extract_dir.exists() {
-            // 可能是几 GB 的 overrides 解压目录，删除耗时不可控，和上面的清理一样必须离开 async worker
-            let extract_dir = targets.extract_dir.clone();
-            let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&extract_dir)).await;
-        }
+        let _ = tokio::task::spawn_blocking(move || extraction.close()).await;
 
         send_progress(100, "整合包安装完成！", false);
         info!("整合包 {} 安装完成", instance_name);
@@ -185,6 +174,7 @@ impl ModpackInstaller {
 
         let config = config::load_config()?;
         let core_result = download::ensure_version_core(
+            game_dir,
             mc_version.clone(),
             config.download_mirror.clone(),
             window,
@@ -235,7 +225,8 @@ impl ModpackInstaller {
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
         if let Some(json) = instance_json
-            && let Err(e) = download::ensure_declared_libraries(&json, window, cancel.clone()).await
+            && let Err(e) =
+                download::ensure_declared_libraries(game_dir, &json, window, cancel.clone()).await
         {
             if e.is_cancelled() {
                 return Err(e);
@@ -309,6 +300,16 @@ pub(super) fn ensure_instance_free(
     Ok(())
 }
 
+fn reserve_instance(targets: &InstallTargets) -> Result<(), LauncherError> {
+    fs::create_dir_all(targets.game_dir.join("versions"))?;
+    fs::create_dir(&targets.instance_dir)?;
+    if let Err(err) = fs::File::create_new(&targets.marker) {
+        let _ = fs::remove_dir(&targets.instance_dir);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 /// 失败或被取消时回滚这次安装产生的文件
 pub(super) async fn finalize_install<T>(
     targets: &InstallTargets,
@@ -317,7 +318,7 @@ pub(super) async fn finalize_install<T>(
     if result.is_err() {
         info!("安装失败或被取消，清理已创建的文件...");
 
-        if targets.instance_dir.exists() {
+        if targets.marker.is_file() {
             // 整个实例目录（可能含 GB 级整合包内容）的删除耗时不可控，不能占着 async worker
             let instance_dir = targets.instance_dir.clone();
             match tokio::task::spawn_blocking(move || fs::remove_dir_all(&instance_dir)).await {
@@ -326,11 +327,8 @@ pub(super) async fn finalize_install<T>(
                 Err(e) => warn!("清理实例目录任务异常终止: {}", e),
             }
         }
-
-        if targets.extract_dir.exists() {
-            let extract_dir = targets.extract_dir.clone();
-            let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&extract_dir)).await;
-        }
+    } else {
+        let _ = fs::remove_file(&targets.marker);
     }
 
     result
@@ -394,4 +392,46 @@ fn copy_overrides(extract_dir: &Path, content_root: &Path) -> Result<(), Launche
         }
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn regression_install_other_writer() {
+    let d = tempfile::tempdir().unwrap();
+    let v = d.path().join("versions/1.21.1");
+    let targets = InstallTargets {
+        game_dir: d.path().to_owned(),
+        instance_dir: v.clone(),
+        content_root: v.clone(),
+        temp_dir: d.path().join("temp"),
+        marker: v.join(".install-test"),
+    };
+    ensure_instance_free(&targets, "1.21.1").unwrap();
+    let _held = acquire_install_lock(&targets).await.unwrap();
+    fs::create_dir_all(&v).unwrap();
+    fs::write(v.join("1.21.1.json"), "another installation").unwrap();
+    assert!(reserve_instance(&targets).is_err());
+    let err: Result<(), _> = Err(LauncherError::Cancelled);
+    assert!(finalize_install(&targets, err).await.is_err());
+    assert!(v.join("1.21.1.json").exists(), "cleaned other writer");
+}
+
+#[tokio::test]
+async fn rollback_only_removes_own_reservation() {
+    let d = tempfile::tempdir().unwrap();
+    let v = d.path().join("versions/Pack");
+    let targets = InstallTargets {
+        game_dir: d.path().to_owned(),
+        instance_dir: v.clone(),
+        content_root: v.clone(),
+        temp_dir: d.path().join("temp"),
+        marker: v.join(".install-test"),
+    };
+    reserve_instance(&targets).unwrap();
+    fs::write(v.join("partial.jar"), "partial").unwrap();
+    let result: Result<(), _> = Err(LauncherError::Cancelled);
+    assert!(finalize_install(&targets, result).await.is_err());
+    assert!(!v.exists());
+    reserve_instance(&targets).unwrap();
+    finalize_install(&targets, Ok(())).await.unwrap();
+    assert!(v.exists() && !targets.marker.exists());
 }

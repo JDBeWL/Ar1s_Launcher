@@ -228,6 +228,37 @@ pub async fn set_resource_pack_enabled(
     Ok(())
 }
 
+fn remove_selection(options: &Path, file_name: &str) -> Result<(), LauncherError> {
+    let (mut lines, crlf) = read_options(options)?;
+    let mut changed = false;
+    let target = pack_key(file_name);
+    for key in ["resourcePacks", "incompatibleResourcePacks"] {
+        if let Some(raw) = find_option(&lines, key) {
+            let mut ids = parse_pack_list(&raw);
+            let before = ids.len();
+            ids.retain(|id| pack_key(id) != target);
+            if ids.len() != before {
+                set_option(&mut lines, key, &serde_json::to_string(&ids)?);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        write_options(options, &lines, crlf)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn removal_clears_both_pack_lists() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("options.txt");
+    fs::write(&path,"resourcePacks:[\"file/a.zip\",\"file/b.zip\"]\nincompatibleResourcePacks:[\"file/a.zip\"]\n").unwrap();
+    remove_selection(&path, "a.zip").unwrap();
+    let options = fs::read_to_string(path).unwrap();
+    assert!(!options.contains("a.zip") && options.contains("b.zip"));
+}
+
 pub async fn delete_resource_pack(
     instance_name: String,
     file_name: String,
@@ -243,25 +274,8 @@ pub async fn delete_resource_pack(
         )));
     }
 
-    // 先把它从启用列表里摘掉，否则 options.txt 会留一条指向空文件名的记录
     let options = options_path(&game_dir, &instance_name);
-    let (mut lines, crlf) = read_options(&options)?;
-    if let Some(raw) = find_option(&lines, "resourcePacks") {
-        let mut ids = parse_pack_list(&raw);
-        let target = pack_key(&file_name);
-        let before = ids.len();
-        ids.retain(|id| pack_key(id) != target);
-        if ids.len() != before {
-            set_option(&mut lines, "resourcePacks", &serde_json::to_string(&ids)?);
-            write_options(&options, &lines, crlf)?;
-        }
-    }
-
-    if path.is_dir() {
-        fs::remove_dir_all(&path)?;
-    } else {
-        fs::remove_file(&path)?;
-    }
+    file_utils::delete_pack(&path, || remove_selection(&options, &file_name))?;
     info!("已删除资源包: {}", path.display());
     Ok(())
 }
@@ -581,7 +595,7 @@ fn write_options(path: &Path, lines: &[String], crlf: bool) -> Result<(), Launch
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    // 先写临时文件再走 .bak 回滚替换：中途失败不会留下半截 options.txt，把玩家的设置全弄丢
+    // 先写临时文件再原子替换：中途失败不会留下半截 options.txt，把玩家的设置全弄丢
     let temp = path.with_extension("txt.ar1s-tmp");
     fs::write(&temp, text)?;
     crate::utils::file_utils::replace_file_atomically(&temp, path)?;

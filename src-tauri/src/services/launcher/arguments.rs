@@ -59,6 +59,7 @@ pub fn build_arguments(
     options: &LaunchOptions,
     uuid: &str,
     version_dir: &Path,
+    natives_dir: &Path,
     game_dir: &Path,
     assets_dir: &Path,
     assets_index: &str,
@@ -133,10 +134,7 @@ pub fn build_arguments(
         .replace("${classpath_separator}", classpath_separator)
         // 原版 1.20.2+ / NeoForge 还会问这些；漏一个就会把字面量喂给 JVM，
         // 例如 -Djava.library.path=${natives_directory} 会顶掉我们设对的那条
-        .replace(
-            "${natives_directory}",
-            &version_dir.join("natives").to_string_lossy(),
-        )
+        .replace("${natives_directory}", &natives_dir.to_string_lossy())
         .replace("${classpath}", &classpath_string)
         .replace("${launcher_name}", LAUNCHER_NAME)
         .replace("${launcher_version}", env!("CARGO_PKG_VERSION"))
@@ -424,6 +422,7 @@ mod tests {
                 &options(),
                 "abc",
                 &version_dir,
+                &version_dir.join("natives-32"),
                 &game_dir,
                 &assets_dir,
                 "26",
@@ -464,6 +463,7 @@ mod tests {
             &opts,
             "abc",
             &version_dir,
+            &version_dir.join("natives-32"),
             &game_dir,
             &assets_dir,
             "26",
@@ -649,6 +649,7 @@ mod tests {
             &options(),
             "abc",
             &version_dir,
+            &version_dir.join("natives-32"),
             &game_dir,
             &assets_dir,
             "26",
@@ -664,7 +665,7 @@ mod tests {
             .join(" ");
         assert!(!joined.contains("${"), "仍有未替换的占位符: {}", joined);
         assert!(
-            joined.contains("natives"),
+            joined.contains("natives-32"),
             "java.library.path 要指到解压目录: {}",
             joined
         );

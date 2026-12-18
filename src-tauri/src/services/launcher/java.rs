@@ -99,6 +99,35 @@ pub fn profile_for(version_id: &str, game_dir: &Path) -> java_requirement::Insta
     java_requirement::analyze(version_id, game_dir)
 }
 
+/// 校验与修复按临时选择、实例设置、自动匹配、全局配置的顺序解析 JVM。
+pub(crate) fn preflight_arch(
+    config: &GameConfig,
+    id: &str,
+    override_path: Option<&str>,
+) -> Result<JavaArch, LauncherError> {
+    let root = resolve_game_dir(&config.game_dir);
+    let dir = crate::utils::file_utils::version_dir(&root.join("versions"), id)?;
+    let fixed = crate::services::instance_settings::read_from_instance_dir(&dir)
+        .unwrap_or_default()
+        .java_path;
+    let path = override_path
+        .map(str::to_owned)
+        .or(fixed)
+        .or_else(|| {
+            if config.auto_match_java {
+                let profile = profile_for(id, &root);
+                choose_java(&profile.requirement, &collect_candidates(config)).map(|m| m.path)
+            } else {
+                None
+            }
+        })
+        .or_else(|| resolve_java_path(config).ok());
+    Ok(path
+        .as_deref()
+        .and_then(probe_java)
+        .map_or(JavaArch::Unknown, |probe| probe.arch))
+}
+
 /// 一个真正可用的 Java：路径、大版本、位数
 #[derive(Debug, Clone)]
 pub struct JavaCandidate {

@@ -5,6 +5,8 @@
 export type DownloadStatus = 'downloading' | 'completed' | 'cancelled' | 'error';
 
 export interface DownloadProgress {
+  operation_id?: string;
+  owner?: 'queue' | 'pack' | 'background' | 'creation' | 'internal';
   bytes_downloaded: number;
   total_bytes: number;
   speed: number;
@@ -503,6 +505,7 @@ export interface SaveInfo {
 export type SaveBackupKind = 'manual' | 'auto' | 'preRestore';
 
 export interface SaveBackupInfo {
+  isolated?: boolean | null;
   world: string;
   fileName: string;
   displayName: string;

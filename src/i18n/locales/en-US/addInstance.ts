@@ -189,6 +189,8 @@ export default {
     stoppingHint: 'Completion stops after the current file',
     installSuccess: 'Installed',
     installFinished: 'Installation finished',
+    manualLaterHint:
+      'Install the listed manual downloads before launching. The launcher cannot fetch them automatically.',
     finishLaterHint:
       '{name} is installed but the game files are incomplete; they will be fetched before the first launch',
     loadFailed: 'Load failed',

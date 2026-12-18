@@ -209,7 +209,7 @@ async fn download_with_resume(
 ) -> Result<(), LauncherError> {
     // 小于阈值的文件直接写目标路径：省掉一次 .part + rename 的元数据往返，
     // 也少触发一遍杀毒扫描；这类文件重下代价本来就低，不需要续传
-    let direct = is_small_file(job);
+    let direct = is_small_file(job) && !job.path.try_exists()?;
 
     let tmp_path = if direct {
         job.path.clone()
@@ -219,9 +219,8 @@ async fn download_with_resume(
         part
     };
 
-    let existing_size = if direct {
+    let existing_size = if direct || job.hash.is_none() {
         // 直写模式下目标文件就是写一半的产物，不能当续传依据
-        let _ = tokio::fs::remove_file(&tmp_path).await;
         forget_prefix(&tmp_path);
         0
     } else {
@@ -295,6 +294,7 @@ async fn dispatch_download(
     allow_multipart: bool,
 ) -> Result<(), LauncherError> {
     if allow_multipart
+        && job.hash.is_some()
         && resume_from.is_none()
         && job.size >= MULTIPART_MIN_BYTES
         && let Some((segments, _permit)) = acquire_multipart_permits(job.size)
@@ -494,7 +494,7 @@ async fn download_chunk_with_resume(
     resume_from: Option<u64>,
 ) -> Result<(), LauncherError> {
     // 小文件直写目标文件，没有 .part 中转
-    let direct = resume_from.is_none() && is_small_file(job);
+    let direct = resume_from.is_none() && is_small_file(job) && !job.path.try_exists()?;
     let tmp_path = if direct {
         job.path.clone()
     } else {
@@ -653,6 +653,10 @@ async fn download_multipart(
         .await?;
 
     let ranges = segment_ranges(job.size, segments);
+    let attempt = Arc::new(SegmentProgress {
+        total: bytes_downloaded.clone(),
+        added: AtomicU64::new(0),
+    });
     let mut tasks = tokio::task::JoinSet::new();
 
     for (start, end) in ranges {
@@ -664,7 +668,7 @@ async fn download_multipart(
             end,
             state.clone(),
             global_cancel.clone(),
-            bytes_downloaded.clone(),
+            attempt.clone(),
             bytes_since_last.clone(),
         ));
     }
@@ -731,7 +735,20 @@ async fn download_multipart(
     // 内容哈希由 verify_file 自己写进缓存（它已经整文件读过一遍算过了），这里只补期望值
     remember_fingerprint(&job.path, job.hash.as_deref(), None);
 
+    attempt.added.store(0, Ordering::Relaxed);
     Ok(true)
+}
+
+// 最后一个分段退出后再回滚，包含任务被取消和降级为单连接的情况。
+struct SegmentProgress {
+    total: Arc<AtomicU64>,
+    added: AtomicU64,
+}
+impl Drop for SegmentProgress {
+    fn drop(&mut self) {
+        self.total
+            .fetch_sub(*self.added.get_mut(), Ordering::Relaxed);
+    }
 }
 
 enum SegmentError {
@@ -767,7 +784,7 @@ async fn download_segment(
     end: u64,
     state: Arc<AtomicBool>,
     global_cancel: Arc<AtomicBool>,
-    bytes_downloaded: Arc<AtomicU64>,
+    progress: Arc<SegmentProgress>,
     bytes_since_last: Arc<AtomicU64>,
 ) -> Result<(), SegmentError> {
     let response = client
@@ -810,7 +827,8 @@ async fn download_segment(
         file.write_all(&chunk).await?;
         let len = chunk.len() as u64;
         written += len;
-        bytes_downloaded.fetch_add(len, Ordering::Relaxed);
+        progress.total.fetch_add(len, Ordering::Relaxed);
+        progress.added.fetch_add(len, Ordering::Relaxed);
         bytes_since_last.fetch_add(len, Ordering::Relaxed);
     }
 
@@ -852,12 +870,12 @@ async fn verify_downloaded(
         )));
     }
 
-    if job.hash.is_none() && file_utils::jar_path(&job.path) {
+    if job.hash.is_none() && file_utils::archive_path(&job.path) {
         let path = tmp_path.to_owned();
         if !tokio::task::spawn_blocking(move || file_utils::check_zip(&path)).await? {
             let _ = tokio::fs::remove_file(tmp_path).await;
             return Err(LauncherError::Custom(format!(
-                "下载的 JAR 损坏: {}",
+                "下载的压缩包损坏: {}",
                 job.path.display()
             )));
         }
@@ -1066,9 +1084,6 @@ async fn finalize_download(tmp_path: &Path, final_path: &Path) -> Result<(), Lau
     if let Some(parent) = final_path.parent() {
         tokio::fs::create_dir_all(parent).await.ok();
     }
-    if tokio::fs::metadata(final_path).await.is_ok() {
-        let _ = tokio::fs::remove_file(final_path).await;
-    }
     tokio::fs::rename(tmp_path, final_path).await?;
     Ok(())
 }
@@ -1261,6 +1276,56 @@ mod tests {
         const { assert!(RACE_MIN_BYTES < MULTIPART_MIN_BYTES) };
     }
 
+    #[tokio::test]
+    async fn regression_multipart_progress() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        };
+        let data = payload(1024 * 1024);
+        let (url, _) = spawn_range_server(data.clone(), true);
+        let d = tempfile::tempdir().unwrap();
+        let mut job = big_job(
+            &url,
+            d.path().join("test.bin"),
+            data.len() as u64,
+            &"0".repeat(40),
+        );
+        let bytes = Arc::new(AtomicU64::new(0));
+        let active = Arc::new(AtomicBool::new(true));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        assert!(
+            super::download_multipart(
+                &client,
+                &url,
+                &job,
+                &active,
+                &cancel,
+                &bytes,
+                &Default::default(),
+                2
+            )
+            .await
+            .is_err()
+        );
+        job.hash = Some(crate::utils::file_utils::sha1_hex(&data));
+        assert!(
+            super::download_multipart(
+                &client,
+                &url,
+                &job,
+                &active,
+                &cancel,
+                &bytes,
+                &Default::default(),
+                2
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(bytes.load(Ordering::Relaxed), job.size);
+    }
     /// 起一个最小 HTTP 服务，`honour_range` 决定它认不认 Range 头
     ///
     /// 返回 (base_url, Range 请求计数)。监听线程随测试进程结束，
@@ -1521,4 +1586,58 @@ mod tests {
         result.expect("竞速应当拿到备源并下完");
         assert_eq!(std::fs::read(&target).unwrap(), data);
     }
+}
+
+#[tokio::test]
+async fn failed_small_download_preserves_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pack.zip");
+    std::fs::write(&path, b"old").unwrap();
+    let job = DownloadJob::new("bad-url".into(), vec![], path.clone(), 4096, None);
+    assert!(
+        download_file(
+            &reqwest::Client::new(),
+            &job,
+            &job.url,
+            &Arc::new(AtomicBool::new(true)),
+            &Default::default(),
+            &Default::default(),
+            &Default::default()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"old");
+}
+
+#[tokio::test]
+async fn regression_preallocated_zip() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("pack.zip");
+    let size = MULTIPART_MIN_BYTES + 1;
+    let job = DownloadJob {
+        path: path.clone(),
+        url: "bad-url".into(),
+        fallback_urls: vec![],
+        size,
+        hash: None,
+    };
+    std::fs::File::create(part_path(&path))
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    let res = download_file(
+        &reqwest::Client::new(),
+        &job,
+        &job.url,
+        &Arc::new(AtomicBool::new(true)),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .await;
+    assert!(
+        res.is_err() && !path.exists(),
+        "published empty preallocated ZIP as success: {res:?}"
+    );
 }

@@ -27,8 +27,9 @@ export function useGameLaunch(onLoginRequired?: () => void) {
   const notificationStore = useNotificationStore();
   const authStore = useAuthStore();
 
+  let operationId = crypto.randomUUID();
   const repairEventSub = useEventSubscription<DownloadProgress>('download-progress', (event) => {
-    if (isRepairing.value) {
+    if (isRepairing.value && event.payload.owner === 'background' && event.payload.operation_id === operationId) {
       repairProgress.value = event.payload;
     }
   });
@@ -149,7 +150,8 @@ export function useGameLaunch(onLoginRequired?: () => void) {
     return { shouldLaunch: false };
   }
 
-  async function repairInstance(instanceName: string) {
+  async function repairInstance(instanceName: string, javaPath?: string) {
+    operationId = crypto.randomUUID();
     isRepairing.value = true;
     repairProgress.value = {
       bytes_downloaded: 0,
@@ -164,7 +166,7 @@ export function useGameLaunch(onLoginRequired?: () => void) {
       await repairEventSub.subscribe();
       const mirror = settingsStore.downloadMirror || undefined;
 
-      await versionApi.downloadVersion(instanceName, mirror, 'background');
+      await versionApi.downloadVersion(instanceName, mirror, 'background', operationId, javaPath);
       return true;
     } catch (err) {
       logError('Repair failed', err, 'useGameLaunch');
@@ -177,7 +179,7 @@ export function useGameLaunch(onLoginRequired?: () => void) {
     }
   }
 
-  async function ensureFiles(instanceName: string, missingFiles: string[]) {
+  async function ensureFiles(instanceName: string, missingFiles: string[], javaPath?: string) {
     if (missingFiles.length > 0) {
       const shouldRepair = await notificationStore.confirm(
         translate('launch.missingFilesTitle'),
@@ -185,8 +187,8 @@ export function useGameLaunch(onLoginRequired?: () => void) {
         'warning',
       );
 
-      if (!shouldRepair || !(await repairInstance(instanceName))) return false;
-      missingFiles = await versionApi.validateVersionFiles(instanceName);
+      if (!shouldRepair || !(await repairInstance(instanceName, javaPath))) return false;
+      missingFiles = await versionApi.validateVersionFiles(instanceName, javaPath);
       if (missingFiles.length > 0) {
         notificationStore.error(
           translate('launch.repairFailed'),
@@ -216,23 +218,33 @@ export function useGameLaunch(onLoginRequired?: () => void) {
     try {
       loading.value = true;
 
-      // 并行执行只读预检，等文件状态确定后再显示 Java 选择弹窗。
-      const preflight = () =>
-        Promise.all([
-          versionApi.validateVersionFiles(instanceName),
-          javaApi.checkJavaCompatibility(instanceName).catch(() => null),
-        ]);
       const refresh =
         authStore.authType === 'microsoft' && authStore.msLoggedIn && authStore.isTokenExpired
           ? authStore.tryRefreshMicrosoftToken()
           : undefined;
-      const [initial] = await Promise.all([preflight(), refresh]);
-      let [missingFiles, compatibility] = initial;
-      if (!(await ensureFiles(instanceName, missingFiles))) return false;
-      if (missingFiles.length) compatibility = await javaApi.checkJavaCompatibility(instanceName).catch(() => null);
-
-      const javaResolve = await resolveJava(instanceName, compatibility);
-      if (!javaResolve.shouldLaunch) return false;
+      const [compatibility] = await Promise.all([
+        javaApi.checkJavaCompatibility(instanceName).catch(() => null),
+        refresh,
+      ]);
+      // 有可选 JVM 时先确定本次选择，避免要求用户修复不会使用的架构。
+      let javaResolve = compatibility?.recommendedJavaPath ? await resolveJava(instanceName, compatibility) : undefined;
+      if (javaResolve && !javaResolve.shouldLaunch) return false;
+      const path = javaResolve?.overrideJavaPath;
+      const missingFiles = await versionApi.validateVersionFiles(instanceName, path);
+      if (!(await ensureFiles(instanceName, missingFiles, path))) return false;
+      if (!javaResolve) {
+        const current = missingFiles.length
+          ? await javaApi.checkJavaCompatibility(instanceName).catch(() => null)
+          : compatibility;
+        javaResolve = await resolveJava(instanceName, current);
+        if (!javaResolve.shouldLaunch) return false;
+        const selected = javaResolve.overrideJavaPath;
+        if (
+          selected &&
+          !(await ensureFiles(instanceName, await versionApi.validateVersionFiles(instanceName, selected), selected))
+        )
+          return false;
+      }
 
       await instanceApi.launchInstance(instanceName, javaResolve.overrideJavaPath, javaResolve.forceJavaMismatch);
       // 命令返回只代表 Java 进程已派生；真正启动成功要等游戏窗口/日志，失败会走崩溃诊断
@@ -254,7 +266,8 @@ export function useGameLaunch(onLoginRequired?: () => void) {
   async function relaunchWithJava(instanceName: string, javaPath: string): Promise<boolean> {
     try {
       loading.value = true;
-      if (!(await ensureFiles(instanceName, await versionApi.validateVersionFiles(instanceName)))) return false;
+      if (!(await ensureFiles(instanceName, await versionApi.validateVersionFiles(instanceName, javaPath), javaPath)))
+        return false;
       await instanceApi.launchInstance(instanceName, javaPath, false);
       notificationStore.info(
         translate('launch.relaunching'),

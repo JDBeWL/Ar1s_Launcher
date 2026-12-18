@@ -250,143 +250,18 @@ fn profile_loader_version(profile: &Value) -> Option<String> {
         })
 }
 
-/// 老 Quilt 读不了新游戏的类时就地升到最新版：这种实例必然秒崩，
-/// 升级只会从不能用到能用；没坏就完全不发请求、不改文件
-pub async fn repair_if_unusable(
-    instance_name: &str,
-    game_dir: &Path,
-    window: &tauri::Window,
-) -> Result<Option<String>, LauncherError> {
-    let json_path = game_dir
-        .join("versions")
-        .join(instance_name)
-        .join(format!("{}.json", instance_name));
-
-    let Ok(text) = fs::read_to_string(&json_path) else {
-        return Ok(None);
-    };
-    let Ok(profile) = serde_json::from_str::<Value>(&text) else {
-        return Ok(None);
-    };
-
-    if profile["inheritsFrom"].is_null() {
-        return Ok(None);
-    }
-    let merged = crate::services::launcher::version_json::load_and_merge_version_json(
-        game_dir,
-        instance_name,
-    )?;
-    let Some(old) = profile_loader_version(&merged) else {
-        return Ok(None);
-    };
-    let Some(mc_version) = merged["jar"]
+/// 启动只根据本地配置给出警告。整合包可能依赖特定加载器或自行修改过库列表。
+pub(crate) fn launch_warning(profile: &Value, game_dir: &Path) -> Option<String> {
+    let loader = profile_loader_version(profile)?;
+    let mc = profile["jar"]
         .as_str()
-        .or_else(|| merged["inheritsFrom"].as_str())
-    else {
-        return Ok(None);
-    };
-    crate::utils::file_utils::validate_version_id_or_error(mc_version)?;
-    if asm_gap(&merged, game_dir, mc_version).is_none() {
-        return Ok(None);
-    }
-    if profile["ar1sPinLoader"] == true {
-        return Err(LauncherError::Custom(format!(
-            "Quilt {old} 已固定且无法读取 {mc_version}，请手动升级加载器"
-        )));
-    }
-    let newest = get_quilt_versions(mc_version)
-        .await?
-        .into_iter()
-        .find(|v| v.stable && version_key(&v.version) > version_key(&old))
-        .ok_or_else(|| {
-            LauncherError::Custom(format!(
-                "当前 Quilt 无法读取游戏类，{} 暂无可自动升级的稳定版",
-                mc_version
-            ))
-        })?;
-
-    let staging = tempfile::tempdir_in(json_path.parent().unwrap())?;
-    install_quilt(mc_version, &newest.version, instance_name, staging.path()).await?;
-    let candidate = staging
-        .path()
-        .join("versions")
-        .join(instance_name)
-        .join(format!("{instance_name}.json"));
-
-    // 新版多出来的库要立刻补齐，否则升级反而变成「文件缺失」
-    let mut json: Value = serde_json::from_slice(&fs::read(&candidate)?)?;
-    if let Some(obj) = profile.as_object() {
-        for (k, v) in obj {
-            if !matches!(
-                k.as_str(),
-                "libraries" | "mainClass" | "id" | "time" | "releaseTime" | "arguments"
-            ) {
-                json[k] = v.clone();
-            }
-        }
-    }
-    if !profile["arguments"].is_null() {
-        let defaults = json.clone();
-        json["arguments"] = profile["arguments"].clone();
-        crate::services::launcher::version_json::merge_arguments(&mut json, &defaults);
-    }
-    if let Some(libs) = json["libraries"].as_array_mut() {
-        for lib in profile["libraries"].as_array().into_iter().flatten() {
-            let name = lib["name"].as_str().unwrap_or_default();
-            if ![
-                "org.quiltmc:",
-                "org.ow2.asm:",
-                "net.fabricmc:",
-                "org.spongepowered:",
-            ]
-            .iter()
-            .any(|prefix| name.starts_with(*prefix))
-                && !libs.iter().any(|l| l["name"] == lib["name"])
-            {
-                libs.push(lib.clone());
-            }
-        }
-    }
-    fs::write(&candidate, serde_json::to_vec_pretty(&json)?)?;
-    check_asm_support(&json, mc_version, &newest.version, game_dir).await?;
-    crate::services::download::ensure_declared_libraries(&json, window, Default::default()).await?;
-    commit_upgrade(&candidate, &json_path, &text)?;
-
-    let message = format!(
-        "Quilt {} 自带的 ASM 读不了 Java {} 的类，已自动升级到 {}",
-        old,
-        base_java_version(game_dir, mc_version).unwrap_or(0),
-        newest.version
-    );
-    warn!("{}", message);
-    Ok(Some(message))
-}
-
-/// 下载期间用户或另一个启动器可能已修改原配置。
-fn commit_upgrade(candidate: &Path, profile: &Path, expected: &str) -> Result<(), LauncherError> {
-    if fs::read_to_string(profile)? != expected {
-        return Err(LauncherError::Custom(
-            "Quilt 配置已发生变化，已放弃本次升级".into(),
-        ));
-    }
-    fs::rename(candidate, profile)?;
-    Ok(())
-}
-
-#[test]
-fn quilt_upgrade_preserves_profile_on_failure_or_concurrent_edit() {
-    let dir = tempfile::tempdir().unwrap();
-    let old = dir.path().join("profile.json");
-    let staged = dir.path().join("candidate.json");
-    fs::write(&old, "old").unwrap();
-    assert!(commit_upgrade(&staged, &old, "old").is_err());
-    assert_eq!(fs::read_to_string(&old).unwrap(), "old");
-    fs::write(&staged, "new").unwrap();
-    fs::write(&old, "edited").unwrap();
-    assert!(commit_upgrade(&staged, &old, "old").is_err());
-    assert_eq!(fs::read_to_string(&old).unwrap(), "edited");
-    commit_upgrade(&staged, &old, "edited").unwrap();
-    assert_eq!(fs::read_to_string(&old).unwrap(), "new");
+        .or_else(|| profile["inheritsFrom"].as_str())?;
+    crate::utils::file_utils::validate_version_id_or_error(mc).ok()?;
+    let (asm, _, required) = asm_gap(profile, game_dir, mc)?;
+    Some(format!(
+        "Quilt {loader} 的 ASM {asm} 不支持 {mc} 所需的 Java {} 字节码，游戏可能无法启动。已保留当前加载器，请检查整合包的版本要求。",
+        required - 44
+    ))
 }
 
 /// Quilt 用自带的 ASM 读游戏类的元数据，ASM 比游戏新就会在 GameTransformer 里秒崩
@@ -528,6 +403,36 @@ mod tests {
         let gap = asm_gap(&old, dir.path(), "26.3").expect("9.5 必须被判为读不了 class 69");
         assert_eq!(gap, ("9.5".to_string(), 65, 69));
         assert!(asm_gap(&new, dir.path(), "26.3").is_none());
+    }
+
+    #[test]
+    fn launch_warns_without_replacing_custom_quilt_profile() {
+        let dir = game_dir_with_java(25);
+        let pack = dir.path().join("versions/Custom");
+        fs::create_dir_all(&pack).unwrap();
+        let path = pack.join("Custom.json");
+        let original = json!({
+            "id":"Custom", "inheritsFrom":"26.3",
+            "libraries":[
+                {"name":"org.quiltmc:quilt-loader:0.20.0-beta.9"},
+                {"name":"org.ow2.asm:asm:9.5"},
+                {"name":"custom:extra:1.0"}
+            ],
+            "arguments":{"game":["--custom"]}
+        })
+        .to_string();
+        fs::write(&path, &original).unwrap();
+        let mut profile = crate::services::launcher::version_json::load_and_merge_version_json(
+            dir.path(),
+            "Custom",
+        )
+        .unwrap();
+        let warning = super::launch_warning(&profile, dir.path()).unwrap();
+        assert!(warning.contains("0.20.0-beta.9"));
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        assert!(!dir.path().join("libraries").exists());
+        profile["libraries"][1]["name"] = json!("org.ow2.asm:asm:9.10.1");
+        assert!(super::launch_warning(&profile, dir.path()).is_none());
     }
 
     #[test]

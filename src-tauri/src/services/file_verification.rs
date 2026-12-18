@@ -117,16 +117,29 @@ fn check_assets(
     Ok(())
 }
 
-pub fn validate_version_files_sync(version_id: String) -> Result<Vec<String>, LauncherError> {
+use crate::services::launcher::java::{self, JavaArch};
+pub fn validate_version_files_sync(
+    version_id: String,
+    java_path: Option<String>,
+) -> Result<Vec<String>, LauncherError> {
     let config = load_config()?;
-    let result = validate_files(Path::new(&config.game_dir), &version_id);
+    let arch = java::preflight_arch(&config, &version_id, java_path.as_deref())?;
+    let result = validate_for_arch(&java::resolve_game_dir(&config.game_dir), &version_id, arch);
     file_utils::flush_verify_cache();
     result
 }
 
+#[cfg(test)]
 pub(crate) fn validate_files(
     game_dir: &Path,
     version_id: &str,
+) -> Result<Vec<String>, LauncherError> {
+    validate_for_arch(game_dir, version_id, JavaArch::Unknown)
+}
+pub(crate) fn validate_for_arch(
+    game_dir: &Path,
+    version_id: &str,
+    arch: JavaArch,
 ) -> Result<Vec<String>, LauncherError> {
     let versions = game_dir.join("versions");
     let mut missing = Vec::new();
@@ -174,9 +187,8 @@ pub(crate) fn validate_files(
         check_assets(game_dir, &version["assetIndex"], &mut assets, &mut missing)?;
     }
     if !chain.is_empty() {
-        let merged = crate::services::launcher::version_json::load_and_merge_version_json(
-            game_dir, version_id,
-        )?;
+        let merged =
+            crate::services::launcher::version_json::load_for_java(game_dir, version_id, arch)?;
         if let Some(job) = log_config(game_dir, &merged)
             && job.path.exists()
             && !file_utils::verify_file(&job.path, job.hash.as_deref(), job.size)?
@@ -224,6 +236,38 @@ mod tests {
         assert!(parse_asset_index(index, &json!({"size":1})).is_none());
         assert!(parse_asset_index(b"{}", &descriptor).is_none());
         assert!(parse_asset_index(br#"{"objects":{"sound":{"hash":"x"}}}"#, &descriptor).is_none());
+    }
+
+    #[test]
+    fn local_modpack_changes_are_not_missing_game_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("versions/Pack");
+        let mods = pack.join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(pack.join("Pack.json"), r#"{"id":"Pack"}"#).unwrap();
+        fs::write(pack.join("Pack.jar"), file_utils::test_jar_bytes()).unwrap();
+        fs::write(
+            pack.join("instance.json"),
+            r#"{"type":"modpack","source":"modrinth","modpack_version":"1.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pack.join("modrinth.index.json"),
+            r#"{"files":[{"path":"mods/removed.jar"},{"path":"mods/disabled.jar"}]}"#,
+        )
+        .unwrap();
+        fs::write(mods.join("extra.jar"), b"added locally").unwrap();
+        fs::write(mods.join("disabled.jar.disabled"), b"disabled locally").unwrap();
+        fs::write(pack.join("options.txt"), b"custom").unwrap();
+        assert!(validate_files(dir.path(), "Pack").unwrap().is_empty());
+        assert!(!mods.join("removed.jar").exists());
+        assert!(!mods.join("disabled.jar").exists());
+        assert_eq!(fs::read(mods.join("extra.jar")).unwrap(), b"added locally");
+        assert_eq!(
+            fs::read(mods.join("disabled.jar.disabled")).unwrap(),
+            b"disabled locally"
+        );
+        assert_eq!(fs::read(pack.join("options.txt")).unwrap(), b"custom");
     }
 
     #[test]

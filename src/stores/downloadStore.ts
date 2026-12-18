@@ -4,7 +4,7 @@
  */
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import { emit } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import type { DownloadProgress, DownloadStatus } from '../types/events';
 import { api } from '../services/api';
 import { translate } from '../i18n';
@@ -33,7 +33,8 @@ export const useDownloadStore = defineStore('download', () => {
   const isDownloading = computed(() => downloadProgress.value.status === 'downloading');
   const cancelling = ref(false);
   const downloadError = ref<string | null>(null);
-  const externalBusy = ref(false);
+  const external = new Set<string>();
+  let currentId = crypto.randomUUID();
   const percentage = computed(() => {
     const { total_bytes, bytes_downloaded } = downloadProgress.value;
     return total_bytes > 0 ? Math.min(100, (100 * bytes_downloaded) / total_bytes) : null;
@@ -42,35 +43,49 @@ export const useDownloadStore = defineStore('download', () => {
   async function init() {
     if (unlisten) return;
     try {
-      const { listen } = await import('@tauri-apps/api/event');
-      unlisten = await listen<DownloadProgress>('download-progress', ({ payload }) => {
-        if (!isDownloading.value) {
-          externalBusy.value = payload.status === 'downloading';
-          if (!externalBusy.value) void runNext();
-          return;
-        }
+      const stopProgress = await listen<DownloadProgress>('download-progress', ({ payload }) => {
+        if (!isDownloading.value || payload.owner !== 'queue' || payload.operation_id !== currentId) return;
         // 批量文件完成后后端还要写版本 JSON，整个命令返回才可以切换任务。
         if (payload.status === 'downloading') downloadProgress.value = payload;
       });
+      unlisten = stopProgress;
+      const stopActivity = await listen<{ owner: string; operation_id: string; active: boolean }>(
+        'download-activity',
+        ({ payload }) => {
+          if (payload.owner === 'queue') return;
+          if (payload.active) external.add(payload.operation_id);
+          else {
+            external.delete(payload.operation_id);
+            void runNext();
+          }
+        },
+      );
+      unlisten = () => {
+        stopActivity();
+        stopProgress();
+      };
       logInfo('Download store initialized', 'DownloadStore');
     } catch (err) {
+      cleanup();
       logError('Failed to initialize download store', err, 'DownloadStore');
     }
   }
   function cleanup() {
     unlisten?.();
     unlisten = undefined;
+    external.clear();
   }
 
   async function runNext() {
-    if (current.value || externalBusy.value) return;
+    if (current.value || external.size) return;
     const job = queue.value.shift();
     if (!job) return;
     current.value = job;
     downloadProgress.value = emptyProgress('downloading');
     const notices = useNotificationStore();
     try {
-      await api.version.downloadVersion(job.version, job.source);
+      currentId = crypto.randomUUID();
+      await api.version.downloadVersion(job.version, job.source, 'queue', currentId);
       downloadProgress.value = { ...downloadProgress.value, status: 'completed', percent: 100, speed: 0 };
       notices.success(translate('downloadStatus.completed'), job.version);
     } catch (err) {

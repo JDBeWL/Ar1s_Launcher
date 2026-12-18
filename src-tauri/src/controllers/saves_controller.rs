@@ -26,11 +26,20 @@ pub async fn backup_save(
 
 #[tauri::command]
 pub async fn restore_save_backup(
+    expected_isolation: bool,
+    allow_transfer: bool,
     instance_name: String,
     world: String,
     file_name: String,
 ) -> Result<(), LauncherError> {
-    saves::restore_backup(&instance_name, &world, &file_name).await
+    saves::restore_backup(
+        expected_isolation,
+        allow_transfer,
+        &instance_name,
+        &world,
+        &file_name,
+    )
+    .await
 }
 
 #[tauri::command]
