@@ -53,7 +53,7 @@ export const userApi = {
 
   /** 换皮肤不会触发 token 刷新，需用已存 access_token 重新取地址 */
   async refreshSkinUrl(): Promise<string | null> {
-    return invokeCommand<string | null>('refresh_skin_url');
+    return dedupedInvoke<string | null>('refresh_skin_url');
   },
 
   async logoutMicrosoft(): Promise<void> {

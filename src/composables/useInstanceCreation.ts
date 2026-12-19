@@ -3,13 +3,14 @@
  * 版本列表的搜索过滤排序、按版本取可用加载器、防抖校验实例名与安装进度订阅
  */
 import { ref, computed, watch } from 'vue';
+import { defineStore } from 'pinia';
 import { api } from '../services';
 import { translate } from '../i18n';
 import { useNotificationStore } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settings';
 import { useDebounceFn } from './useDebounce';
 import { useEventSubscription } from './useEventSubscription';
-import { getErrorMessage } from '../utils/format';
+import { getErrorCode, getErrorMessage } from '../utils/format';
 import { logError } from '../utils/logger';
 import { sortVersionsByReleaseTime } from '../utils/format';
 import type {
@@ -217,6 +218,13 @@ export function useInstanceCreation() {
     fetchModLoaderVersions();
   });
 
+  const effectiveInstanceName = computed(() => instanceName.value.trim() || defaultInstanceName.value);
+  const vanillaBase = computed(() =>
+    selectedModLoaderType.value === 'None' && effectiveInstanceName.value === selectedVersion.value?.id
+      ? selectedVersion.value.id
+      : undefined,
+  );
+  const nameAvailable = ref(false);
   let nameSeq = 0;
   async function validateInstanceName(name: string): Promise<boolean | undefined> {
     const seq = ++nameSeq;
@@ -226,8 +234,9 @@ export function useInstanceCreation() {
     }
 
     try {
-      const result = await api.instance.validateInstanceName(name);
+      const result = await api.instance.checkInstanceNameAvailable(name, vanillaBase.value);
       if (seq !== nameSeq) return undefined;
+      nameAvailable.value = result.is_valid;
       if (!result.is_valid) {
         instanceNameError.value = result.error_message;
         return false;
@@ -236,6 +245,7 @@ export function useInstanceCreation() {
       return true;
     } catch (error) {
       if (seq !== nameSeq) return undefined;
+      nameAvailable.value = false;
       logError('Failed to validate instance name', error, 'useInstanceCreation');
       instanceNameError.value = translate('customInstall.validateFailed');
       return false;
@@ -243,15 +253,17 @@ export function useInstanceCreation() {
   }
 
   const debouncedValidate = useDebounceFn((name: string) => {
-    if (name === instanceName.value) void validateInstanceName(name.trim());
+    if (name === effectiveInstanceName.value) void validateInstanceName(name);
   }, 300);
 
   watch(
-    instanceName,
-    (newName) => {
+    [effectiveInstanceName, vanillaBase],
+    ([newName]) => {
       ++nameSeq;
+      nameAvailable.value = false;
       instanceNameError.value = null;
-      if (newName.trim()) debouncedValidate.call(newName);
+      if (newName) debouncedValidate.call(newName);
+      else debouncedValidate.cancel();
     },
     { flush: 'sync' },
   );
@@ -295,7 +307,7 @@ export function useInstanceCreation() {
       return false;
     }
 
-    const finalInstanceName = instanceName.value.trim() || defaultInstanceName.value;
+    const finalInstanceName = effectiveInstanceName.value;
     if (!finalInstanceName) {
       notificationStore.warning(translate('customInstall.nameRequired'));
       return false;
@@ -341,6 +353,7 @@ export function useInstanceCreation() {
           : undefined;
       await api.instance.createInstance(finalInstanceName, mcVersion, loader);
       createdName.value = finalInstanceName;
+      nameAvailable.value = false;
 
       progressStep.value = 2;
       progressValue.value = 50;
@@ -405,6 +418,10 @@ export function useInstanceCreation() {
       return true;
     } catch (error) {
       logError('Failed to create instance', error, 'useInstanceCreation');
+      if (getErrorCode(error) === 'instance_exists') {
+        nameAvailable.value = false;
+        instanceNameError.value = getErrorMessage(error);
+      }
       progressText.value = translate('customInstall.installFailedText');
       progressIndeterminate.value = false;
       await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -432,6 +449,8 @@ export function useInstanceCreation() {
     filteredVersions,
     instanceName,
     instanceNameError,
+    nameAvailable,
+    effectiveInstanceName,
     defaultInstanceName,
     installing,
     showProgress,
@@ -454,3 +473,6 @@ export function useInstanceCreation() {
     createInstance,
   };
 }
+
+// 任务和进度订阅跟随启动器，切换页面不会取消安装。
+export const useInstanceCreationStore = defineStore('instanceCreation', useInstanceCreation);

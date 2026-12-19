@@ -128,7 +128,13 @@ async function logoutMicrosoft() {
 async function refreshMicrosoftAuth() {
   refreshLoading.value = true;
   try {
-    if (!(await authStore.tryRefreshMicrosoftToken())) notices.error(t('launch.authFailed'));
+    const expires = authStore.msExpiresAt;
+    if (!(await authStore.tryRefreshMicrosoftToken())) {
+      notices.error(t('launch.authFailed'));
+    } else if (expires === authStore.msExpiresAt && !(await authStore.refreshSkinUrl(true))) {
+      // 凭据仍有效时后端复用了本地账户，手动刷新还需要重新获取皮肤。
+      notices.warning(t('settings.auth.skinRefreshFailed'));
+    }
   } finally {
     refreshLoading.value = false;
   }

@@ -386,7 +386,7 @@ fn skin_url(skins: &[MinecraftProfileSkin]) -> Option<String> {
         .map(|u| u.replacen("http://", "https://", 1).to_string())
 }
 
-/// 换皮肤不触发 token 刷新，所以启动时要单独问一次；401 时调用方沿用旧值
+/// 换皮肤不触发 token 刷新，单独获取皮肤，失败时由界面保留旧值。
 pub async fn fetch_skin_url(minecraft_access_token: &str) -> Result<Option<String>, LauncherError> {
     let (_, _, skin_url) = get_minecraft_profile(minecraft_access_token).await?;
     Ok(skin_url)

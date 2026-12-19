@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }));
 vi.mock('../services', () => ({
   api: {
     instance: {
-      validateInstanceName: mocks.validateInstanceName,
+      checkInstanceNameAvailable: mocks.validateInstanceName,
       createInstance: mocks.createInstance,
     },
     version: {

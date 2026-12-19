@@ -64,6 +64,7 @@ export default {
       loggedIn: '正版账户已登录',
       logout: '登出',
       refresh: '刷新',
+      skinRefreshFailed: '暂时无法刷新皮肤，已保留当前头像。',
       loginButton: '使用 Microsoft 账户登录',
       or: '或者',
       deviceCodeLogin: '使用安全代码登录',

@@ -90,11 +90,15 @@ describe('ModsPanel', () => {
     services.instanceApi.setModEnabled.mockResolvedValue(undefined);
     services.modApi.checkModUpdates.mockResolvedValue({ total: 2, matched: 0, updates: [] });
     services.modApi.updateMod.mockResolvedValue({
-      versionId: 'sodium-new',
-      projectId: 'sodium',
-      name: 'Sodium',
-      versionNumber: '0.6.0',
-      fileName: 'sodium-0.6.0.jar',
+      installed: [
+        {
+          versionId: 'sodium-new',
+          projectId: 'sodium',
+          name: 'Sodium',
+          versionNumber: '0.6.0',
+          fileName: 'sodium-0.6.0.jar',
+        },
+      ],
     });
   });
 
@@ -312,11 +316,15 @@ describe('ModsPanel', () => {
         new Promise((resolve) => {
           finishUpdate = () =>
             resolve({
-              versionId: 'sodium-new',
-              projectId: 'sodium',
-              name: 'Sodium',
-              versionNumber: '0.6.0',
-              fileName: 'sodium-0.6.0.jar',
+              installed: [
+                {
+                  versionId: 'sodium-new',
+                  projectId: 'sodium',
+                  name: 'Sodium',
+                  versionNumber: '0.6.0',
+                  fileName: 'sodium-0.6.0.jar',
+                },
+              ],
             });
         }),
     );

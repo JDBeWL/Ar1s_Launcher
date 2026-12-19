@@ -3,12 +3,32 @@ import { useI18n } from 'vue-i18n';
 import { useDownloadStore } from '../stores/downloadStore';
 import { useNotificationStore } from '../stores/notificationStore';
 import NotificationDownload from './NotificationDownload.vue';
+import { useInstanceCreationStore } from '../composables/useInstanceCreation';
+defineProps<{ showCreation?: boolean }>();
+const creation = useInstanceCreationStore();
 const store = useDownloadStore();
 const notices = useNotificationStore();
 const { t } = useI18n();
 </script>
 
 <template>
+  <v-footer v-if="showCreation && creation.showProgress" app height="48" color="surface-container" class="downloads">
+    <div class="bar" role="status">
+      <v-btn size="small" variant="tonal" color="primary" to="/add-instance">{{
+        t('addInstance.customInstall')
+      }}</v-btn>
+      <span class="summary">{{ creation.effectiveInstanceName }} · {{ creation.progressText }}</span>
+      <v-progress-linear
+        class="creation-progress"
+        :indeterminate="creation.progressIndeterminate"
+        :model-value="creation.progressValue"
+        height="6"
+        rounded
+        color="primary"
+      />
+      <span v-if="!creation.progressIndeterminate">{{ creation.progressValue }}%</span>
+    </div>
+  </v-footer>
   <v-footer
     v-if="store.isDownloading || store.downloadError || store.queue.length"
     app
@@ -86,6 +106,9 @@ const { t } = useI18n();
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.creation-progress {
+  flex: 0 0 22%;
 }
 @container downloads (width < 560px) {
   .bar {

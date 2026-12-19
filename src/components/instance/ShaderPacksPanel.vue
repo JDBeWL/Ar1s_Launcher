@@ -8,6 +8,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import ShaderPackBrowserDialog from './ShaderPackBrowserDialog.vue';
+import { recordProjectUpdate } from '../../composables/useInstalledProjects';
 import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, shaderPackApi } from '../../services';
@@ -17,6 +18,7 @@ import { logError } from '../../utils/logger';
 
 const props = defineProps<{
   instanceName: string;
+  active?: boolean;
   gameVersion?: string | null;
 }>();
 
@@ -341,6 +343,7 @@ async function updatePack(pack: ShaderPackInfo) {
       update.versionId,
       update.expectedSha1,
     );
+    recordProjectUpdate('shaderpacks', task.instanceName, pack.fileName, installed.fileName);
     if (!scope.isCurrent(task)) return;
     updates.value = updates.value.filter((item) => item.fileName !== pack.fileName);
     await loadPacks();
@@ -379,7 +382,13 @@ async function updateAll() {
       // 切换实例后立刻停手，别把剩余更新写进另一个实例
       if (!scope.isCurrent(task)) break;
       try {
-        await shaderPackApi.updateShaderPack(task.instanceName, update.fileName, update.versionId, update.expectedSha1);
+        const installed = await shaderPackApi.updateShaderPack(
+          task.instanceName,
+          update.fileName,
+          update.versionId,
+          update.expectedSha1,
+        );
+        recordProjectUpdate('shaderpacks', task.instanceName, update.fileName, installed.fileName);
         if (!scope.isCurrent(task)) break;
         succeeded += 1;
         updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
@@ -419,6 +428,14 @@ onMounted(() => {
   void loadPacks();
   void loadIsolationSetting();
 });
+
+// 从模组页回来时，Iris / Oculus 可能刚被启用、禁用或删除。
+watch(
+  () => props.active,
+  (active) => {
+    if (active) void loadPacks();
+  },
+);
 
 // 在实例之间切换时组件会被复用，必须按新实例重新拉列表并丢掉旧实例的操作状态
 watch(
@@ -651,6 +668,7 @@ watch(
 
     <ShaderPackBrowserDialog
       v-model="browser"
+      :local-files="packs"
       :instance-name="instanceName"
       :game-version="gameVersion"
       @installed="onInstalled"

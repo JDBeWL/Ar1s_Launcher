@@ -7,6 +7,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import ResourcePackBrowserDialog from './ResourcePackBrowserDialog.vue';
+import { recordProjectUpdate } from '../../composables/useInstalledProjects';
 import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, resourcePackApi } from '../../services';
@@ -282,6 +283,7 @@ async function updatePack(pack: ResourcePackInfo) {
       update.versionId,
       update.expectedSha1,
     );
+    recordProjectUpdate('resourcepacks', task.instanceName, pack.fileName, installed.fileName);
     if (!scope.isCurrent(task)) return;
     updates.value = updates.value.filter((item) => item.fileName !== pack.fileName);
     await loadPacks();
@@ -320,12 +322,13 @@ async function updateAll() {
       // 切换实例后立刻停手，别把剩余更新写进另一个实例
       if (!scope.isCurrent(task)) break;
       try {
-        await resourcePackApi.updateResourcePack(
+        const installed = await resourcePackApi.updateResourcePack(
           task.instanceName,
           update.fileName,
           update.versionId,
           update.expectedSha1,
         );
+        recordProjectUpdate('resourcepacks', task.instanceName, update.fileName, installed.fileName);
         if (!scope.isCurrent(task)) break;
         succeeded += 1;
         updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
@@ -545,6 +548,7 @@ watch(
 
     <ResourcePackBrowserDialog
       v-model="browser"
+      :local-files="packs"
       :instance-name="instanceName"
       :game-version="gameVersion"
       @installed="onInstalled"

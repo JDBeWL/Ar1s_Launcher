@@ -329,7 +329,9 @@ onUnmounted(() => {
       <router-view />
     </v-main>
 
-    <GlobalDownloadStatus />
+    <GlobalDownloadStatus
+      :show-creation="route.path !== '/add-instance' || (!!route.query.tab && route.query.tab !== 'custom')"
+    />
     <GlobalNotification />
     <CrashReportDialog />
 

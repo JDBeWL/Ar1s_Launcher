@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CatalogSearch from '../CatalogSearch.vue';
+import { useInstalledProjects } from '../../composables/useInstalledProjects';
 /**
  * 模组浏览与安装对话框
  * 只按当前实例的 MC 版本与加载器搜索，安装时后端会顺带补齐 required 依赖
@@ -16,6 +17,7 @@ import type { ModrinthModpack } from '../../types/events';
 const props = defineProps<{
   modelValue: boolean;
   instanceName: string;
+  localFiles?: { fileName: string }[];
   gameVersion?: string | null;
   loader?: string | null;
 }>();
@@ -37,7 +39,7 @@ const error = ref('');
 const page = ref(1);
 const totalHits = ref(0);
 const installing = ref<string | null>(null);
-const installed = ref(new Set<string>());
+const { installed, markInstalled } = useInstalledProjects('mods', props);
 const PAGE_SIZE = 10;
 
 const totalPages = computed(() => Math.ceil(totalHits.value / PAGE_SIZE));
@@ -115,7 +117,6 @@ watch(
     if (instance !== previousInstance) installing.value = null;
     if (open) {
       results.value = [];
-      installed.value.clear();
       page.value = 1;
       void search();
     }
@@ -143,7 +144,7 @@ async function install(mod: ModrinthModpack) {
         ? t('modBrowser.installSuccessWithDeps', { name, count: names.length - 1 }, names.length - 1)
         : name,
     );
-    installed.value.add(key);
+    markInstalled(key, result.installed[0]?.fileName);
     emit('installed');
   } catch (e) {
     if (!scope.isCurrent(task)) return;

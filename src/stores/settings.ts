@@ -66,9 +66,9 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  async function findJavaInstallations() {
+  async function findJavaInstallations(refresh = false) {
     try {
-      const installations = await javaApi.findJavaInstallations();
+      const installations = refresh ? await javaApi.refreshJavaInstallations() : await javaApi.findJavaInstallations();
       javaInstallations.value = installations;
       hasFoundJavaInstallations.value = true;
       return javaInstallations.value;

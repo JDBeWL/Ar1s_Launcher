@@ -6,7 +6,9 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { userApi } from '../services';
 import { logError } from '../utils/logger';
-import type { AuthStatus } from '../types/events';
+import type { AuthStatus, MicrosoftLoginResult } from '../types/events';
+
+const SKIN_REFRESH_INTERVAL = 24 * 60 * 60 * 1000;
 
 export const useAuthStore = defineStore('auth', () => {
   const authType = ref<'offline' | 'microsoft'>('offline');
@@ -16,6 +18,28 @@ export const useAuthStore = defineStore('auth', () => {
   const msUuid = ref('');
   const msSkinUrl = ref('');
   const msExpiresAt = ref<number | null>(null);
+  const skinChecks = new Map<string, number>();
+
+  // 每个账号只记录检查时间，重启后继续沿用配置中的头像。
+  function recordSkinCheck(uuid: string) {
+    const now = Date.now();
+    skinChecks.set(uuid, now);
+    try {
+      localStorage.setItem(`skinCheckedAt:${uuid}`, String(now));
+    } catch {
+      // 本地存储不可用时仍在本次运行中限频。
+    }
+  }
+
+  function skinCheckDue(uuid: string) {
+    let last = skinChecks.get(uuid);
+    try {
+      last = Number(localStorage.getItem(`skinCheckedAt:${uuid}`)) || last;
+    } catch {
+      // 使用内存记录。
+    }
+    return !last || Date.now() - last >= SKIN_REFRESH_INTERVAL;
+  }
 
   const isLoggedIn = computed(() => {
     if (authType.value === 'microsoft') return msLoggedIn.value;
@@ -72,15 +96,24 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function applyMicrosoftLogin(result: MicrosoftLoginResult) {
+    // 登录和实际换发令牌时已经获取过玩家资料。
+    if (!msLoggedIn.value || result.uuid !== msUuid.value || result.expiresAt !== msExpiresAt.value) {
+      recordSkinCheck(result.uuid);
+    }
+    msLoggedIn.value = true;
+    msUsername.value = result.username;
+    msUuid.value = result.uuid;
+    msSkinUrl.value = result.skinUrl || '';
+    msExpiresAt.value = result.expiresAt;
+    return result;
+  }
+
   async function tryRefreshMicrosoftToken() {
     try {
       const result = await userApi.refreshMicrosoftAuth();
       if (authType.value !== 'microsoft') return false;
-      msUsername.value = result.username;
-      msUuid.value = result.uuid;
-      msSkinUrl.value = result.skinUrl || '';
-      msExpiresAt.value = result.expiresAt;
-      msLoggedIn.value = true;
+      applyMicrosoftLogin(result);
       return true;
     } catch {
       return false;
@@ -140,13 +173,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function completeMicrosoftLogin() {
-    const result = await userApi.completeMicrosoftLogin();
-    msLoggedIn.value = true;
-    msUsername.value = result.username;
-    msUuid.value = result.uuid;
-    msSkinUrl.value = result.skinUrl || '';
-    msExpiresAt.value = result.expiresAt;
-    return result;
+    return applyMicrosoftLogin(await userApi.completeMicrosoftLogin());
   }
 
   async function startAuthCodeLogin() {
@@ -155,13 +182,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function completeAuthCodeLogin() {
-    const result = await userApi.completeMicrosoftAuthCodeLogin();
-    msLoggedIn.value = true;
-    msUsername.value = result.username;
-    msUuid.value = result.uuid;
-    msSkinUrl.value = result.skinUrl || '';
-    msExpiresAt.value = result.expiresAt;
-    return result;
+    return applyMicrosoftLogin(await userApi.completeMicrosoftAuthCodeLogin());
   }
 
   async function cancelMicrosoftLogin() {
@@ -182,21 +203,27 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function refreshSkinUrl() {
-    if (authType.value !== 'microsoft' || !msLoggedIn.value) return;
+  async function refreshSkinUrl(manual = false) {
+    if (authType.value !== 'microsoft' || !msLoggedIn.value) return false;
     const uuid = msUuid.value;
+    if (!uuid) return false;
+    if (!manual && !skinCheckDue(uuid)) return true;
+    // 请求前记录，避免限流或断网时每次切页都重试。
+    recordSkinCheck(uuid);
     try {
       const url = await userApi.refreshSkinUrl();
-      if (url && msLoggedIn.value && authType.value === 'microsoft' && msUuid.value === uuid) msSkinUrl.value = url;
+      if (msLoggedIn.value && authType.value === 'microsoft' && msUuid.value === uuid) msSkinUrl.value = url ?? '';
+      return true;
     } catch (err) {
       logError('Failed to refresh skin URL', err, 'AuthStore');
+      return false;
     }
   }
 
   async function init() {
     await Promise.all([loadAuthStatus(), loadUsername()]);
     // 先显示本地账户信息，联网刷新皮肤不阻塞启动页。
-    void refreshSkinUrl();
+    if (msExpiresAt.value && msExpiresAt.value > Date.now() / 1000 + 60) void refreshSkinUrl();
   }
 
   return {
@@ -210,6 +237,7 @@ export const useAuthStore = defineStore('auth', () => {
     isLoggedIn,
     displayName,
     loadAuthStatus,
+    refreshSkinUrl,
     tryRefreshMicrosoftToken,
     loadUsername,
     editUsername,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CatalogSearch from '../CatalogSearch.vue';
+import { useInstalledProjects } from '../../composables/useInstalledProjects';
 /**
  * 光影包浏览与安装对话框
  * 只按当前实例的 MC 版本搜索；Modrinth 上光影包挂在 iris / optifine 两个 loader 下，
@@ -16,6 +17,7 @@ import type { ModrinthModpack } from '../../types/events';
 const props = defineProps<{
   modelValue: boolean;
   instanceName: string;
+  localFiles?: { fileName: string }[];
   gameVersion?: string | null;
 }>();
 
@@ -36,7 +38,7 @@ const error = ref('');
 const page = ref(1);
 const totalHits = ref(0);
 const installing = ref<string | null>(null);
-const installedSlugs = ref<Set<string>>(new Set());
+const { installed: installedSlugs, markInstalled } = useInstalledProjects('shaderpacks', props);
 // 装完直接写进游戏配置，否则玩家还得回面板再点一次「启用」
 const activateAfterInstall = ref(true);
 const PAGE_SIZE = 10;
@@ -104,9 +106,8 @@ function onPageChange(value: number) {
 
 watch(
   [() => props.modelValue, () => props.instanceName, () => props.gameVersion, source],
-  ([open, instance, version], [wasOpen, previous, previousVersion]) => {
+  ([open]) => {
     searchSeq++;
-    if (instance !== previous || version !== previousVersion || !wasOpen) installedSlugs.value = new Set();
     if (open) submitSearch();
   },
   { immediate: true },
@@ -123,7 +124,7 @@ async function install(pack: ModrinthModpack) {
       source.value === 'curseforge'
         ? await shaderPackApi.installCurseForgeShaderPack(instance, pack.slug)
         : await shaderPackApi.installModrinthShaderPack(instance, pack.slug);
-    if (instance === props.instanceName) installedSlugs.value.add(key);
+    if (instance === props.instanceName) markInstalled(key, installed.fileName);
 
     if (activate) {
       try {

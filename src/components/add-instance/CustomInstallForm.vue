@@ -1,30 +1,33 @@
 <script setup lang="ts">
 import { onMounted, computed } from 'vue';
+import { storeToRefs } from 'pinia';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import BlockIcon from '../BlockIcon.vue';
 import VersionFilter from '../VersionFilter.vue';
-import { useInstanceCreation } from '../../composables/useInstanceCreation';
+import { useInstanceCreationStore } from '../../composables/useInstanceCreation';
 import { getLoaderIcon } from '../../utils/format';
 import type { ForgeVersion, LoaderVersionInfo } from '../../types/events';
 
 const router = useRouter();
 const { t } = useI18n();
 
+const creation = useInstanceCreationStore();
+const { fetchAvailableLoaders, fetchModLoaderVersions, fetchVersions, createInstance } = creation;
 const {
   loadingVersions,
   versionsFailed,
   loadersFailed,
   loaderVersionsFailed,
   failedLoaderNames,
-  fetchAvailableLoaders,
-  fetchModLoaderVersions,
   selectedVersion,
   searchVersion,
   versionTypeFilter,
   filteredVersions,
   instanceName,
   instanceNameError,
+  effectiveInstanceName,
+  nameAvailable,
   defaultInstanceName,
   installing,
   showProgress,
@@ -39,18 +42,12 @@ const {
   modLoaderVersions,
   loadingModLoaderVersions,
   selectedModLoaderVersion,
-  fetchVersions,
-  createInstance,
-} = useInstanceCreation();
+} = storeToRefs(creation);
 
 // 类型守卫：有 stable 属性即为 LoaderVersionInfo
 function hasStableProperty(item: ForgeVersion | LoaderVersionInfo): item is LoaderVersionInfo {
   return 'stable' in item;
 }
-
-const effectiveInstanceName = computed(() => {
-  return instanceName.value.trim() || defaultInstanceName.value;
-});
 
 const canCreate = computed(() => {
   return (
@@ -83,7 +80,9 @@ async function handleCreate() {
   if (installing.value) return;
   const origin = router.currentRoute.value;
   const ready = await createInstance();
-  if (createdName.value && origin === router.currentRoute.value) {
+  const current = router.currentRoute.value;
+  const returned = current.path === '/add-instance' && (!current.query.tab || current.query.tab === 'custom');
+  if (createdName.value && (origin === current || returned)) {
     await router.push({
       name: 'instance-detail',
       params: { name: createdName.value },
@@ -93,6 +92,11 @@ async function handleCreate() {
 }
 
 onMounted(() => {
+  if (installing.value) return;
+  selectedVersion.value = null;
+  instanceName.value = '';
+  searchVersion.value = '';
+  versionTypeFilter.value = 'release';
   fetchVersions();
 });
 </script>
@@ -294,9 +298,7 @@ onMounted(() => {
         >
           <template #append-inner>
             <v-fade-transition>
-              <v-icon v-if="effectiveInstanceName && !instanceNameError" size="18" color="success">
-                mdi-check-circle
-              </v-icon>
+              <v-icon v-if="nameAvailable" size="18" color="success"> mdi-check-circle </v-icon>
             </v-fade-transition>
           </template>
         </v-text-field>

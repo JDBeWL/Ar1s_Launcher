@@ -20,8 +20,11 @@ pub fn validate_instance_name_cmd(name: String) -> InstanceNameValidation {
 
 /// 除格式外还要判断同名实例是否已存在
 #[tauri::command]
-pub fn check_instance_name_available(name: String) -> InstanceNameValidation {
-    instance::check_instance_name_available(&name)
+pub fn check_instance_name_available(
+    name: String,
+    vanilla_base: Option<String>,
+) -> InstanceNameValidation {
+    instance::check_instance_name_available(&name, vanilla_base.as_deref())
 }
 
 #[tauri::command]

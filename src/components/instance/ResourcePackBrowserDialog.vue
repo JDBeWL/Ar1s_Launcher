@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CatalogSearch from '../CatalogSearch.vue';
+import { useInstalledProjects } from '../../composables/useInstalledProjects';
 /**
  * 资源包浏览与安装对话框
  * 只按当前实例的 MC 版本搜索；资源包没有加载器维度，装好后仍要在面板里手动启用
@@ -15,6 +16,7 @@ import type { ModrinthModpack } from '../../types/events';
 const props = defineProps<{
   modelValue: boolean;
   instanceName: string;
+  localFiles?: { fileName: string }[];
   gameVersion?: string | null;
 }>();
 
@@ -33,7 +35,7 @@ const error = ref('');
 const page = ref(1);
 const totalHits = ref(0);
 const installing = ref<string | null>(null);
-const installedSlugs = ref<Set<string>>(new Set());
+const { installed: installedSlugs, markInstalled } = useInstalledProjects('resourcepacks', props);
 const PAGE_SIZE = 10;
 
 const totalPages = computed(() => Math.ceil(totalHits.value / PAGE_SIZE));
@@ -96,7 +98,6 @@ watch(
   (open) => {
     if (open) {
       results.value = [];
-      installedSlugs.value = new Set();
       page.value = 1;
       void search();
     }
@@ -108,12 +109,14 @@ async function install(pack: ModrinthModpack) {
 
   installing.value = pack.slug;
   try {
-    const installed = await resourcePackApi.installModrinthResourcePack(props.instanceName, pack.slug);
+    const instance = props.instanceName;
+    const installed = await resourcePackApi.installModrinthResourcePack(instance, pack.slug);
+    if (instance !== props.instanceName) return;
     notificationStore.success(
       t('resourcePackBrowser.installSuccess'),
       t('resourcePackBrowser.installSuccessHint', { name: installed.name }),
     );
-    installedSlugs.value = new Set([...installedSlugs.value, pack.slug]);
+    markInstalled(pack.slug, installed.fileName);
     emit('installed');
   } catch (e) {
     logError('Failed to install resource pack', e, 'ResourcePackBrowserDialog');

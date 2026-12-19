@@ -66,10 +66,10 @@ async function getJavaVersion() {
   }
 }
 
-async function findJavaInstallations() {
+async function findJavaInstallations(refresh = false) {
   try {
     loadingJava.value = true;
-    await settingsStore.findJavaInstallations();
+    await settingsStore.findJavaInstallations(refresh);
     await loadDetectedJavaVersions();
 
     if (settingsStore.javaInstallations.length > 0 && !javaPath.value) {
@@ -242,8 +242,7 @@ async function loadDownloadOptions() {
 }
 
 async function refreshJavaState() {
-  await javaApi.refreshJavaInstallations();
-  await settingsStore.findJavaInstallations();
+  await settingsStore.findJavaInstallations(true);
   await Promise.all([loadDetectedJavaVersions(), loadDownloadOptions(), loadJavaPath()]);
 }
 
@@ -354,16 +353,26 @@ async function confirmDeleteManaged() {
   }
 }
 
-onMounted(async () => {
-  await downloadProgressSub.subscribe();
-  await Promise.all([loadJavaPath(), loadCustomJavaPaths(), settingsStore.loadSettings(), loadDownloadOptions()]);
-
-  const current = await javaApi.getJavaDownloadState();
-  if (current) {
-    activeDownload.value = current;
-    downloadFeature.value = current.feature;
+async function loadDownloadState() {
+  try {
+    await downloadProgressSub.subscribe();
+    const current = await javaApi.getJavaDownloadState();
+    if (current) {
+      activeDownload.value = current;
+      downloadFeature.value = current.feature;
+    }
+  } catch (err) {
+    logError('Failed to get Java download state', err, 'JavaSettings');
   }
+}
 
+onMounted(async () => {
+  // 在线目录与本机检测互不依赖。
+  void loadDownloadState();
+  void loadDownloadOptions();
+  void loadCustomJavaPaths();
+  void settingsStore.loadSettings();
+  await loadJavaPath();
   if (!settingsStore.hasFoundJavaInstallations && settingsStore.javaInstallations.length === 0) {
     await findJavaInstallations();
   } else {
@@ -382,7 +391,13 @@ onMounted(async () => {
             <span class="text-title-medium">{{ t('settings.java.pathTitle') }}</span>
           </div>
           <div class="d-flex ga-2">
-            <v-btn variant="tonal" color="primary" size="small" :loading="loadingJava" @click="findJavaInstallations">
+            <v-btn
+              variant="tonal"
+              color="primary"
+              size="small"
+              :loading="loadingJava"
+              @click="findJavaInstallations(true)"
+            >
               <v-icon start size="18">mdi-magnify</v-icon>
               {{ t('settings.java.autoFind') }}
             </v-btn>
@@ -457,7 +472,16 @@ onMounted(async () => {
           </v-list>
         </div>
 
-        <v-alert v-if="!javaPath" color="warning-container" density="compact">
+        <v-alert
+          v-if="
+            !javaPath &&
+            !loadingJava &&
+            settingsStore.hasFoundJavaInstallations &&
+            !settingsStore.javaInstallations.length
+          "
+          color="warning-container"
+          density="compact"
+        >
           <template #prepend>
             <v-icon color="on-warning-container">mdi-alert-outline</v-icon>
           </template>

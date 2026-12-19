@@ -110,7 +110,7 @@ fn resolve_context(instance_name: &str) -> Result<ShaderContext, LauncherError> 
     })
 }
 
-/// 先看 mods 里装的是哪套光影加载器，没有再退回到「游戏自己写过的配置文件」
+/// Iris 和 Oculus 被禁用或删除后配置仍在，只有启用的 JAR 能证明加载器存在。
 fn detect_backend(root: &Path) -> Backend {
     let mut iris = false;
     let mut oculus = false;
@@ -143,12 +143,7 @@ fn detect_backend(root: &Path) -> Backend {
         return Backend::OptiFine;
     }
 
-    if root.join("config/oculus.properties").is_file() {
-        return Backend::Oculus;
-    }
-    if root.join("config/iris.properties").is_file() {
-        return Backend::Iris;
-    }
+    // OptiFine 也可以作为独立版本安装。
     if root.join("optionsshaders.txt").is_file() {
         return Backend::OptiFine;
     }
@@ -156,7 +151,14 @@ fn detect_backend(root: &Path) -> Backend {
 }
 
 pub(super) fn rename_selection(root: &Path, old: &str, new: &str) -> Result<(), LauncherError> {
-    let Some(path) = detect_backend(root).config_path(root) else {
+    // 更新包名时也照顾暂时禁用的加载器，不改变其启用状态。
+    let path = detect_backend(root).config_path(root).or_else(|| {
+        [Backend::Oculus, Backend::Iris]
+            .into_iter()
+            .filter_map(|backend| backend.config_path(root))
+            .find(|path| path.is_file())
+    });
+    let Some(path) = path else {
         return Ok(());
     };
     let mut properties = PropertiesFile::load(&path)?;
@@ -168,6 +170,29 @@ pub(super) fn rename_selection(root: &Path, old: &str, new: &str) -> Result<(), 
         properties.save()?;
     }
     Ok(())
+}
+
+#[test]
+fn disabled_or_removed_shader_mod_ignores_stale_settings() {
+    for backend in [Backend::Iris, Backend::Oculus] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        fs::create_dir(root.join("config")).unwrap();
+        fs::write(
+            backend.config_path(root).unwrap(),
+            "shaderPack=a.zip\nenableShaders=true\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("mods")).unwrap();
+        let jar = root.join(format!("mods/{}-1.jar", backend.slug()));
+        fs::write(&jar, "").unwrap();
+        assert_eq!(detect_backend(root), backend);
+        let disabled = jar.with_extension("jar.disabled");
+        fs::rename(jar, &disabled).unwrap();
+        assert_eq!(detect_backend(root), Backend::Unknown);
+        fs::remove_file(disabled).unwrap();
+        assert_eq!(detect_backend(root), Backend::Unknown);
+    }
 }
 
 #[test]

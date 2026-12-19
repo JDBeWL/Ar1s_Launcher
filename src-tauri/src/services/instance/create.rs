@@ -160,7 +160,7 @@ pub async fn create_instance(
 }
 
 /// 仅重试原版核心残留。只有 JAR 时，下载层还会核对官方哈希，拒绝覆盖未知文件。
-fn retryable_core(dir: &Path, id: &str) -> Result<bool, LauncherError> {
+pub(super) fn retryable_core(dir: &Path, id: &str) -> Result<bool, LauncherError> {
     if !dir.symlink_metadata()?.is_dir() {
         return Ok(false);
     }

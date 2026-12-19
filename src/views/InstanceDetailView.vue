@@ -312,6 +312,7 @@ onMounted(() => {
 
         <v-window-item value="shaderpacks">
           <ShaderPacksPanel
+            :active="tab === 'shaderpacks'"
             :instance-name="instance.name"
             :game-version="instance.gameVersion"
             @changed="loadInstance(true)"

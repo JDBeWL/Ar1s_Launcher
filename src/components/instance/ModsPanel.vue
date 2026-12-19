@@ -8,6 +8,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { VVirtualScroll } from 'vuetify/components';
 import ModBrowserDialog from './ModBrowserDialog.vue';
+import { recordProjectUpdate } from '../../composables/useInstalledProjects';
 import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, instanceApi, modApi } from '../../services';
@@ -245,7 +246,8 @@ async function updateMod(mod: ModInfo) {
   const task = scope.begin();
   updatingFile.value = mod.fileName;
   try {
-    await modApi.updateMod(task.instanceName, mod.fileName, update.versionId, update.expectedSha1);
+    const result = await modApi.updateMod(task.instanceName, mod.fileName, update.versionId, update.expectedSha1);
+    recordProjectUpdate('mods', task.instanceName, mod.fileName, result.installed[0]?.fileName);
     if (!scope.isCurrent(task)) return;
     syncUpdateFile(update.fileName);
     await loadMods();
@@ -298,7 +300,14 @@ async function updateAll() {
       // 切换实例后立刻停手，别把剩余更新写进另一个实例
       if (!scope.isCurrent(task)) break;
       try {
-        await modApi.updateMod(task.instanceName, update.fileName, update.versionId, update.expectedSha1, batchId);
+        const result = await modApi.updateMod(
+          task.instanceName,
+          update.fileName,
+          update.versionId,
+          update.expectedSha1,
+          batchId,
+        );
+        recordProjectUpdate('mods', task.instanceName, update.fileName, result.installed[0]?.fileName);
         if (!scope.isCurrent(task)) break;
         succeeded += 1;
         syncUpdateFile(update.fileName);
@@ -520,6 +529,7 @@ watch(
 
     <ModBrowserDialog
       v-model="browser"
+      :local-files="mods"
       :instance-name="instanceName"
       :game-version="gameVersion"
       :loader="loader"

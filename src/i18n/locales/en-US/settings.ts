@@ -65,6 +65,7 @@ export default {
       loggedIn: 'Microsoft account signed in',
       logout: 'Sign out',
       refresh: 'Refresh',
+      skinRefreshFailed: 'Could not refresh the skin. Your current avatar is unchanged.',
       loginButton: 'Sign in with Microsoft',
       or: 'or',
       deviceCodeLogin: 'Sign in with a code',

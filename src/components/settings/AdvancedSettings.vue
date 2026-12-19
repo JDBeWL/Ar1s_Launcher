@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { configApi } from '../../services';
 import { useSettingsStore } from '../../stores/settings';
@@ -97,7 +97,7 @@ async function saveOptions() {
   saving.value = true;
   try {
     await configApi.setJvmAdvancedOptions(options.value);
-    await refreshPreview();
+    if (showPreview.value) await refreshPreview();
   } catch (err) {
     logError('Failed to save JVM advanced options', err, 'AdvancedSettings');
   } finally {
@@ -145,7 +145,7 @@ function resetToDefaults() {
   metaspaceEnabled.value = false;
 }
 
-// extraArgs 是逐字符输入的 textarea：不防抖的话每敲一个字就是两次 IPC（保存 + 预览刷新）
+// 编辑时合并输入，离开页面或预览时立即保存。
 const debouncedSaveOptions = useDebounceFn(() => {
   void saveOptions();
 }, 500);
@@ -156,8 +156,18 @@ watch(
     if (!isInitialized.value) return;
     debouncedSaveOptions.call();
   },
-  { deep: true },
+  { deep: true, flush: 'sync' },
 );
+
+onBeforeUnmount(() => {
+  if (debouncedSaveOptions.isPending) debouncedSaveOptions.flush();
+});
+
+function previewOptions() {
+  showPreview.value = true;
+  if (debouncedSaveOptions.isPending) debouncedSaveOptions.flush();
+  else void refreshPreview();
+}
 
 watch(
   () => [options.value.metaspaceSizeMb, options.value.metaspaceMaxSizeMb],
@@ -420,16 +430,7 @@ onMounted(async () => {
             <v-icon size="20" class="mr-2" color="on-surface-variant">mdi-file-document-outline</v-icon>
             <span class="text-title-medium">{{ t('settings.advanced.effectiveTitle') }}</span>
           </div>
-          <v-btn
-            size="small"
-            variant="text"
-            color="primary"
-            :loading="saving"
-            @click="
-              showPreview = !showPreview;
-              refreshPreview();
-            "
-          >
+          <v-btn size="small" variant="text" color="primary" :loading="saving" @click="previewOptions">
             {{ showPreview ? t('settings.advanced.effectiveRefresh') : t('settings.advanced.effectivePreview') }}
           </v-btn>
         </div>

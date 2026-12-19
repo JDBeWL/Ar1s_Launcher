@@ -235,36 +235,26 @@ pub async fn complete_microsoft_login() -> Result<MicrosoftLoginResult, Launcher
 
 #[tauri::command]
 pub async fn refresh_skin_url() -> Result<Option<String>, LauncherError> {
-    let stored = {
-        let config = load_config()?;
-        if !matches!(config.auth_type, AuthType::Microsoft) {
-            return Ok(None);
-        }
-        (config.ms_access_token.clone(), config.skin_url.clone())
-    };
-
-    let Some(token) = stored.0 else {
-        return Ok(stored.1);
-    };
-
-    match microsoft_auth::fetch_skin_url(&token).await {
-        Ok(skin_url) => {
-            let saved_skin = skin_url.clone();
-            update_config_async(move |config| {
-                if config.ms_access_token.as_ref() == Some(&token) {
-                    config.skin_url = saved_skin;
-                }
-                Ok(())
-            })
-            .await?;
-            Ok(skin_url)
-        }
-        // 皮肤地址只是装饰，取不到就退回已存的值，不该因此打断启动流程
-        Err(e) => {
-            log::warn!("刷新皮肤地址失败，沿用已存的值: {}", e);
-            Ok(stored.1)
-        }
+    let config = load_config()?;
+    if !matches!(config.auth_type, AuthType::Microsoft) {
+        return Ok(None);
     }
+    let token = config
+        .ms_access_token
+        .clone()
+        .ok_or_else(|| LauncherError::Custom("请重新登录 Microsoft 账户".into()))?;
+    let skin_url = microsoft_auth::fetch_skin_url(&token).await?;
+    if skin_url != config.skin_url {
+        let saved_skin = skin_url.clone();
+        update_config_async(move |config| {
+            if config.ms_access_token.as_ref() == Some(&token) {
+                config.skin_url = saved_skin;
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(skin_url)
 }
 
 #[tauri::command]

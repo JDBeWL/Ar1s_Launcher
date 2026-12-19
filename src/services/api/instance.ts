@@ -78,7 +78,7 @@ export const instanceApi = {
     return dedupedInvoke<InstanceNameValidation>('validate_instance_name_cmd', { name });
   },
 
-  async checkInstanceNameAvailable(name: string): Promise<InstanceNameValidation> {
-    return dedupedInvoke<InstanceNameValidation>('check_instance_name_available', { name });
+  async checkInstanceNameAvailable(name: string, vanillaBase?: string): Promise<InstanceNameValidation> {
+    return dedupedInvoke<InstanceNameValidation>('check_instance_name_available', { name, vanillaBase });
   },
 };

@@ -12,6 +12,7 @@ import { useNotificationStore } from '../stores/notificationStore';
 import { getInstanceListCache, setInstanceListCache } from '../stores/instanceListCache';
 import { instanceApi } from '../services';
 import { useInstanceInfo } from '../composables/useInstanceInfo';
+import { useEventSubscription } from '../composables/useEventSubscription';
 import { useGameLaunch } from '../composables/useGameLaunch';
 import { useDiagnosticsExport } from '../composables/useDiagnosticsExport';
 import type { GameInstance, InstanceDeletionInfo } from '../types/events';
@@ -80,6 +81,11 @@ const filteredInstances = computed(() => {
 });
 
 const manualRefresh = ref(false);
+let refreshPending = false;
+const dirChanged = useEventSubscription('game-dir-changed', () => {
+  if (refreshing.value) refreshPending = true;
+  else void loadInstances();
+});
 async function refreshList() {
   if (refreshing.value) return;
   manualRefresh.value = true;
@@ -108,6 +114,10 @@ async function loadInstances() {
   } finally {
     loading.value = false;
     refreshing.value = false;
+    if (refreshPending) {
+      refreshPending = false;
+      void loadInstances();
+    }
   }
 }
 
@@ -204,6 +214,9 @@ function handleWindowFocus() {
 }
 
 onMounted(() => {
+  void dirChanged
+    .subscribe()
+    .catch((error) => logError('Failed to listen for game directory changes', error, 'InstanceManagerView'));
   loadInstances();
   window.addEventListener('focus', handleWindowFocus);
 });

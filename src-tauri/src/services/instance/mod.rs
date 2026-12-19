@@ -131,7 +131,10 @@ pub(crate) async fn acquire_run_lock(
     Ok(lock)
 }
 
-pub fn check_instance_name_available(name: &str) -> InstanceNameValidation {
+pub fn check_instance_name_available(
+    name: &str,
+    vanilla_base: Option<&str>,
+) -> InstanceNameValidation {
     let validation = validate_instance_name(name);
     if !validation.is_valid {
         return validation;
@@ -139,7 +142,10 @@ pub fn check_instance_name_available(name: &str) -> InstanceNameValidation {
 
     if let Ok((_, versions_dir)) = get_dirs() {
         let instance_dir = versions_dir.join(name);
-        if instance_dir.exists() {
+        if instance_dir.exists()
+            && !(vanilla_base == Some(name)
+                && create::retryable_core(&instance_dir, name).unwrap_or(false))
+        {
             return InstanceNameValidation {
                 is_valid: false,
                 error_message: Some(format!("名为 '{}' 的实例已存在，请使用其他名称", name)),
