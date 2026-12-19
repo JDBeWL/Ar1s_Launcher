@@ -43,6 +43,7 @@ async function refreshList() {
 let lastLoadedAt = 0;
 const selectedInstance = ref(activeInstance.value ?? '');
 const savingSelection = ref(false);
+const checkingAccount = ref(false);
 const current = computed(() => instances.value.find((i) => i.name === selectedInstance.value));
 const recentPlays = computed(() =>
   instances.value
@@ -105,11 +106,27 @@ async function loadInstances() {
 }
 
 async function handleLaunch(name: string) {
-  if (launchLoading.value || savingSelection.value) return;
+  if (launchLoading.value || savingSelection.value || checkingAccount.value) return;
   if (!authStore.isLoggedIn) {
-    await selectInstance(name);
-    await router.push({ path: '/settings', query: { section: 'auth', resume: name } });
-    return;
+    // 聚焦时的状态请求可能尚未返回。等同一份结果，再决定是否需要打开账户页。
+    const route = router.currentRoute.value;
+    checkingAccount.value = true;
+    try {
+      const ok = await authStore.loadAuthStatus();
+      if (route !== router.currentRoute.value || launchLoading.value) return;
+      if (!ok) {
+        notifications.error(t('launch.statusFailed'));
+        return;
+      }
+      if (!authStore.isLoggedIn) {
+        await selectInstance(name);
+        if (route === router.currentRoute.value)
+          await router.push({ path: '/settings', query: { section: 'auth', resume: name } });
+        return;
+      }
+    } finally {
+      checkingAccount.value = false;
+    }
   }
   selectedInstance.value = name;
   if (await launchInstance(name)) await loadInstances();
@@ -201,13 +218,14 @@ onUnmounted(() => window.removeEventListener('focus', refreshOnFocus));
                 v-if="authStore.isLoggedIn"
                 class="hero-primary"
                 variant="flat"
-                :disabled="savingSelection || launchLoading || isWaiting(current.name)"
+                :disabled="checkingAccount || savingSelection || launchLoading || isWaiting(current.name)"
                 @click="handleLaunch(current.name)"
                 >{{ buttonLabel(current.name, activeInstance === current.name, 'home.launchGame') }}</v-btn
               >
               <v-btn
                 v-else
                 @click="handleLaunch(current.name)"
+                :loading="checkingAccount"
                 prepend-icon="mdi-account-outline"
                 class="hero-primary"
                 variant="flat"
@@ -220,7 +238,7 @@ onUnmounted(() => window.removeEventListener('focus', refreshOnFocus));
                 variant="text"
                 append-icon="mdi-chevron-down"
                 :aria-label="t('home.switchInstance')"
-                :disabled="launchLoading"
+                :disabled="launchLoading || checkingAccount"
                 :loading="savingSelection"
               >
                 {{ t('home.switchInstance') }}
@@ -314,7 +332,7 @@ onUnmounted(() => window.removeEventListener('focus', refreshOnFocus));
                 icon
                 variant="tonal"
                 color="primary"
-                :disabled="savingSelection || launchLoading || isWaiting(instance.name)"
+                :disabled="checkingAccount || savingSelection || launchLoading || isWaiting(instance.name)"
                 :aria-label="`${authStore.isLoggedIn ? buttonLabel(instance.name, activeInstance === instance.name, 'home.launch') : accountAction} ${instance.name}`"
                 @click="handleLaunch(instance.name)"
               >

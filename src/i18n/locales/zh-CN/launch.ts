@@ -30,6 +30,7 @@ export default {
     checkingFiles: '校验游戏文件',
     startingProcess: '启动游戏进程',
     selectInstanceFirst: '请先选择一个实例',
+    statusFailed: '无法读取账户状态，请稍后重试。',
     loginFirst: '请先设置玩家名称或登录 Microsoft 账户',
     missingFilesTitle: '文件缺失或损坏',
     missingFilesContent: '检测到 {count} 个游戏文件缺失或损坏，是否立即修复？',

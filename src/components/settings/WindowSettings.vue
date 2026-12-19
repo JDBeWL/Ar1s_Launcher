@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { configApi } from '../../services';
+import { settingWriter } from '../../stores/settingWriter';
 import { logError } from '../../utils/logger';
 
 const { t } = useI18n();
@@ -30,25 +31,31 @@ const currentPreset = computed(() => {
   return null;
 });
 
+function snapshot() {
+  return { width: windowWidth.value, height: windowHeight.value, fullscreen: fullscreen.value };
+}
+const writer = settingWriter(
+  snapshot(),
+  (v) => configApi.setWindowSettings(v.width, v.height, v.fullscreen),
+  (v) => {
+    windowWidth.value = v.width;
+    windowHeight.value = v.height;
+    fullscreen.value = v.fullscreen;
+    useCustomSize.value = v.width !== null && !presets.value.some((p) => p.width === v.width && p.height === v.height);
+  },
+);
+
 async function loadSettings() {
   try {
-    const settings = await configApi.getWindowSettings();
-    windowWidth.value = settings.width;
-    windowHeight.value = settings.height;
-    fullscreen.value = settings.fullscreen;
-    useCustomSize.value =
-      settings.width !== null && !presets.value.some((p) => p.width === settings.width && p.height === settings.height);
+    const start = writer.beginLoad();
+    writer.load(await configApi.getWindowSettings(), start);
   } catch (err) {
     logError('Failed to load window settings', err, 'WindowSettings');
   }
 }
 
-async function saveSettings() {
-  try {
-    await configApi.setWindowSettings(windowWidth.value, windowHeight.value, fullscreen.value);
-  } catch (err) {
-    logError('Failed to save window settings', err, 'WindowSettings');
-  }
+function saveSettings() {
+  return writer.save(snapshot());
 }
 
 function selectPreset(preset: (typeof presets.value)[0]) {

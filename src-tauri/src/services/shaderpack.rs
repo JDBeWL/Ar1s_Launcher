@@ -100,7 +100,7 @@ fn resolve_context(instance_name: &str) -> Result<ShaderContext, LauncherError> 
     file_utils::validate_instance_name_or_error(instance_name)?;
     let config = config::load_config()?;
     let game_dir = PathBuf::from(&config.game_dir);
-    let root = launcher::isolation::content_root_for(&game_dir, instance_name);
+    let root = launcher::isolation::content_root(&config, &game_dir, instance_name);
     let backend = detect_backend(&root);
     Ok(ShaderContext {
         config_path: backend.config_path(&root),
@@ -283,6 +283,12 @@ pub async fn set_shader_pack(
     let context = resolve_context(&instance_name)?;
     let _instance_lock =
         crate::services::instance::acquire_instance_lock(&context.game_dir).await?;
+    let _run = crate::services::instance::lock_content(
+        &context.game_dir,
+        &instance_name,
+        &context.packs_dir,
+    )
+    .await?;
 
     let selected = file_name
         .map(|name| name.trim().to_string())
@@ -329,6 +335,12 @@ pub async fn set_shaders_enabled(
     let context = resolve_context(&instance_name)?;
     let _instance_lock =
         crate::services::instance::acquire_instance_lock(&context.game_dir).await?;
+    let _run = crate::services::instance::lock_content(
+        &context.game_dir,
+        &instance_name,
+        &context.packs_dir,
+    )
+    .await?;
 
     match context.backend {
         Backend::Iris | Backend::Oculus => {
@@ -386,6 +398,12 @@ pub async fn delete_shader_pack(
     let context = resolve_context(&instance_name)?;
     let _instance_lock =
         crate::services::instance::acquire_instance_lock(&context.game_dir).await?;
+    let _run = crate::services::instance::lock_content(
+        &context.game_dir,
+        &instance_name,
+        &context.packs_dir,
+    )
+    .await?;
 
     let path = resolve_pack_path(&context.packs_dir, &file_name)?;
     if !path.exists() {
@@ -413,6 +431,12 @@ pub async fn import_shader_packs(
     }
     let _instance_lock =
         crate::services::instance::acquire_instance_lock(&context.game_dir).await?;
+    let _run = crate::services::instance::lock_content(
+        &context.game_dir,
+        &instance_name,
+        &context.packs_dir,
+    )
+    .await?;
     fs::create_dir_all(&context.packs_dir)?;
 
     let mut summary = ImportSummary {

@@ -28,7 +28,7 @@ export default {
   },
 
   theme: {
-    saveFailed: 'Theme settings could not be saved. Changes may be lost on restart.',
+    saveFailed: 'Could not save the theme. Restored the last saved colors.',
     title: 'Theme color',
     reset: 'Reset colors',
     seed: 'Custom color',

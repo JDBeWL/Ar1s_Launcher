@@ -30,6 +30,7 @@ pub struct InstalledShaderPack {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShaderPackUpdate {
+    pub target: String,
     pub expected_sha1: String,
     pub file_name: String,
     pub version_id: String,
@@ -178,6 +179,7 @@ impl ShaderPackInstaller {
         }
 
         // 并行分片算哈希：串行循环只用得上一个核；指纹没变的文件沿用上次结论
+        let target = crate::services::instance::directory_target(&context.packs_dir)?;
         let (hashes, by_hash) =
             tokio::task::spawn_blocking(move || file_utils::sha1_index_cached(&files))
                 .await
@@ -203,6 +205,7 @@ impl ShaderPackInstaller {
                 continue;
             }
             updates.push(ShaderPackUpdate {
+                target: target.clone(),
                 expected_sha1: hash,
                 file_name: file_name.clone(),
                 version_id: version.id,
@@ -225,9 +228,14 @@ impl ShaderPackInstaller {
         file_name: String,
         version_id: String,
         expected_sha1: String,
+        target: String,
     ) -> Result<InstalledShaderPack, LauncherError> {
+        crate::services::instance::check_update_target(&instance_name, "shaderpacks", &target)?;
         let context = resolve_context(&instance_name).await?;
-        fs::create_dir_all(&context.packs_dir)?;
+        crate::services::instance::check_target(
+            &crate::services::instance::directory_target(&context.packs_dir)?,
+            &target,
+        )?;
 
         file_utils::validate_file_name_or_error(&file_name)?;
         let old_path = context.packs_dir.join(&file_name);
@@ -253,20 +261,23 @@ impl ShaderPackInstaller {
         let final_path = context.packs_dir.join(&staged_name);
 
         let _lock = crate::services::instance::acquire_instance_lock(&context.game_dir).await?;
-        let root = launcher::isolation::content_root_for(&context.game_dir, &instance_name);
-        if root.join("shaderpacks") != context.packs_dir
-            || Path::new(&config::load_config()?.game_dir) != context.game_dir
-        {
-            return Err(LauncherError::Custom(
-                "下载期间游戏目录或隔离设置已变更".into(),
-            ));
-        }
+        let _run = crate::services::instance::lock_content(
+            &context.game_dir,
+            &instance_name,
+            &context.packs_dir,
+        )
+        .await?;
+        crate::services::instance::check_target(
+            &crate::services::instance::directory_target(&context.packs_dir)?,
+            &target,
+        )?;
+        let root = context.packs_dir.parent().unwrap();
         file_utils::commit_pack_update(
             &old_path,
             &staged_path,
             &final_path,
             &expected_sha1,
-            || crate::services::shaderpack::rename_selection(&root, &file_name, &staged_name),
+            || crate::services::shaderpack::rename_selection(root, &file_name, &staged_name),
         )?;
 
         info!("光影包更新: {} -> {}", file_name, staged_name);
@@ -296,8 +307,15 @@ async fn resolve_context(instance_name: &str) -> Result<PackContext, LauncherErr
 
     let config = config::load_config()?;
     let game_dir = PathBuf::from(&config.game_dir);
+    crate::services::instance::check_target(
+        &info.path,
+        &game_dir
+            .join("versions")
+            .join(instance_name)
+            .to_string_lossy(),
+    )?;
     let packs_dir =
-        launcher::isolation::content_root_for(&game_dir, instance_name).join("shaderpacks");
+        launcher::isolation::content_root(&config, &game_dir, instance_name).join("shaderpacks");
 
     Ok(PackContext {
         game_dir,

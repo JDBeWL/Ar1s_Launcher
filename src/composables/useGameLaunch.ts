@@ -8,7 +8,7 @@ import { useGameProcesses } from '../stores/gameProcesses';
 import { computed, ref } from 'vue';
 import { defineStore, storeToRefs } from 'pinia';
 import { useEventSubscription } from './useEventSubscription';
-import { versionApi, instanceApi, javaApi } from '../services';
+import { versionApi, instanceApi, javaApi, configApi } from '../services';
 import { translate } from '../i18n';
 import { useSettingsStore } from '../stores/settings';
 import { useNotificationStore } from '../stores/notificationStore';
@@ -108,6 +108,11 @@ const useLaunchStore = defineStore('gameLaunch', () => {
   }
 
   let operationId = crypto.randomUUID();
+  // 启动、重启和手动修复共享互斥状态。弹窗等待和 Java 下载期间也不能改变本次目标。
+  let gameDir: string;
+  async function checkDirectory() {
+    if (gameDir !== (await configApi.getGameDir())) throw new Error(translate('downloadStatus.dirChanged'));
+  }
   const repairEventSub = useEventSubscription<DownloadProgress>('download-progress', (event) => {
     if (isRepairing.value && event.payload.owner === 'background' && event.payload.operation_id === operationId) {
       repairProgress.value = event.payload;
@@ -210,7 +215,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
 
     if (selected === 'fixed' && !result.hardBlock && result.currentJavaPath) {
       try {
-        if (!(await writes.pinJava(instanceName, result.currentJavaPath))) return { shouldLaunch: false };
+        if (!(await writes.pinJava(instanceName, result.currentJavaPath, gameDir))) return { shouldLaunch: false };
         notificationStore.success(
           translate('launch.javaFixedTitle'),
           translate('launch.javaFixedHint', { name: instanceName }),
@@ -227,7 +232,6 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     if (selected === 'auto' && result.recommendedJavaPath) {
       settingsStore.autoMatchJava = true;
       if (!(await settingsStore.saveAutoMatchJava())) {
-        settingsStore.autoMatchJava = false;
         throw new Error(translate('launch.autoSaveFailed'));
       }
       return { shouldLaunch: true, overrideJavaPath: result.recommendedJavaPath };
@@ -267,7 +271,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
       if (cancelling.value) return false;
       const mirror = settingsStore.downloadMirror || undefined;
 
-      await versionApi.downloadVersion(instanceName, mirror, 'background', operationId, javaPath);
+      await versionApi.downloadVersion(instanceName, mirror, 'background', operationId, javaPath, gameDir);
       return !cancelling.value;
     } catch (err) {
       if (cancelling.value) return false;
@@ -286,9 +290,12 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     return javaApi.checkJavaCompatibility(instanceName);
   }
 
-  function checkFiles(instanceName: string, javaPath?: string) {
+  async function checkFiles(instanceName: string, javaPath?: string) {
     phase.value = 'files';
-    return versionApi.validateVersionFiles(instanceName, javaPath);
+    await checkDirectory();
+    const missing = await versionApi.validateVersionFiles(instanceName, javaPath, gameDir);
+    await checkDirectory();
+    return missing;
   }
 
   async function ensureFiles(instanceName: string, missingFiles: string[], javaPath?: string) {
@@ -330,6 +337,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     repairTarget.value = name;
     phase.value = 'files';
     try {
+      gameDir = await configApi.getGameDir();
       if (!(await writes.flush(name))) return false;
       const missing = await checkFiles(name);
       if (missing.length) return await ensureFiles(name, missing);
@@ -357,7 +365,8 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     if (!(await writes.flush(name))) return false;
     if (authStore.authType === 'offline' && !(await authStore.waitForUsername()))
       throw new Error(translate('launch.nameSaveFailed'));
-    if (!(await authStore.loadAuthStatus()) || !authStore.isLoggedIn) throw new Error(translate('launch.loginFirst'));
+    if (!(await authStore.loadAuthStatus())) throw new Error(translate('launch.statusFailed'));
+    if (!authStore.isLoggedIn) throw new Error(translate('launch.loginFirst'));
     if (authStore.authType === 'microsoft') {
       phase.value = 'account';
       if (
@@ -380,10 +389,11 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     try {
       activeInstance.value = instanceName;
       phase.value = 'java';
+      gameDir = await configApi.getGameDir();
       // 直接进入实例列表或详情时，首页可能还没有读过本地账户。
       if (!authStore.isLoggedIn) {
         phase.value = 'account';
-        await authStore.init();
+        if (!(await authStore.init())) throw new Error(translate('launch.statusFailed'));
         if (!authStore.isLoggedIn) {
           if (onLoginRequired) onLoginRequired(instanceName);
           else notificationStore.warning(translate('launch.loginFirst'));
@@ -408,8 +418,14 @@ const useLaunchStore = defineStore('gameLaunch', () => {
           return false;
       }
 
+      await checkDirectory();
       phase.value = 'starting';
-      await instanceApi.launchInstance(instanceName, javaResolve.overrideJavaPath, javaResolve.forceJavaMismatch);
+      await instanceApi.launchInstance(
+        instanceName,
+        javaResolve.overrideJavaPath,
+        javaResolve.forceJavaMismatch,
+        gameDir,
+      );
       return true;
     } catch (err) {
       logError('Failed to launch instance', err, 'useGameLaunch');
@@ -426,12 +442,14 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     try {
       activeInstance.value = instanceName;
       phase.value = 'account';
-      if (!authStore.isLoggedIn) await authStore.init();
+      gameDir = await configApi.getGameDir();
+      if (!authStore.isLoggedIn && !(await authStore.init())) throw new Error(translate('launch.statusFailed'));
       if (!authStore.isLoggedIn) throw new Error(translate('launch.loginFirst'));
       if (!(await prepare(instanceName))) return false;
       if (!(await ensureFiles(instanceName, await checkFiles(instanceName, javaPath), javaPath))) return false;
+      await checkDirectory();
       phase.value = 'starting';
-      await instanceApi.launchInstance(instanceName, javaPath, false);
+      await instanceApi.launchInstance(instanceName, javaPath, false, gameDir);
       return true;
     } catch (err) {
       logError('Failed to relaunch with another Java', err, 'useGameLaunch');

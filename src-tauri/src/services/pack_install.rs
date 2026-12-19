@@ -69,6 +69,7 @@ pub(super) async fn install_pack(
     let staging = tempfile::tempdir_in(game)?;
     let name = download_version(version, staging.path()).await?;
     let _lock = crate::services::instance::acquire_instance_lock(game).await?;
+    let _run = crate::services::instance::lock_content(game, instance, packs).await?;
     let config = config::load_config()?;
     let root = launcher::isolation::content_root(&config, game, instance);
     if Path::new(&config.game_dir) != game

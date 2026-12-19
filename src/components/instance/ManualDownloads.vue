@@ -8,7 +8,7 @@ import type { CfManualFile } from '../../types/events';
 import { copyText } from '../../utils/clipboard';
 import { getErrorMessage } from '../../utils/format';
 
-const props = defineProps<{ name: string; files: CfManualFile[] }>();
+const props = defineProps<{ name: string; files: CfManualFile[]; gameDir?: string }>();
 const emit = defineEmits<{ checked: [files: CfManualFile[]] }>();
 const { t } = useI18n();
 const notifications = useNotificationStore();
@@ -23,7 +23,7 @@ async function recheck() {
   checking.value = true;
   remaining.value = false;
   try {
-    const files = await instanceApi.checkManualDownloads(props.name, fileNames.value);
+    const files = await instanceApi.checkManualDownloads(props.name, fileNames.value, props.gameDir);
     remaining.value = files.length > 0;
     emit('checked', files);
   } catch (error) {

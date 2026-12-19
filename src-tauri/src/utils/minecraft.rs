@@ -189,17 +189,63 @@ pub(crate) fn core_dir(root: &Path, mc: &str) -> Result<PathBuf, LauncherError> 
     file_utils::version_dir(&root.join(".ar1s/cores"), mc)
 }
 
+/// 共享核心与实例配置共用启动字段约束，避免格式已损坏的核心被反复复用。
+pub(crate) fn profile_fields_valid(json: &Value) -> bool {
+    let valid_id = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|s| file_utils::validate_version_id_or_error(s).is_ok())
+    };
+    let index = &json["assetIndex"];
+    let client = &json["downloads"]["client"];
+    valid_id(&json["id"])
+        && ["inheritsFrom", "jar"]
+            .iter()
+            .all(|key| json[*key].is_null() || valid_id(&json[*key]))
+        && (json["ar1sSharedCore"].is_null() || shared_core(json).is_some())
+        && (json["inheritsFrom"] != json["id"] || shared_core(json).is_some())
+        && (json["mainClass"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+            || (json.get("mainClass").is_none() && json["inheritsFrom"].is_string()))
+        && (index.is_null()
+            || index["id"]
+                .as_str()
+                .is_some_and(|s| file_utils::validate_file_name_or_error(s).is_ok()))
+        && (json["libraries"].is_null()
+            || json["libraries"].as_array().is_some_and(|libs| {
+                libs.iter().all(|lib| {
+                    lib.is_object() && (lib["name"].is_string() || lib["downloads"].is_object())
+                })
+            }))
+        && (json["arguments"].is_null()
+            || (json["arguments"].is_object()
+                && ["jvm", "game"]
+                    .iter()
+                    .all(|k| json["arguments"][k].is_null() || json["arguments"][k].is_array())))
+        && (json["minecraftArguments"].is_null() || json["minecraftArguments"].is_string())
+        && (json["downloads"].is_null() || json["downloads"].is_object())
+        && (client.is_null()
+            || (client.is_object()
+                && (client["url"].is_null()
+                    || client["url"].as_str().is_some_and(|s| !s.trim().is_empty()))))
+        && [client, index].iter().all(|item| {
+            item["sha1"].is_null()
+                || item["sha1"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 40 && file_utils::parse_sha1(s).is_some())
+        })
+}
+
 pub(crate) fn core_manifest_valid(json: &Value, mc: &str) -> bool {
-    json["id"].as_str() == Some(mc)
+    profile_fields_valid(json)
+        && json["id"].as_str() == Some(mc)
         && json["inheritsFrom"].is_null()
         && json["jar"].is_null()
-        && json["mainClass"].as_str().is_some_and(|s| !s.is_empty())
         && json["downloads"]["client"]["url"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
-        && json["downloads"]["client"]["sha1"]
-            .as_str()
-            .is_some_and(|s| s.len() == 40 && file_utils::parse_sha1(s).is_some())
+        && json["downloads"]["client"]["sha1"].is_string()
 }
 
 pub(crate) fn read_core(root: &Path, mc: &str) -> Result<Value, LauncherError> {

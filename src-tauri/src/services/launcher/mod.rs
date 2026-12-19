@@ -16,7 +16,7 @@ pub(crate) mod version_json;
 
 use crate::errors::LauncherError;
 use crate::models::LaunchOptions;
-use crate::services::config::{load_config, reload_config_from_disk, update_config_async};
+use crate::services::config::{for_game_dir, reload_config_from_disk, update_config_async};
 use crate::services::memory::{is_memory_setting_safe, plan_auto_memory, runtime_args};
 use crate::utils::file_utils;
 use log::{info, warn};
@@ -117,6 +117,45 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+fn apply_launch_language(
+    game: &std::path::Path,
+    working: &std::path::Path,
+    name: &str,
+    lang: &str,
+) -> Result<(), LauncherError> {
+    crate::services::instance::sessions::ensure_idle(game, (working != game).then_some(name))?;
+    crate::utils::minecraft::set_game_language(working, lang)?;
+    Ok(())
+}
+
+#[test]
+fn additional_launch_leaves_active_options_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = tmp.path();
+    let dir = game.join("versions/Sky");
+    std::fs::create_dir_all(&dir).unwrap();
+    for shared in [false, true] {
+        let (working, name) = if shared {
+            (game, "Other")
+        } else {
+            (dir.as_path(), "Sky")
+        };
+        let path = working.join("options.txt");
+        std::fs::write(&path, "lang:en_us").unwrap();
+        let session =
+            crate::services::instance::sessions::Marker::register(&dir, shared, std::process::id())
+                .unwrap();
+        assert!(matches!(
+            apply_launch_language(game, working, name, "zh_cn"),
+            Err(LauncherError::Busy(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "lang:en_us");
+        session.finish();
+        apply_launch_language(game, working, name, "zh_cn").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "lang:zh_cn");
+    }
+}
+
 /// 准备并启动游戏进程，不等待游戏窗口就绪或进程退出。
 ///
 /// 启动后通过 `minecraft-process` 报告状态。写入最近启动记录失败只记录警告。
@@ -126,6 +165,7 @@ fn now_millis() -> i64 {
 /// 身份验证、实例加锁、运行环境准备或进程创建失败时返回错误。
 pub async fn launch_minecraft(
     options: LaunchOptions,
+    expected_game_dir: &str,
     window: tauri::Window,
 ) -> Result<(), LauncherError> {
     let emit = |event: &str, msg: String| {
@@ -173,7 +213,7 @@ pub async fn launch_minecraft(
     };
 
     info!("[Launch] 认证完成 +{}ms", started.elapsed().as_millis());
-    let config = (*load_config()?).clone();
+    let config = (*for_game_dir(Some(expected_game_dir))?).clone();
     let effective = overrides::resolve_overrides(&config, &options);
     // 记录选择来源，区别用户显式指定的 JVM 和自动匹配或全局配置提供的候选。
     let explicit_java = effective.java_path.is_some();
@@ -204,6 +244,7 @@ pub async fn launch_minecraft(
         other => other,
     })?;
 
+    crate::services::instance::ensure_launchable(&version_dir, config.version_isolation)?;
     emit("log-debug", format!("尝试启动版本: {}", options.version));
     emit("log-debug", format!("游戏目录: {}", game_dir.display()));
 
@@ -700,10 +741,16 @@ pub async fn launch_minecraft(
 
     let working_dir = isolation::content_root_of(&config, &game_dir, &version_dir);
 
+    // 多开共享运行锁。串行执行“检查会话、写语言、登记新进程”，避免两个窗口同时看到空目录。
+    let start_lock = crate::utils::file_lock::acquire_async(
+        &crate::services::instance::lock_dir(&game_dir).join("launch.lock"),
+        std::time::Duration::from_secs(2),
+    )
+    .await?;
     if let Some(lang) = crate::services::config::game_language(&config)
-        && let Err(e) = crate::utils::minecraft::set_game_language(&working_dir, lang)
+        && let Err(e) = apply_launch_language(&game_dir, &working_dir, &options.version, lang)
     {
-        emit("log-warning", format!("无法设置游戏语言: {}", e));
+        emit("log-warning", format!("本次跳过游戏语言设置: {}", e));
     }
 
     info!(
@@ -730,11 +777,16 @@ pub async fn launch_minecraft(
         window,
         run_lock,
     )?;
+    drop(start_lock);
     info!("[Launch] 进程创建成功 +{}ms", started.elapsed().as_millis());
     // 启动记录不回写身份，避免覆盖期间发生的账户切换。
+    let launch_root = config.game_dir.clone();
     let launch_stamp = now_millis();
     let launch_version = options.version.clone();
     if let Err(error) = update_config_async(move |config| {
+        if config.game_dir != launch_root {
+            return Ok(());
+        }
         config
             .instance_last_played
             .insert(launch_version.clone(), launch_stamp);
@@ -895,7 +947,7 @@ fn regression_arch_merge() {
     for (id, profile) in [
         (
             "base",
-            serde_json::json!({"id":"base","libraries":[{"name":"org.ow2.asm:asm:9.5"}]}),
+            serde_json::json!({"id":"base","mainClass":"Main","libraries":[{"name":"org.ow2.asm:asm:9.5"}]}),
         ),
         (
             "child",

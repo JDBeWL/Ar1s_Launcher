@@ -21,7 +21,7 @@ export const userApi = {
   },
 
   async getAuthStatus(): Promise<AuthStatus> {
-    return dedupedInvoke<AuthStatus>('get_auth_status');
+    return invokeCommand<AuthStatus>('get_auth_status');
   },
 
   async startMicrosoftLogin(): Promise<DeviceCodeDisplay> {

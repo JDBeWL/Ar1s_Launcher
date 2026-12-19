@@ -232,13 +232,8 @@ pub(super) fn get_instances_filtered_sync(
                     continue;
                 }
                 let path = entry.path();
-                let json_path = path.join(format!("{}.json", name));
-
-                if json_path.exists() {
-                    let json_content = fs::read_to_string(&json_path).ok();
-                    let json_value = json_content
-                        .as_ref()
-                        .and_then(|c| serde_json::from_str::<Value>(c).ok());
+                if super::visible_instance(&path, &name) {
+                    let json_value = super::profile::scan_profile(&path, &name).ok().flatten();
 
                     if only.is_none()
                         && let Some(profile) = &json_value

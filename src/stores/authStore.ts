@@ -53,18 +53,38 @@ export const useAuthStore = defineStore('auth', () => {
   });
 
   let dirty = false;
-  let statusRequest = 0;
+  let revision = 0;
+  let statusRead: Promise<boolean> | undefined;
+  let tokenRefresh: Promise<boolean> | undefined;
+  let savedName = '';
+  let statusIncludesName = false;
+  function invalidateAuth() {
+    revision++;
+    statusIncludesName = false;
+    statusRead = undefined;
+    tokenRefresh = undefined;
+  }
   function editUsername(value: string) {
     dirty = true;
     username.value = value;
   }
-  async function loadAuthStatus() {
-    const request = ++statusRequest;
+  // 焦点刷新、页面初始化和启动检查共享同一次读取及其结果。
+  function loadAuthStatus(): Promise<boolean> {
+    if (statusRead) return statusRead;
+    const read = readStatus(revision).finally(() => {
+      if (statusRead === read) statusRead = undefined;
+    });
+    statusRead = read;
+    return read;
+  }
+
+  async function readStatus(request: number): Promise<boolean> {
     const pending = usernameSave;
     const canSyncName = !dirty;
     try {
       const status: AuthStatus = await userApi.getAuthStatus();
-      if (request !== statusRequest) return false;
+      if (request !== revision) return statusRead ?? true;
+      statusIncludesName = status.authType === 'offline' && status.username !== undefined;
       // 查询期间可能发生完整的一轮编辑和保存，需同时核对保存任务和未提交标记。
       if (
         status.authType === 'offline' &&
@@ -73,7 +93,7 @@ export const useAuthStore = defineStore('auth', () => {
         !dirty &&
         pending === usernameSave
       )
-        username.value = status.username ?? '';
+        savedName = username.value = status.username ?? '';
       authType.value = status.authType;
       msSkinUrl.value = status.skinUrl || '';
       if (status.authType === 'microsoft' && status.loggedIn) {
@@ -90,12 +110,15 @@ export const useAuthStore = defineStore('auth', () => {
       }
       return true;
     } catch (err) {
+      if (request !== revision) return statusRead ?? true;
       logError('Failed to load auth status', err, 'AuthStore');
       return false;
     }
   }
 
   function applyMicrosoftLogin(result: MicrosoftLoginResult) {
+    invalidateAuth();
+    authType.value = 'microsoft';
     // 登录和实际换发令牌时已经获取过玩家资料。
     if (!msLoggedIn.value || result.uuid !== msUuid.value || result.expiresAt !== msExpiresAt.value) {
       recordSkinCheck(result.uuid);
@@ -108,10 +131,20 @@ export const useAuthStore = defineStore('auth', () => {
     return result;
   }
 
-  async function tryRefreshMicrosoftToken() {
+  function tryRefreshMicrosoftToken() {
+    if (tokenRefresh) return tokenRefresh;
+    const refresh = refreshToken(revision, msUuid.value).finally(() => {
+      if (tokenRefresh === refresh) tokenRefresh = undefined;
+    });
+    tokenRefresh = refresh;
+    return refresh;
+  }
+
+  async function refreshToken(request: number, uuid: string) {
     try {
       const result = await userApi.refreshMicrosoftAuth();
-      if (authType.value !== 'microsoft') return false;
+      if (authType.value !== 'microsoft' || !msLoggedIn.value || request !== revision || uuid !== msUuid.value)
+        return false;
       applyMicrosoftLogin(result);
       return true;
     } catch {
@@ -126,14 +159,14 @@ export const useAuthStore = defineStore('auth', () => {
     return usernameSave.then((ok) => ok && !dirty);
   }
   async function loadUsername() {
+    const request = revision;
     const pending = usernameSave;
     const previous = username.value;
     try {
       if (!(await pending) || dirty) return;
       const savedUsername = await userApi.getSavedUsername();
-      if (!dirty && pending === usernameSave && previous === username.value) {
-        username.value = savedUsername ?? '';
-        usernameSave = Promise.resolve(true);
+      if (request === revision && !dirty && pending === usernameSave && previous === username.value) {
+        savedName = username.value = savedUsername ?? '';
       }
     } catch (err) {
       logError('Failed to load username', err, 'AuthStore');
@@ -145,10 +178,16 @@ export const useAuthStore = defineStore('auth', () => {
     const saving: Promise<boolean> = usernameSave
       .then(async () => {
         await userApi.setSavedUsername(newName);
+        savedName = newName;
         if (saving === usernameSave && username.value === newName) dirty = false;
         return true;
       })
       .catch((err) => {
+        if (saving === usernameSave && username.value === newName) {
+          username.value = savedName;
+          dirty = false;
+          usernameSave = Promise.resolve(true);
+        }
         logError('Failed to save username', err, 'AuthStore');
         return false;
       });
@@ -160,6 +199,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       await usernameSave;
       await userApi.setAuthType(type);
+      invalidateAuth();
       authType.value = type;
       await loadAuthStatus();
     } catch (err) {
@@ -192,6 +232,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function logoutMicrosoft() {
     try {
       await userApi.logoutMicrosoft();
+      invalidateAuth();
       authType.value = 'offline';
       msLoggedIn.value = false;
       msUsername.value = '';
@@ -221,9 +262,12 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function init() {
-    await Promise.all([loadAuthStatus(), loadUsername()]);
+    const ok = await loadAuthStatus();
+    // 离线名称与认证状态来自同一份配置，避免另一次较早的昵称查询清空已登录状态。
+    if (ok && !statusIncludesName) await loadUsername();
     // 先显示本地账户信息，联网刷新皮肤不阻塞启动页。
-    if (msExpiresAt.value && msExpiresAt.value > Date.now() / 1000 + 60) void refreshSkinUrl();
+    if (ok && msExpiresAt.value && msExpiresAt.value > Date.now() / 1000 + 60) void refreshSkinUrl();
+    return ok;
   }
 
   return {

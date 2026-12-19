@@ -108,6 +108,7 @@ export interface GameInstance {
 }
 
 export interface ModInfo {
+  target: string;
   /** 磁盘上的实际文件名，禁用时带 .disabled 后缀 */
   fileName: string;
   displayName: string;
@@ -132,6 +133,7 @@ export interface ModInstallResult {
 /** 本地文件与它可更新的版本，fileName 带 .disabled 时表示更新后仍保持禁用 */
 export interface ModUpdate {
   /** 查询更新时本地文件的 SHA-1，用于在替换前检测本地修改。 */
+  target: string;
   expectedSha1: string;
   fileName: string;
   versionId: string;
@@ -175,6 +177,7 @@ export interface InstalledResourcePack {
 
 /** 本地文件与它可更新的版本 */
 export interface ResourcePackUpdate {
+  target: string;
   expectedSha1: string;
   fileName: string;
   versionId: string;
@@ -225,6 +228,7 @@ export interface InstalledShaderPack {
 
 /** 本地文件与它可更新的版本 */
 export interface ShaderPackUpdate {
+  target: string;
   expectedSha1: string;
   fileName: string;
   versionId: string;
@@ -511,6 +515,8 @@ export interface GameConfig {
 }
 
 /** 对应后端 InstanceSettings；null 表示跟随全局 */
+export type InstanceDraft = InstanceSettings & { readonly target: string };
+
 export interface InstanceSettings {
   javaPath: string | null;
   memoryMb: number | null;

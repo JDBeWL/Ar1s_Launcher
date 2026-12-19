@@ -22,6 +22,7 @@ export default {
   },
 
   downloadStatus: {
+    dirChanged: '游戏目录已改变，请切回原目录后重试，或跳过此任务。',
     title: '下载失败',
     unknownError: '下载过程中发生未知错误',
     cancelDownload: '取消下载',

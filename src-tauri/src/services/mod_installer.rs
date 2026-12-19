@@ -51,6 +51,7 @@ pub struct ModInstallResult {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModUpdate {
+    pub target: String,
     pub expected_sha1: String,
     /// 本地文件名（可能带 .disabled 后缀）
     pub file_name: String,
@@ -304,6 +305,7 @@ impl ModInstaller {
 
         // 哈希是 CPU 密集活，扔到阻塞线程池并按核数并行分片；
         // 指纹没变的文件直接沿用上次算出的内容哈希，不必重读
+        let target = crate::services::instance::directory_target(&context.mods_dir)?;
         let (hashes, by_hash) =
             tokio::task::spawn_blocking(move || file_utils::sha1_index_cached(&files))
                 .await
@@ -336,6 +338,7 @@ impl ModInstaller {
             }
 
             updates.push(ModUpdate {
+                target: target.clone(),
                 expected_sha1: hash,
                 file_name: file_name.clone(),
                 version_id: version.id,
@@ -358,9 +361,15 @@ impl ModInstaller {
         file_name: String,
         version_id: String,
         expected_sha1: String,
+        target: String,
         batch_id: Option<String>,
     ) -> Result<InstalledMod, LauncherError> {
+        instance::check_update_target(&instance_name, "mods", &target)?;
         let context = resolve_context(&instance_name).await?;
+        crate::services::instance::check_target(
+            &crate::services::instance::directory_target(&context.mods_dir)?,
+            &target,
+        )?;
         files::validate_jar_name(file_name.strip_suffix(".disabled").unwrap_or(&file_name))?;
         let old_path = context.mods_dir.join(&file_name);
         if !old_path.is_file() {
@@ -386,11 +395,17 @@ impl ModInstaller {
         };
         let final_path = context.mods_dir.join(&final_name);
 
-        // 自动备份失败会中止更新，不能出现“文件换了但存档没备份”的情况
-        crate::services::saves::auto_backup_before_update(&instance_name, batch_id).await?;
-
-        // 下载期间不占实例锁；替换时重新检查并串行化启停/删除，避免复活已删文件
+        // 备份到替换全程持锁，禁用自动备份时也必须拒绝修改运行中的实例。
         let _instance_lock = instance::acquire_instance_lock(&context.game_dir).await?;
+        let _run =
+            instance::lock_content(&context.game_dir, &instance_name, &context.mods_dir).await?;
+        instance::check_target(&instance::directory_target(&context.mods_dir)?, &target)?;
+        crate::services::saves::auto_backup_before_update(
+            &instance_name,
+            batch_id,
+            &context.mods_dir,
+        )
+        .await?;
         context.check_target(&instance_name)?;
         replace_mod_update_target(&old_path, &staged_path, &final_path, &expected_sha1)?;
 
@@ -563,6 +578,13 @@ async fn resolve_context(instance_name: &str) -> Result<ModContext, LauncherErro
 
     let config = config::load_config()?;
     let game_dir = PathBuf::from(&config.game_dir);
+    crate::services::instance::check_target(
+        &info.path,
+        &game_dir
+            .join("versions")
+            .join(instance_name)
+            .to_string_lossy(),
+    )?;
     let mods_dir =
         launcher::isolation::content_root(&config, &game_dir, instance_name).join("mods");
 

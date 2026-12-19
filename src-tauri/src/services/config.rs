@@ -241,24 +241,7 @@ pub fn load_config() -> Result<Arc<GameConfig>, LauncherError> {
         return Ok(config);
     }
 
-    // 读取期间另一实例可能刚好写完；时间戳变了就重读，避免缓存内容和标记错位
-    let mut attempts = 0;
-    let loaded = loop {
-        let before = current_cache_stamp();
-        let loaded = read_config()?;
-        attempts += 1;
-        if before == current_cache_stamp() || attempts >= 3 {
-            break loaded;
-        }
-    };
-
-    let arc = Arc::new(loaded.config);
-    if loaded.needs_save {
-        save_config(&arc)?;
-    } else {
-        cache_config(arc.clone());
-    }
-    Ok(arc)
+    reload_config_from_disk()
 }
 
 struct LoadedConfig {
@@ -643,14 +626,25 @@ pub(crate) async fn acquire_auth_lock() -> Result<file_lock::FileLock, LauncherE
 
 /// 绕过缓存读取磁盘配置。获取认证锁后需据此判断其他进程是否已刷新令牌。
 pub(crate) fn reload_config_from_disk() -> Result<Arc<GameConfig>, LauncherError> {
+    // 读取、可能的迁移和发布缓存使用同一把写锁。否则旧内容可能被标上新配置的时间戳。
+    let _guard = lock_config()?;
+    let _file_lock = file_lock::acquire(&config_lock_path(), CONFIG_LOCK_TIMEOUT)?;
     let loaded = read_config()?;
-    let arc = Arc::new(loaded.config);
     if loaded.needs_save {
-        save_config(&arc)?;
-    } else {
-        cache_config(arc.clone());
+        save_config_internal(&loaded.config)?;
     }
+    let arc = Arc::new(loaded.config);
+    cache_config(arc.clone());
     Ok(arc)
+}
+
+/// 跨 IPC 或异步等待后，核对发起操作时的目录，并让后续工作使用同一个快照。
+pub(crate) fn for_game_dir(expected: Option<&str>) -> Result<Arc<GameConfig>, LauncherError> {
+    let config = reload_config_from_disk()?;
+    if let Some(expected) = expected {
+        crate::services::instance::check_target(&config.game_dir, expected)?;
+    }
+    Ok(config)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -932,8 +926,7 @@ pub fn get_game_dir_info() -> Result<GameDirInfo, LauncherError> {
                 && entry.file_type()?.is_dir()
             {
                 let version_id = entry.file_name().to_string_lossy().into_owned();
-                let version_json_path = entry.path().join(format!("{}.json", version_id));
-                if version_json_path.exists() {
+                if crate::services::instance::visible_instance(&entry.path(), &version_id) {
                     versions.push(version_id);
                 }
             }
@@ -950,7 +943,10 @@ pub fn set_game_dir(path: String, window: &tauri::Window) -> Result<(), Launcher
     crate::utils::file_utils::validate_java_root(Path::new(&path))?;
     let path_clone = path.clone();
     set_config_value(|config| config.game_dir = path_clone)?;
-    window.emit("game-dir-changed", &path)?;
+    // 配置已经落盘，事件投递失败不能让设置页回退到旧目录。
+    if let Err(e) = window.emit("game-dir-changed", &path) {
+        log::warn!("通知游戏目录变更失败：{e}");
+    }
     Ok(())
 }
 

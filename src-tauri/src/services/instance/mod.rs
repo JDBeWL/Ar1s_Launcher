@@ -11,18 +11,75 @@ mod manual;
 pub use manual::check_manual_downloads;
 mod mods;
 pub(crate) use mods::read_mod_metadata;
+mod profile;
+pub(crate) use manual::{ensure_launchable, ensure_ready};
+pub(crate) use profile::{
+    custom_profile, profile_intact, read_profile_backup, save_profile_backup, visible_instance,
+};
 mod scan;
 pub(crate) mod sessions;
 pub(crate) use scan::{client_version, find_real_minecraft_version};
 
-#[cfg(test)]
-mod tests;
-
 pub use create::create_instance;
+pub(crate) use lifecycle::directory_target;
+
+/// 将目录身份与读出的数据一同返回，写入时只接受原目标。
+#[derive(serde::Serialize)]
+pub struct Targeted<T> {
+    pub target: String,
+    #[serde(flatten)]
+    pub value: T,
+}
+
+pub(crate) fn check_target(actual: &str, expected: &str) -> Result<(), LauncherError> {
+    if actual != expected {
+        return Err(target_changed());
+    }
+    Ok(())
+}
+
+fn target_changed() -> LauncherError {
+    LauncherError::localized("target_changed", "操作目标已改变，请刷新后重试", vec![])
+}
+
+/// 更新报告中的目录若已消失或换成不含同名实例的游戏目录，整批任务也要立即停止。
+pub(crate) fn check_update_target(
+    name: &str,
+    folder: &str,
+    expected: &str,
+) -> Result<(), LauncherError> {
+    let cfg = config::reload_config_from_disk()?;
+    let game = Path::new(&cfg.game_dir);
+    let dir = crate::utils::file_utils::instance_dir(&game.join("versions"), name)?;
+    if !dir.is_dir() || installing(&dir) {
+        return Err(target_changed());
+    }
+    let content = crate::services::launcher::isolation::content_root(&cfg, game, name);
+    let actual = directory_target(&content.join(folder)).map_err(|_| target_changed())?;
+    check_target(&actual, expected)
+}
+
 pub use lifecycle::{
     DeletionInfo, delete_instance, get_deletion_info, launch_instance, open_instance_folder,
     rename_instance,
 };
+pub(crate) use maintenance::{ensure_installed, installing, move_incomplete};
+
+/// 在实例目录锁内二次确认，只迁出中断安装的目录，不删除其中任何用户文件。
+pub(crate) async fn recover_interrupted(
+    game: &Path,
+    dir: &Path,
+    name: &str,
+) -> Result<(), LauncherError> {
+    if installing(dir) {
+        let _run = acquire_run_lock(game, name).await?;
+        if installing(dir) {
+            let saved = move_incomplete(game, dir)?;
+            log::warn!("上次整合包安装中断，原文件保留在 {}", saved.display());
+        }
+    }
+    Ok(())
+}
 pub use maintenance::{migrate_legacy_state, migrate_legacy_state_once, prune_stale_run_locks};
 pub use mods::{ModInfo, delete_instance_mod, get_instance_mods, set_mod_enabled};
 pub use scan::{get_instance_info, get_instances};
@@ -93,6 +150,38 @@ pub(crate) async fn acquire_run_shared_lock(
     Ok((instance, content))
 }
 
+/// 写入前按实际内容目录取得运行锁。等待期间切换目录或隔离模式时终止提交。
+pub(crate) async fn lock_content(
+    game: &Path,
+    name: &str,
+    folder: &Path,
+) -> Result<RunLocks, LauncherError> {
+    let dir = crate::utils::file_utils::instance_dir(&game.join("versions"), name)?;
+    let isolated = folder.parent() != Some(game);
+    let locks = acquire_save_lock(game, name, isolated)
+        .await
+        .map_err(|err| match err {
+            LauncherError::Busy(_) => LauncherError::localized(
+                "content_in_use",
+                "游戏正在使用这些文件，请先退出游戏",
+                vec![],
+            ),
+            other => other,
+        })?;
+    let cfg = config::reload_config_from_disk()?;
+    check_target(&cfg.game_dir, &game.to_string_lossy())?;
+    let root = crate::services::launcher::isolation::content_root(&cfg, game, name);
+    if folder.parent() != Some(&root) || !dir.is_dir() {
+        return Err(LauncherError::localized(
+            "target_changed",
+            "实例目录或隔离设置已改变，请刷新后重试",
+            vec![],
+        ));
+    }
+    ensure_installed(&dir)?;
+    Ok(locks)
+}
+
 /// 为存档操作独占实例。未隔离时还需独占共享目录，检查是否有其他实例仍在使用它。
 pub(crate) async fn acquire_save_lock(
     game_dir: &Path,
@@ -134,9 +223,14 @@ pub fn check_instance_name_available(
         return validation;
     }
 
-    if let Ok((_, versions_dir)) = get_dirs() {
+    if let Ok((game, versions_dir)) = get_dirs() {
         let instance_dir = versions_dir.join(name);
+        // 名称检查只读。安装任务仍持有锁时，不能把它当作异常中断。
+        let retry_pack = installing(&instance_dir)
+            && file_lock::acquire(&lock_dir(&game).join("instances.lock"), Duration::ZERO)
+                .is_ok_and(|_lock| installing(&instance_dir));
         if instance_dir.exists()
+            && !retry_pack
             && !(vanilla_base == Some(name)
                 && create::retryable_core(&instance_dir, name).unwrap_or(false))
         {
@@ -152,3 +246,8 @@ pub fn check_instance_name_available(
         error_message: None,
     }
 }
+
+#[cfg(test)]
+pub(crate) use profile::profile_backup;
+#[cfg(test)]
+mod tests;

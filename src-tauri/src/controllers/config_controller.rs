@@ -42,7 +42,7 @@ pub async fn get_system_wallpaper(
 
 #[tauri::command]
 pub fn get_game_dir() -> Result<String, LauncherError> {
-    config::get_game_dir()
+    Ok(config::reload_config_from_disk()?.game_dir.clone())
 }
 
 #[tauri::command]
@@ -85,9 +85,14 @@ pub async fn test_proxy(settings: ProxySettings) -> Result<ProxyTestResult, Laun
 pub async fn validate_version_files(
     version_id: String,
     java_path: Option<String>,
+    expected_game_dir: Option<String>,
 ) -> Result<Vec<String>, LauncherError> {
     run_blocking(move || {
-        crate::services::file_verification::validate_version_files_sync(version_id, java_path)
+        crate::services::file_verification::validate_version_files_sync(
+            version_id,
+            java_path,
+            expected_game_dir.as_deref(),
+        )
     })
     .await
 }

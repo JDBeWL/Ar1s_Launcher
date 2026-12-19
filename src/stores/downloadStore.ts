@@ -21,6 +21,7 @@ export interface DownloadState extends Omit<DownloadProgress, 'status'> {
 interface Job {
   version: string;
   source: string;
+  gameDir: Promise<{ root: string } | { error: unknown }>;
 }
 function emptyProgress(status: StoreDownloadStatus): DownloadState {
   return { status, bytes_downloaded: 0, total_bytes: 0, speed: 0, percent: 0 };
@@ -86,9 +87,27 @@ export const useDownloadStore = defineStore('download', () => {
     const notices = useNotificationStore();
     try {
       currentId = crypto.randomUUID();
-      await api.version.downloadVersion(job.version, job.source, 'queue', currentId);
-      downloadProgress.value = { ...downloadProgress.value, status: 'completed', percent: 100, speed: 0 };
-      notices.success(translate('downloadStatus.completed'), job.version);
+      const snapshot = await job.gameDir;
+      if (cancelling.value) throw { code: 'cancelled' };
+      if ('error' in snapshot) {
+        // 没有取得初始目录，重试时也不能凭当前目录推断。允许重新入队，不阻塞后续任务。
+        downloadProgress.value.status = 'error';
+        notices.error(translate('downloadStatus.failed'), getErrorMessage(snapshot.error));
+      } else {
+        const { root } = snapshot;
+        const activeRoot = await api.config.getGameDir();
+        if (cancelling.value) throw { code: 'cancelled' };
+        if (!root || root !== activeRoot) throw new Error(translate('downloadStatus.dirChanged'));
+        if (external.size) {
+          // 查询配置时另一个安装或修复任务可能刚刚开始。
+          queue.value.unshift(job);
+          downloadProgress.value = emptyProgress('idle');
+        } else {
+          await api.version.downloadVersion(job.version, job.source, 'queue', currentId, undefined, root);
+          downloadProgress.value = { ...downloadProgress.value, status: 'completed', percent: 100, speed: 0 };
+          notices.success(translate('downloadStatus.completed'), job.version);
+        }
+      }
     } catch (err) {
       if (getErrorCode(err) === 'cancelled') {
         downloadProgress.value.status = 'cancelled';
@@ -108,7 +127,12 @@ export const useDownloadStore = defineStore('download', () => {
   }
   async function startDownload(version: string, source = 'auto') {
     if (version === selectedVersion.value || queue.value.some((j) => j.version === version)) return;
-    queue.value.push({ version, source });
+    // 入队即读取目录，按点击顺序排队。等待、失败重试均沿用同一目标。
+    const gameDir = api.config.getGameDir().then(
+      (root) => ({ root }),
+      (error: unknown) => ({ error }),
+    );
+    queue.value.push({ version, source, gameDir });
     await runNext();
   }
   function removeQueued(version: string) {

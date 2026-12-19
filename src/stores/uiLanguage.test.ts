@@ -69,14 +69,15 @@ describe('UiLanguageStore', () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  it('写配置失败时语言仍然生效', async () => {
+  it('写配置失败时还原原有语言', async () => {
     invokeMock.mockRejectedValue({ code: 'io', message: '写入失败' });
 
     const store = useUiLanguageStore();
+    const initial = store.current;
     await store.setLanguage('en-US');
 
-    expect(store.current).toBe('en-US');
-    expect(currentLocale()).toBe('en-US');
+    expect(store.current).toBe(initial);
+    expect(currentLocale()).toBe(initial);
   });
 
   it('语言列表用各自语言书写', () => {

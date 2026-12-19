@@ -8,6 +8,7 @@ import { useGameProcesses } from '../stores/gameProcesses';
 import { useNotificationStore } from '../stores/notificationStore';
 
 const api = vi.hoisted(() => ({
+  getGameDir: async () => 'game',
   getInstances: vi
     .fn()
     .mockResolvedValue([{ id: 'A', name: 'A', version: '1.21', loaderType: 'None', lastPlayed: 1000 }]),

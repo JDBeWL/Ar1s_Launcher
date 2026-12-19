@@ -62,13 +62,17 @@ export const modpackApi = {
 
   /** 保留源压缩包，返回仍需手动下载的文件。Modrinth 格式返回空数组。 */
   async installLocalModpack(
-    options: { filePath: string; instanceName: string },
+    options: { filePath: string; instanceName: string; expectedGameDir: string },
     operationId = crypto.randomUUID(),
   ): Promise<CfManualFile[]> {
     return withGameDirInfoInvalidation(() =>
       invokeLong<CfManualFile[]>('install_local_modpack', {
         operationId,
-        options: { file_path: options.filePath, instance_name: options.instanceName },
+        options: {
+          file_path: options.filePath,
+          instance_name: options.instanceName,
+          expected_game_dir: options.expectedGameDir,
+        },
       }),
     );
   },

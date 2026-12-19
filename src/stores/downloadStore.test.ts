@@ -7,6 +7,7 @@ import type { DownloadProgress } from '../types/events';
 
 vi.mock('../services/api', () => ({
   api: {
+    config: { getGameDir: vi.fn().mockResolvedValue('root-A') },
     version: {
       downloadVersion: vi.fn(),
       cancelDownload: vi.fn(),
@@ -74,7 +75,9 @@ describe('DownloadStore', () => {
     expect(download).toHaveBeenCalledTimes(1);
     expect(store.queue).toHaveLength(1);
     first.resolve();
-    await vi.waitFor(() => expect(download).toHaveBeenLastCalledWith('B', 'mirror', 'queue', expect.any(String)));
+    await vi.waitFor(() =>
+      expect(download).toHaveBeenLastCalledWith('B', 'mirror', 'queue', expect.any(String), undefined, 'root-A'),
+    );
     expect(store.percentage).toBeNull();
     next.resolve();
     await run;
@@ -94,6 +97,26 @@ describe('DownloadStore', () => {
     expect(download.mock.calls.map(([id]) => id)).toEqual(retry ? ['A', 'A', 'B'] : ['A', 'B']);
     expect(download.mock.calls[1][1]).toBe(retry ? 'mirror' : 'auto');
   });
+  it('切换目录后暂停剩余项，重试也不能把任务提交到新目录', async () => {
+    const store = useDownloadStore();
+    const first = Promise.withResolvers<void>();
+    download.mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+    const run = store.startDownload('A');
+    await store.startDownload('B');
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+    vi.mocked(api.api.config.getGameDir).mockResolvedValue('root-B');
+    first.resolve();
+    await run;
+    expect(store.downloadError).toBeTruthy();
+    expect(store.selectedVersion).toBe('B');
+    store.resolveFailure(true);
+    await vi.waitFor(() => expect(store.downloadError).toBeTruthy());
+    expect(download).toHaveBeenCalledOnce();
+    vi.mocked(api.api.config.getGameDir).mockResolvedValue('root-A');
+    store.resolveFailure(true);
+    await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+    expect(download.mock.calls[1][5]).toBe('root-A');
+  });
   it('取消只作用于当前任务，随后继续', async () => {
     const store = useDownloadStore();
     const first = Promise.withResolvers<void>();
@@ -105,8 +128,38 @@ describe('DownloadStore', () => {
     expect(api.api.version.cancelDownload).toHaveBeenCalledOnce();
     first.reject({ code: 'cancelled' });
     await run;
-    expect(download).toHaveBeenLastCalledWith('B', 'auto', 'queue', expect.any(String));
+    expect(download).toHaveBeenLastCalledWith('B', 'auto', 'queue', expect.any(String), undefined, 'root-A');
     expect(store.downloadError).toBeNull();
+  });
+  it('入队时读取目录失败不会阻塞后续任务，也不能重试到未知目录', async () => {
+    const store = useDownloadStore();
+    vi.mocked(api.api.config.getGameDir).mockRejectedValueOnce(new Error('busy'));
+    download.mockResolvedValue(undefined);
+    const run = store.startDownload('A');
+    await store.startDownload('B');
+    await run;
+    store.resolveFailure(true);
+    expect(download.mock.calls.map(([version]) => version)).toEqual(['B']);
+    await store.startDownload('A');
+    expect(download.mock.calls.map(([version]) => version)).toEqual(['B', 'A']);
+  });
+  it('查询目录时出现其他安装任务，先归还队首并等待安装结束', async () => {
+    const store = useDownloadStore();
+    await store.init();
+    const handler = vi.mocked(listen).mock.calls.find((c) => c[0] === 'download-activity')![1];
+    const activity = (active: boolean) =>
+      handler({ event: 'download-activity', id: 1, payload: { owner: 'pack', operation_id: 'a', active } });
+    const lookup = Promise.withResolvers<string>();
+    vi.mocked(api.api.config.getGameDir).mockReturnValueOnce(lookup.promise);
+    download.mockResolvedValue(undefined);
+    const run = store.startDownload('A');
+    activity(true);
+    lookup.resolve('root-A');
+    await run;
+    expect(download).not.toHaveBeenCalled();
+    expect(store.queue.map((job) => job.version)).toEqual(['A']);
+    activity(false);
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
   });
   it('两个同类任务均完成后才开始排队的下载', async () => {
     const store = useDownloadStore();
@@ -121,6 +174,6 @@ describe('DownloadStore', () => {
     activity('a', false);
     expect(download).not.toHaveBeenCalled();
     activity('b', false);
-    expect(download).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
   });
 });

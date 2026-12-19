@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import ShaderPackBrowserDialog from './ShaderPackBrowserDialog.vue';
 import { recordProjectUpdate } from '../../composables/useInstalledProjects';
+import { useGameProcesses } from '../../stores/gameProcesses';
 import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, shaderPackApi } from '../../services';
@@ -25,6 +26,8 @@ const emit = defineEmits<{
 const notificationStore = useNotificationStore();
 const { t } = useI18n();
 const scope = useInstanceScope(() => props.instanceName);
+const games = useGameProcesses();
+const running = computed(() => games.has(props.instanceName));
 
 const state = ref<ShaderPackList | null>(null);
 const loading = ref(false);
@@ -35,6 +38,12 @@ const importing = ref(false);
 const deleteDialog = ref(false);
 const packToDelete = ref<ShaderPackInfo | null>(null);
 const browser = ref(false);
+watch(running, (active) => {
+  if (active) {
+    browser.value = false;
+    deleteDialog.value = false;
+  }
+});
 const updates = ref<ShaderPackUpdate[]>([]);
 const checking = ref(false);
 const updatingFile = ref<string | null>(null);
@@ -337,6 +346,7 @@ async function updatePack(pack: ShaderPackInfo) {
       pack.fileName,
       update.versionId,
       update.expectedSha1,
+      update.target,
     );
     recordProjectUpdate('shaderpacks', task.instanceName, pack.fileName, installed.fileName);
     if (!scope.isCurrent(task)) return;
@@ -375,13 +385,18 @@ async function updateAll() {
   try {
     for (const update of pending) {
       // 实例切换后停止派发后续更新，已提交的操作仍由后端完成。
-      if (!scope.isCurrent(task)) break;
+      if (!scope.isCurrent(task)) return;
+      if (running.value) {
+        notificationStore.warning(t('errors.backend.content_in_use'));
+        break;
+      }
       try {
         const installed = await shaderPackApi.updateShaderPack(
           task.instanceName,
           update.fileName,
           update.versionId,
           update.expectedSha1,
+          update.target,
         );
         recordProjectUpdate('shaderpacks', task.instanceName, update.fileName, installed.fileName);
         if (!scope.isCurrent(task)) break;
@@ -389,6 +404,11 @@ async function updateAll() {
         updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
       } catch (e) {
         if (!scope.isCurrent(task)) break;
+        if (getErrorCode(e) === 'target_changed' || getErrorCode(e) === 'content_in_use') {
+          updates.value = [];
+          notificationStore.error(t('shaderPacks.updateFailed'), getErrorMessage(e), true);
+          return;
+        }
         failed += 1;
         if (getErrorCode(e) === 'update_source_changed')
           updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
@@ -399,7 +419,9 @@ async function updateAll() {
     if (!scope.isCurrent(task)) return;
 
     await loadPacks();
+    if (!scope.isCurrent(task)) return;
     emit('changed');
+    if (succeeded + failed < pending.length) return;
 
     if (failed === 0) {
       notificationStore.success(
@@ -455,7 +477,14 @@ watch(
 <template>
   <div>
     <div class="d-flex align-center ga-2 mb-3 flex-wrap">
-      <v-btn color="primary" variant="tonal" size="small" prepend-icon="mdi-plus" @click="openBrowser">
+      <v-btn
+        color="primary"
+        variant="tonal"
+        size="small"
+        prepend-icon="mdi-plus"
+        :disabled="running"
+        @click="openBrowser"
+      >
         {{ t('shaderPacks.install') }}
       </v-btn>
       <v-btn
@@ -463,6 +492,7 @@ watch(
         size="small"
         prepend-icon="mdi-folder-open-outline"
         :loading="importing"
+        :disabled="running"
         @click="importPacks"
       >
         {{ t('shaderPacks.importFromFile') }}
@@ -479,6 +509,7 @@ watch(
         variant="tonal"
         size="small"
         :loading="updatingAll"
+        :disabled="running"
         @click="updateAll"
       >
         {{ t('shaderPacks.updateAll', { count: updatableCount }) }}
@@ -521,7 +552,7 @@ watch(
               v-if="supportsToggle"
               :model-value="shadersEnabled"
               :loading="toggling"
-              :disabled="toggling || packs.length === 0"
+              :disabled="running || toggling || packs.length === 0"
               :aria-label="t('shaderPacks.toggleAria')"
               :label="t('shaderPacks.toggleLabel')"
               hide-details
@@ -535,6 +566,7 @@ watch(
               variant="text"
               size="small"
               :loading="busyFile !== null"
+              :disabled="running"
               @click="disableShaders"
             >
               {{ t('shaderPacks.turnOff') }}
@@ -607,7 +639,7 @@ watch(
                 variant="text"
                 color="primary"
                 :loading="updatingFile === pack.fileName"
-                :disabled="updatingAll"
+                :disabled="running || updatingAll"
                 :aria-label="t('shaderPacks.updateAria', { name: pack.displayName })"
                 @click="updatePack(pack)"
               >
@@ -618,7 +650,7 @@ watch(
                 variant="tonal"
                 color="primary"
                 :loading="busyFile === pack.fileName"
-                :disabled="pack.selected || busyFile !== null || backend === 'unknown'"
+                :disabled="running || pack.selected || busyFile !== null || backend === 'unknown'"
                 :aria-label="t('shaderPacks.enableAria', { name: pack.displayName })"
                 @click="selectPack(pack)"
               >
@@ -629,7 +661,7 @@ watch(
                 size="small"
                 variant="text"
                 :aria-label="t('shaderPacks.deleteAria', { name: pack.displayName })"
-                :disabled="busyFile === pack.fileName"
+                :disabled="running || busyFile === pack.fileName"
                 @click="askDeletePack(pack)"
               >
                 <v-icon size="18">mdi-delete-outline</v-icon>
@@ -689,7 +721,7 @@ watch(
         <v-card-actions class="pa-4 pt-0">
           <v-spacer />
           <v-btn variant="text" @click="deleteDialog = false">{{ t('common.cancel') }}</v-btn>
-          <v-btn color="error" :loading="busyFile === packToDelete?.fileName" @click="deletePack">
+          <v-btn color="error" :loading="busyFile === packToDelete?.fileName" :disabled="running" @click="deletePack">
             {{ t('common.delete') }}
           </v-btn>
         </v-card-actions>

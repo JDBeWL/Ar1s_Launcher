@@ -22,8 +22,8 @@ const verificationUri = ref('');
 const loginError = ref('');
 const authCodeWaiting = ref(false);
 
-const debouncedSaveUsername = useDebounceFn((name: string) => {
-  authStore.saveUsername(name);
+const debouncedSaveUsername = useDebounceFn(async (name: string) => {
+  if (!(await authStore.saveUsername(name))) notices.error(t('launch.nameSaveFailed'));
 }, 500);
 
 function editUsername(value: string | null) {

@@ -2,7 +2,7 @@
  * 实例切换守卫
  * 异步任务开始时取快照，切换到别的实例后旧任务不得再回填状态或继续批量写入。
  */
-import { watch } from 'vue';
+import { onScopeDispose, watch } from 'vue';
 
 export interface InstanceTask {
   readonly instanceName: string;
@@ -11,6 +11,9 @@ export interface InstanceTask {
 
 export function useInstanceScope(getName: () => string) {
   let token = 0;
+  onScopeDispose(() => {
+    token += 1;
+  }, true);
 
   // 同一轮更新中从 A 切换到 B 再回到 A 时，原任务也必须失效，因此同步递增标识。
   watch(

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::errors::LauncherError;
 use crate::services::modpack_format::{self, ModrinthDependencies, ModrinthIndexFile};
-use crate::services::{config, download, loaders};
+use crate::services::{config, download, instance, loaders};
 use crate::utils::file_utils::{self};
 use log::{info, warn};
 use std::fs;
@@ -150,7 +150,11 @@ impl ModpackInstaller {
         let config_path = targets.instance_dir.join("instance.json");
         fs::write(config_path, serde_json::to_string_pretty(&instance_config)?)?;
 
+        instance::save_profile_backup(&targets.instance_dir, instance_name)?;
         let _ = tokio::task::spawn_blocking(move || extraction.close()).await;
+        check_cancelled()?;
+        // 只有撤销预留成功后才允许扫描、启动并通知前端刷新。
+        fs::remove_file(&targets.marker)?;
 
         send_progress(
             100,
@@ -254,11 +258,12 @@ pub(super) async fn acquire_install_lock(
     .await
 }
 
-pub(super) fn ensure_instance_free(
+pub(super) async fn ensure_instance_free(
     targets: &InstallTargets,
     instance_name: &str,
 ) -> Result<(), LauncherError> {
-    if targets.instance_dir.exists() {
+    instance::recover_interrupted(&targets.game_dir, &targets.instance_dir, instance_name).await?;
+    if targets.instance_dir.try_exists()? {
         return Err(LauncherError::Custom(format!(
             "名为 '{}' 的实例已存在，请使用其他名称",
             instance_name
@@ -267,39 +272,36 @@ pub(super) fn ensure_instance_free(
     Ok(())
 }
 
-/// 独占创建实例目录并写入本次安装的标记，供失败清理时确认目录归属。
+/// 先在 versions 外创建预留标记，避免创建目录和标记之间退出留下无主空目录。
 fn reserve_instance(targets: &InstallTargets) -> Result<(), LauncherError> {
     fs::create_dir_all(targets.game_dir.join("versions"))?;
-    fs::create_dir(&targets.instance_dir)?;
-    if let Err(err) = fs::File::create_new(&targets.marker) {
-        let _ = fs::remove_dir(&targets.instance_dir);
-        return Err(err.into());
+    let root = instance::lock_dir(&targets.game_dir);
+    fs::create_dir_all(&root)?;
+    let stage = tempfile::tempdir_in(root)?;
+    fs::File::create_new(stage.path().join(targets.marker.file_name().unwrap()))?;
+    if targets.instance_dir.try_exists()? {
+        return Err(LauncherError::Custom("实例目录已存在".into()));
     }
+    fs::rename(stage.path(), &targets.instance_dir)?;
     Ok(())
 }
 
-/// 成功时移除预留标记，失败或取消时仅清理包含本次标记的实例目录。
-/// 清理失败记录警告，调用方仍收到原始安装结果。
+/// 只回滚自己持有的目录。先移出 versions，递归删除失败也不会留下可启动的半成品。
 pub(super) async fn finalize_install<T>(
     targets: &InstallTargets,
     result: Result<T, LauncherError>,
 ) -> Result<T, LauncherError> {
-    if result.is_err() {
-        info!("安装失败或被取消，清理已创建的文件...");
-
-        if targets.marker.is_file() {
-            // 大型整合包可能包含大量文件，递归删除交由阻塞线程池执行。
-            let instance_dir = targets.instance_dir.clone();
-            match tokio::task::spawn_blocking(move || fs::remove_dir_all(&instance_dir)).await {
-                Ok(Ok(())) => info!("已清理实例目录: {}", targets.instance_dir.display()),
-                Ok(Err(e)) => warn!("清理实例目录失败: {}", e),
-                Err(e) => warn!("清理实例目录任务异常终止: {}", e),
+    if result.is_err() && targets.marker.is_file() {
+        match instance::move_incomplete(&targets.game_dir, &targets.instance_dir) {
+            Ok(dir) => {
+                if let Err(e) = tokio::task::spawn_blocking(move || fs::remove_dir_all(dir)).await?
+                {
+                    warn!("清理安装临时文件失败: {e}");
+                }
             }
+            Err(e) => warn!("清理实例目录失败: {e}"),
         }
-    } else {
-        let _ = fs::remove_file(&targets.marker);
     }
-
     result
 }
 
@@ -379,6 +381,38 @@ fn copy_overrides(
 }
 
 #[tokio::test]
+async fn interrupted_pack_can_retry_without_losing_old_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = crate::models::GameConfig {
+        game_dir: temp.path().to_string_lossy().into_owned(),
+        version_isolation: true,
+        ..Default::default()
+    };
+    let targets = super::plan::build_targets(&config, "Pack").unwrap();
+    let _held = acquire_install_lock(&targets).await.unwrap();
+    reserve_instance(&targets).unwrap();
+    let dir = &targets.instance_dir;
+    fs::write(dir.join("Pack.json"), r#"{"id":"Pack","mainClass":"Main"}"#).unwrap();
+    fs::write(dir.join("user-data"), "keep").unwrap();
+    assert!(instance::ensure_ready(dir).is_err());
+    let next = super::plan::build_targets(&config, "Pack").unwrap();
+    ensure_instance_free(&next, "Pack").await.unwrap();
+    assert!(!dir.exists());
+    let saved = fs::read_dir(temp.path().join(".ar1s/interrupted"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(fs::read(saved.join("user-data")).unwrap(), b"keep");
+    reserve_instance(&next).unwrap();
+    fs::remove_file(&next.marker).unwrap();
+    fs::write(dir.join(".install-not-a-marker"), b"").unwrap();
+    assert!(ensure_instance_free(&targets, "Pack").await.is_err());
+    assert!(dir.is_dir());
+}
+
+#[tokio::test]
 async fn regression_install_other_writer() {
     let d = tempfile::tempdir().unwrap();
     let v = d.path().join("versions/1.21.1");
@@ -389,8 +423,8 @@ async fn regression_install_other_writer() {
         temp_dir: d.path().join("temp"),
         marker: v.join(".install-test"),
     };
-    ensure_instance_free(&targets, "1.21.1").unwrap();
     let _held = acquire_install_lock(&targets).await.unwrap();
+    ensure_instance_free(&targets, "1.21.1").await.unwrap();
     fs::create_dir_all(&v).unwrap();
     fs::write(v.join("1.21.1.json"), "another installation").unwrap();
     assert!(reserve_instance(&targets).is_err());
@@ -416,6 +450,7 @@ async fn rollback_only_removes_own_reservation() {
     assert!(finalize_install(&targets, result).await.is_err());
     assert!(!v.exists());
     reserve_instance(&targets).unwrap();
+    fs::remove_file(&targets.marker).unwrap();
     finalize_install(&targets, Ok(())).await.unwrap();
     assert!(v.exists() && !targets.marker.exists());
 }

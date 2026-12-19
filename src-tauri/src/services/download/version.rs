@@ -10,6 +10,7 @@ use crate::errors::LauncherError;
 use crate::models::{DownloadJob, VersionManifest};
 use crate::services::config::{self, load_config};
 use crate::services::file_verification::{AssetIndex, parse_asset_index};
+use crate::services::instance;
 use crate::utils::{file_utils, minecraft};
 use log::{info, warn};
 use std::fs;
@@ -51,12 +52,13 @@ enum VersionDownloadScope {
 /// 根据本次启动选定的 JVM 架构准备版本文件，确保修复和启动选择相同的原生库。
 pub async fn process_and_download_version(
     java_path: Option<String>,
+    expected_game_dir: Option<String>,
     version_id: String,
     mirror: Option<String>,
     window: &Window,
     cancel: Arc<AtomicBool>,
 ) -> Result<(), LauncherError> {
-    let config = load_config()?;
+    let config = config::for_game_dir(expected_game_dir.as_deref())?;
     let root = crate::services::launcher::java::resolve_game_dir(&config.game_dir);
     let id = version_id.clone();
     let arch = tokio::task::spawn_blocking(move || {
@@ -242,6 +244,10 @@ async fn download_version_inner(
 ) -> Result<(), LauncherError> {
     check_cancelled(cancel)?;
     // 环形继承链（A 继承 B、B 又继承 A）会让下面的递归永不终止，按已处理的版本 id 去重
+    file_utils::validate_version_id_or_error(&version_id)?;
+    if visited.len() > minecraft::MAX_INHERITS_DEPTH {
+        return Err(LauncherError::Custom("版本继承链过深".into()));
+    }
     if !visited.insert(version_id.clone()) {
         return Err(LauncherError::Custom(format!(
             "版本继承链存在循环: {} 重复出现",
@@ -255,6 +261,8 @@ async fn download_version_inner(
         .unwrap_or(DownloadSource::Official);
 
     let version_dir = file_utils::version_dir(&game_dir.join("versions"), &version_id)?;
+    let _run = instance::acquire_run_lock(game_dir, &version_id).await?;
+    instance::ensure_installed(&version_dir)?;
 
     // 全新版本只在下载完成后发布，任一阶段失败都由 TempDir 清理自己的文件。
     let target = version_dir;
@@ -265,12 +273,24 @@ async fn download_version_inner(
 
     // 整合包/mod 加载器版本：本地 JSON 存在且有 inheritsFrom
     let local_version_json_path = version_dir.join(format!("{}.json", version_id));
-    let has_profile = local_version_json_path.try_exists()?;
-    let (mut version_json, text, download_source) = if has_profile {
-        let local_text = fs::read_to_string(&local_version_json_path)?;
-        let mut local_json: serde_json::Value = serde_json::from_str(&local_text)
-            .map_err(|e| LauncherError::Custom(format!("解析本地版本JSON失败: {}", e)))?;
-
+    let existing = if staging.is_none() {
+        load_or_repair_profile(
+            game_dir,
+            &version_id,
+            &local_version_json_path,
+            scope,
+            cancel,
+            async |mc| {
+                let (profile, _, _) = fetch_version_json(&client, mc, source).await?;
+                Ok(profile)
+            },
+        )
+        .await?
+    } else {
+        None
+    };
+    let has_profile = existing.is_some();
+    let (mut version_json, text, download_source) = if let Some(mut local_json) = existing {
         if scope == VersionDownloadScope::Core {
             check_base_identity(game_dir, &version_id, &local_json)?;
         }
@@ -312,9 +332,29 @@ async fn download_version_inner(
             return check_cancelled(cancel);
         }
 
-        (local_json, local_text, source)
+        // 有些外部实例只提供本地客户端或显式 jar 引用。已有客户端通过校验时，
+        // 补库和资源不应因缺少客户端下载地址而中断，也不能写错同名 JAR。
+        if let VersionDownloadScope::Full(arch) = scope
+            && needs_local_client(&local_json, &version_id)
+        {
+            verify_local_client(&local_json, game_dir).await?;
+            crate::services::launcher::adapt_java_arch(&mut local_json, arch);
+            let jobs = collect_dependencies(&client, &local_json, game_dir, source).await?;
+            if !jobs.is_empty() {
+                download_batch(game_dir, jobs, window, cancel.clone(), None).await?;
+            }
+            return check_cancelled(cancel);
+        }
+        (local_json, String::new(), source)
     } else {
-        fetch_version_json(&client, &version_id, source).await?
+        let (profile, _, source) = fetch_version_json(&client, &version_id, source).await?;
+        if !minecraft::core_manifest_valid(&profile, &version_id) {
+            return Err(LauncherError::Custom(format!(
+                "无效的原版核心配置：{version_id}"
+            )));
+        }
+        let text = serde_json::to_string(&profile)?;
+        (profile, text, source)
     };
 
     let core = client_job(&version_json, version_dir, &version_id, download_source)?;
@@ -333,9 +373,166 @@ async fn download_version_inner(
     check_cancelled(cancel)?;
     if !has_profile {
         publish_version(staging, &target, &version_id, &text, core, cancel).await?;
+        if let Err(e) = instance::save_profile_backup(&target, &version_id) {
+            warn!("无法保存版本配置备份：{e}");
+        }
     }
     if let Ok(game_dir_str) = config::get_game_dir() {
         let _ = window.emit("game-dir-changed", &game_dir_str);
+    }
+    Ok(())
+}
+
+/// 读取已有配置。优先保留本地修改，其次用安装时的快照，最后尝试按已知原版版本号修复。
+async fn load_or_repair_profile(
+    root: &Path,
+    id: &str,
+    path: &Path,
+    scope: VersionDownloadScope,
+    cancel: &AtomicBool,
+    fetch: impl AsyncFnOnce(&str) -> Result<serde_json::Value, LauncherError>,
+) -> Result<Option<serde_json::Value>, LauncherError> {
+    let dir = path.parent().unwrap();
+    let original = match fs::read(path) {
+        Ok(data) => Some(data),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let parsed = original
+        .as_deref()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok());
+    if parsed
+        .as_ref()
+        .is_some_and(|v| instance::profile_intact(dir, id, v))
+    {
+        return Ok(parsed);
+    }
+    if scope == VersionDownloadScope::Core {
+        return if original.is_none() {
+            Ok(None)
+        } else {
+            Err(LauncherError::Custom(
+                "已有版本配置损坏，请先修复实例".into(),
+            ))
+        };
+    }
+    let custom = parsed.as_ref().is_some_and(instance::custom_profile);
+    // 修正缺失或错位的 id，禁止借用其他同名客户端。保留已有加载器与启动参数。
+    let restored = parsed
+        .filter(|v| v.is_object() && v["id"] != id)
+        .map(|mut v| {
+            v["id"] = serde_json::json!(id);
+            v
+        })
+        .filter(|v| instance::profile_intact(dir, id, v));
+    let profile = if let Some(json) = restored {
+        json
+    } else if let Some(json) = instance::read_profile_backup(dir, id)? {
+        json
+    } else if original.is_none() && !dir.join("instance.json").try_exists()? {
+        return Ok(None);
+    } else {
+        if custom {
+            return Err(LauncherError::Custom(
+                "自定义版本配置损坏，缺少备份，已保留原文件。请重新安装对应的加载器".into(),
+            ));
+        }
+        let mc = vanilla_repair_id(root, id)?;
+        check_cancelled(cancel)?;
+        let mut json = fetch(&mc).await?;
+        if !minecraft::core_manifest_valid(&json, &mc) {
+            return Err(LauncherError::Custom(format!("无效的原版核心配置：{mc}")));
+        }
+        json["id"] = serde_json::json!(id);
+        let job = client_job(&json, dir, id, DownloadSource::Official)?;
+        if job.path.try_exists()? {
+            verify_orphan(&job).await?;
+        }
+        json
+    };
+    replace_profile(path, original.as_deref(), &profile, cancel)?;
+    Ok(Some(profile))
+}
+
+/// 没有本地快照的旧版实例仅允许恢复可确认身份的原版。禁止用原版覆盖加载器。
+fn vanilla_repair_id(root: &Path, id: &str) -> Result<String, LauncherError> {
+    let versions = root.join("versions");
+    let dir = file_utils::version_dir(&versions, id)?;
+    let metadata = dir.join("instance.json");
+    let client = instance::client_version(&versions, id);
+    if metadata.try_exists()? {
+        let meta: serde_json::Value = serde_json::from_slice(&fs::read(metadata)?)?;
+        if meta["type"] == "modpack"
+            || meta["loader"].is_string()
+            || meta["modpack_id"].is_string()
+            || !dir.join(format!("{id}.jar")).is_file()
+        {
+            return Err(LauncherError::Custom(
+                "缺少加载器配置备份，请重新安装对应的整合包或加载器".into(),
+            ));
+        }
+        if let Some(mc) = meta["minecraft"].as_str() {
+            file_utils::validate_version_id_or_error(mc)?;
+            if client.as_deref().is_some_and(|v| v != mc) {
+                return Err(LauncherError::Custom(
+                    "客户端与实例版本不匹配，已保留原文件".into(),
+                ));
+            }
+            return Ok(mc.to_owned());
+        }
+    }
+    Ok(client.unwrap_or_else(|| id.to_owned()))
+}
+
+fn replace_profile(
+    path: &Path,
+    original: Option<&[u8]>,
+    json: &serde_json::Value,
+    cancel: &AtomicBool,
+) -> Result<(), LauncherError> {
+    check_cancelled(cancel)?;
+    let dir = path.parent().unwrap();
+    let mut stage = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut stage, json)?;
+    if let Some(old) = original {
+        // 保留损坏的原件，便于找回自定义参数。不要覆盖下载过程中已经变化的配置。
+        if fs::read(path)? != old {
+            return Err(LauncherError::Custom("版本配置已改变，请重新检查".into()));
+        }
+        let mut backup = tempfile::Builder::new()
+            .prefix("damaged-")
+            .suffix(".json")
+            .tempfile_in(dir)?;
+        backup.write_all(old)?;
+        backup.keep().map_err(|e| e.error)?;
+        check_cancelled(cancel)?;
+        stage.persist(path).map_err(|e| e.error)?;
+    } else {
+        stage.persist_noclobber(path).map_err(|e| e.error)?;
+    }
+    Ok(())
+}
+
+fn needs_local_client(profile: &serde_json::Value, id: &str) -> bool {
+    profile["downloads"]["client"]["url"].as_str().is_none()
+        || profile["jar"].as_str().is_some_and(|jar| jar != id)
+}
+
+async fn verify_local_client(
+    profile: &serde_json::Value,
+    game: &Path,
+) -> Result<(), LauncherError> {
+    let (id, path) = minecraft::client_jar(profile, game)?;
+    let client = &profile["downloads"]["client"];
+    let own = profile["id"] == id;
+    let hash = client["sha1"].as_str().filter(|_| own).map(str::to_owned);
+    let size = client["size"].as_u64().filter(|_| own).unwrap_or(0);
+    if !tokio::task::spawn_blocking(move || file_utils::verify_file(&path, hash.as_deref(), size))
+        .await??
+    {
+        return Err(LauncherError::Custom(format!(
+            "本地客户端 {id} 缺失或损坏，版本配置未提供可用的下载地址"
+        )));
     }
     Ok(())
 }
@@ -731,6 +928,142 @@ fn collect_libraries(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn local_client_without_url_allows_dependency_repair_only_for_valid_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path();
+        let dir = game.join("versions/local");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("local.jar");
+        for json in [
+            serde_json::json!({"id":"local","mainClass":"Main"}),
+            serde_json::json!({"id":"alias","jar":"local","mainClass":"Main","downloads":{"client":{"url":"other"}}}),
+        ] {
+            assert!(super::needs_local_client(
+                &json,
+                json["id"].as_str().unwrap()
+            ));
+            std::fs::write(&path, "broken").unwrap();
+            assert!(super::verify_local_client(&json, game).await.is_err());
+            std::fs::write(&path, crate::utils::file_utils::test_jar_bytes()).unwrap();
+            super::verify_local_client(&json, game).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_repair_preserves_loader_and_refuses_an_unverified_replacement() {
+        use super::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("versions/Sky");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Sky.json");
+        let scope = VersionDownloadScope::Full(crate::services::java::JavaArch::Unknown);
+        let cancel = AtomicBool::new(false);
+        let never_fetch = async |_: &str| -> Result<serde_json::Value, LauncherError> {
+            panic!("应复用本地配置")
+        };
+        fs::write(
+            &path,
+            r#"{"inheritsFrom":"1.20.1","mainClass":"Loader","custom":1}"#,
+        )
+        .unwrap();
+        let repaired = load_or_repair_profile(root, "Sky", &path, scope, &cancel, &never_fetch)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired["id"], "Sky");
+        assert_eq!(repaired["custom"], 1);
+        instance::save_profile_backup(&dir, "Sky").unwrap();
+        // 丢失子版本的主类后，仍可从父版本取得原版主类，但加载器不会工作。
+        for broken in [
+            r#"{"id":"Sky","inheritsFrom":"1.20.1"}"#,
+            r#"{"id":"Sky","mainClass":"Loader"}"#,
+            r#"{"id":"Sky","inheritsFrom":"1.20.1","mainClass":"Loader","arguments":{"game":"bad"}}"#,
+        ] {
+            fs::write(&path, broken).unwrap();
+            let restored = load_or_repair_profile(root, "Sky", &path, scope, &cancel, &never_fetch)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(restored, repaired);
+        }
+        fs::write(&path, b"{").unwrap();
+        let stopped = AtomicBool::new(true);
+        assert!(
+            load_or_repair_profile(root, "Sky", &path, scope, &stopped, &never_fetch)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        load_or_repair_profile(root, "Sky", &path, scope, &cancel, &never_fetch)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+            repaired
+        );
+        fs::remove_file(instance::profile_backup(&dir)).unwrap();
+        let partial = br#"{"id":"Sky","inheritsFrom":"1.20.1","mainClass":""}"#;
+        fs::write(&path, partial).unwrap();
+        assert!(
+            load_or_repair_profile(root, "Sky", &path, scope, &cancel, &never_fetch)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), partial);
+        fs::write(&path, b"{").unwrap();
+        fs::write(
+            dir.join("instance.json"),
+            r#"{"minecraft":"1.20.1","type":"modpack"}"#,
+        )
+        .unwrap();
+        assert!(
+            load_or_repair_profile(root, "Sky", &path, scope, &cancel, &never_fetch)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+    }
+
+    #[tokio::test]
+    async fn corrupt_vanilla_profile_is_replaced_only_after_validation() {
+        use super::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("versions/1.20.1");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("1.20.1.json");
+        let scope = VersionDownloadScope::Full(crate::services::java::JavaArch::Unknown);
+        let cancel = AtomicBool::new(false);
+        let bytes = file_utils::test_jar_bytes();
+        fs::write(dir.join("1.20.1.jar"), &bytes).unwrap();
+        fs::write(&path, b"{").unwrap();
+        let profile = json!({"id":"1.20.1","mainClass":"Main","downloads":{"client":{
+            "url":"https://example.invalid/client.jar","sha1":file_utils::sha1_hex(&bytes),"size":bytes.len()
+        }}});
+        let run = async |value: serde_json::Value| {
+            load_or_repair_profile(root, "1.20.1", &path, scope, &cancel, async |mc| {
+                assert_eq!(mc, "1.20.1");
+                Ok(value)
+            })
+            .await
+        };
+        assert!(run(json!({"id":"other"})).await.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        run(profile).await.unwrap();
+        assert!(
+            crate::services::file_verification::validate_files(root, "1.20.1")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(fs::read_dir(&dir).unwrap().flatten().any(|entry| {
+            entry.file_name().to_string_lossy().starts_with("damaged-")
+                && fs::read(entry.path()).unwrap() == b"{"
+        }));
+    }
+
     #[test]
     fn failed_install_can_retry_without_removing_existing_data() {
         let root = tempfile::tempdir().unwrap();
@@ -826,7 +1159,7 @@ mod tests {
         }
         fs::write(
             root.join("versions/base/base.json"),
-            r#"{"id":"base","assetIndex":{"id":"parent"}}"#,
+            r#"{"id":"base","mainClass":"Main","assetIndex":{"id":"parent"}}"#,
         )
         .unwrap();
         fs::write(

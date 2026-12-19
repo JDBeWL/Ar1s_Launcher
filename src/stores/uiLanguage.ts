@@ -6,6 +6,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { configApi } from '../services';
 import { DEFAULT_LOCALE, detectLocale, normalizeLocale, setLocale, type UiLocale } from '../i18n';
+import { settingWriter } from './settingWriter';
 import { logError } from '../utils/logger';
 
 /** 配置里存界面语言的键名，与 Rust 的 ConfigKey 对应 */
@@ -34,30 +35,32 @@ export const useUiLanguageStore = defineStore('uiLanguage', () => {
     setLocale(next);
   }
 
+  const writer = settingWriter(
+    current.value,
+    (locale) => configApi.saveConfigKey(UI_LANGUAGE_CONFIG_KEY, locale),
+    apply,
+  );
+
   async function load() {
     try {
+      const start = writer.beginLoad();
       const stored = await configApi.loadConfigKey(UI_LANGUAGE_CONFIG_KEY);
       const normalized = normalizeLocale(stored);
       if (normalized) {
-        apply(normalized);
+        writer.load(normalized, start);
         return;
       }
       // 配置缺失或无效时保存首屏选择，避免下次启动随系统语言改变。
-      await configApi.saveConfigKey(UI_LANGUAGE_CONFIG_KEY, current.value);
+      if (writer.revision === start) await writer.save(current.value);
     } catch (err) {
       logError('Failed to load UI language', err, 'UiLanguageStore');
     }
   }
 
-  /** 立即应用语言选择。配置写入失败时保留当前会话的显示语言。 */
   async function setLanguage(next: UiLocale) {
     if (next === current.value) return;
     apply(next);
-    try {
-      await configApi.saveConfigKey(UI_LANGUAGE_CONFIG_KEY, next);
-    } catch (err) {
-      logError('Failed to save UI language', err, 'UiLanguageStore');
-    }
+    await writer.save(next);
   }
 
   return {

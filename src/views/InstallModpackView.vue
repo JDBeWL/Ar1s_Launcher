@@ -61,6 +61,7 @@
                 class="mt-3"
                 :name="effectiveInstanceName"
                 :files="manualDownloads"
+                :game-dir="installGameDir"
                 @checked="onManualChecked"
               />
 
@@ -518,7 +519,7 @@ import { useI18n } from 'vue-i18n';
 import { useMultiEventSubscription } from '../composables/useEventSubscription';
 import { useNotificationStore } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settings';
-import { modpackApi, instanceApi, versionApi, curseforgeApi } from '../services';
+import { configApi, modpackApi, instanceApi, versionApi, curseforgeApi } from '../services';
 import type { CfManualFile } from '../types/events';
 import ManualDownloads from '../components/instance/ManualDownloads.vue';
 import { logError } from '../utils/logger';
@@ -844,6 +845,7 @@ async function loadLocalPreview() {
   }
 }
 
+let installGameDir: string;
 async function install() {
   if (!canInstall.value) return;
   if (isLocal.value ? !localFilePath : !projectId || !selectedVersionId.value) return;
@@ -864,12 +866,14 @@ async function install() {
   try {
     // 先订阅再启动安装以接收首个进度事件。订阅失败时也要执行下方的状态清理。
     operationId = crypto.randomUUID();
+    installGameDir = await configApi.getGameDir();
     await installSubscriptions.subscribeAll();
     if (isLocal.value) {
       const warnings = await modpackApi.installLocalModpack(
         {
           filePath: localFilePath,
           instanceName: effectiveInstanceName.value,
+          expectedGameDir: installGameDir,
         },
         operationId,
       );
@@ -879,7 +883,7 @@ async function install() {
         modpack_id: projectId,
         version_id: selectedVersionId.value!,
         instance_name: effectiveInstanceName.value,
-        install_path: '',
+        install_path: installGameDir,
       };
       manualDownloads.value = isCurseforge ? await curseforgeApi.installModpack(installOptions, operationId) : [];
       if (!isCurseforge) {
@@ -922,8 +926,10 @@ async function runPostInstall() {
   validatingFiles.value = true;
   let validationFailed = false;
   try {
-    const missing = await versionApi.validateVersionFiles(effectiveInstanceName.value);
+    if (installGameDir !== (await configApi.getGameDir())) throw new Error(t('downloadStatus.dirChanged'));
+    const missing = await versionApi.validateVersionFiles(effectiveInstanceName.value, undefined, installGameDir);
     missingFileCount.value = missing.length;
+    if (installGameDir !== (await configApi.getGameDir())) throw new Error(t('downloadStatus.dirChanged'));
   } catch (e) {
     validationFailed = true;
     logError('Failed to validate installed files', e, 'InstallModpackView');
@@ -938,7 +944,12 @@ async function runPostInstall() {
       t('installModpack.installDoneUnvalidated', { name: effectiveInstanceName.value }),
     );
     closeInstallPanel();
-    router.push({ name: 'instance-detail', params: { name: effectiveInstanceName.value }, query: { check: 'files' } });
+    if (installGameDir === (await configApi.getGameDir().catch(() => null)))
+      router.push({
+        name: 'instance-detail',
+        params: { name: effectiveInstanceName.value },
+        query: { check: 'files' },
+      });
     return;
   }
 
@@ -963,8 +974,18 @@ async function completeMissingFiles() {
   try {
     const mirror = settingsStore.downloadMirror || undefined;
     operationId = crypto.randomUUID();
-    await versionApi.downloadVersion(effectiveInstanceName.value, mirror, 'pack', operationId);
-    missingFileCount.value = (await versionApi.validateVersionFiles(effectiveInstanceName.value)).length;
+    await versionApi.downloadVersion(
+      effectiveInstanceName.value,
+      mirror,
+      'pack',
+      operationId,
+      undefined,
+      installGameDir,
+    );
+    missingFileCount.value = (
+      await versionApi.validateVersionFiles(effectiveInstanceName.value, undefined, installGameDir)
+    ).length;
+    if (installGameDir !== (await configApi.getGameDir())) throw new Error(t('downloadStatus.dirChanged'));
     if (missingFileCount.value) throw new Error(t('installModpack.filesNotCompleted'));
     finishInstall(t('installModpack.installDoneCompleted', { name: effectiveInstanceName.value }));
   } catch (e) {

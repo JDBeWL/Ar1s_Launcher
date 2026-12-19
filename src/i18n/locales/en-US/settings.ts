@@ -1,6 +1,7 @@
 /** Settings shell and every settings section */
 export default {
   settings: {
+    saveFailed: 'Could not save settings. Restored the last saved value.',
     title: 'Settings',
     subtitle: 'Manage launcher configuration',
 

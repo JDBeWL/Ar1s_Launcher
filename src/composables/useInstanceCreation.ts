@@ -321,7 +321,18 @@ export function useInstanceCreation() {
 
     installing.value = true;
     debouncedValidate.cancel();
-    const isValid = await validateInstanceName(finalInstanceName);
+    let gameDir: string;
+    let isValid: boolean | undefined;
+    const validation = validateInstanceName(finalInstanceName);
+    const submission = nameSeq;
+    try {
+      [gameDir, isValid] = await Promise.all([api.config.getGameDir(), validation]);
+      if (submission !== nameSeq) isValid = undefined;
+    } catch (error) {
+      installing.value = false;
+      notificationStore.error(translate('customInstall.createFailed'), getErrorMessage(error), true);
+      return false;
+    }
     if (!isValid) {
       installing.value = false;
       if (isValid === undefined) return false;
@@ -341,6 +352,7 @@ export function useInstanceCreation() {
     try {
       // 将订阅纳入安装的异常处理，确保订阅失败时也能恢复表单状态。
       await installProgressSub.subscribe();
+      if (submission !== nameSeq) return false;
 
       const loader: LoaderPayload | undefined =
         loaderType !== 'None' && loaderVersion
@@ -350,7 +362,7 @@ export function useInstanceCreation() {
               loader_version: loaderVersion,
             }
           : undefined;
-      await api.instance.createInstance(finalInstanceName, mcVersion, loader);
+      await api.instance.createInstance(finalInstanceName, mcVersion, loader, gameDir);
       createdName.value = finalInstanceName;
       nameAvailable.value = false;
 
@@ -362,7 +374,8 @@ export function useInstanceCreation() {
       let validationFailed = false;
       let missingFileCount = 0;
       try {
-        const missing = await api.version.validateVersionFiles(finalInstanceName);
+        if (gameDir !== (await api.config.getGameDir())) throw new Error(translate('downloadStatus.dirChanged'));
+        const missing = await api.version.validateVersionFiles(finalInstanceName, undefined, gameDir);
         missingFileCount = missing.length;
       } catch (error) {
         validationFailed = true;
@@ -378,11 +391,11 @@ export function useInstanceCreation() {
           await downloadProgressSub.subscribe();
           const mirror = settingsStore.downloadMirror || undefined;
           operationId = crypto.randomUUID();
-          await api.version.downloadVersion(finalInstanceName, mirror, 'creation', operationId);
+          await api.version.downloadVersion(finalInstanceName, mirror, 'creation', operationId, undefined, gameDir);
           progressText.value = translate('customInstall.validatingFiles');
           progressStep.value = 3;
           progressIndeterminate.value = true;
-          const remaining = await api.version.validateVersionFiles(finalInstanceName);
+          const remaining = await api.version.validateVersionFiles(finalInstanceName, undefined, gameDir);
           if (remaining.length) {
             completionFailed = true;
             notificationStore.warning(
@@ -402,6 +415,11 @@ export function useInstanceCreation() {
         }
       }
 
+      if (gameDir !== (await api.config.getGameDir().catch(() => null))) {
+        createdName.value = '';
+        notificationStore.warning(translate('downloadStatus.dirChanged'));
+        return false;
+      }
       if (validationFailed) {
         notificationStore.warning(
           translate('customInstall.createdIncomplete'),

@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
+import { useGameProcesses } from '../../stores/gameProcesses';
 import { useInstanceScope } from '../../composables/useInstanceScope';
+import { refSetting } from '../../stores/settingWriter';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, saveApi } from '../../services';
-import type { SaveBackupInfo, SaveInfo } from '../../types/events';
+import type { ListedBackup } from '../../services/api/save';
+import type { SaveInfo } from '../../types/events';
 import { formatFileSize, formatTimeAgo, getErrorMessage } from '../../utils/format';
 import { logError } from '../../utils/logger';
 
@@ -13,14 +16,18 @@ const props = defineProps<{ instanceName: string }>();
 const { t } = useI18n();
 const notificationStore = useNotificationStore();
 const scope = useInstanceScope(() => props.instanceName);
+const games = useGameProcesses();
+const running = computed(() => games.has(props.instanceName));
 
 const saves = ref<SaveInfo[]>([]);
-const backups = ref<SaveBackupInfo[]>([]);
+const backups = ref<ListedBackup[]>([]);
 const loading = ref(true);
 const error = ref('');
 const busyKey = ref<string | null>(null);
 const autoBackup = ref(false);
 const retention = ref(3);
+const backupWriter = refSetting(autoBackup, (v) => configApi.saveConfigKey('saveAutoBackup', String(v)));
+const retentionWriter = refSetting(retention, (v) => configApi.saveConfigKey('saveBackupRetention', String(v)));
 const versionIsolation = ref(true);
 
 async function load() {
@@ -28,6 +35,7 @@ async function load() {
   loading.value = true;
   error.value = '';
   try {
+    const start = [backupWriter.beginLoad(), retentionWriter.beginLoad()];
     const [saveList, backupList, autoValue, retentionValue, isolationValue] = await Promise.all([
       saveApi.getSaves(task.instanceName),
       saveApi.getBackups(task.instanceName),
@@ -38,8 +46,8 @@ async function load() {
     if (!scope.isCurrent(task)) return;
     saves.value = saveList;
     backups.value = backupList;
-    autoBackup.value = autoValue === 'true';
-    retention.value = Number(retentionValue) || 3;
+    backupWriter.load(autoValue === 'true', start[0]);
+    retentionWriter.load(Number(retentionValue) || 3, start[1]);
     versionIsolation.value = isolationValue !== 'false';
   } catch (e) {
     if (!scope.isCurrent(task)) return;
@@ -52,25 +60,15 @@ async function load() {
 
 async function toggleAutoBackup(value: boolean | null) {
   autoBackup.value = value === true;
-  try {
-    await configApi.saveConfigKey('saveAutoBackup', String(autoBackup.value));
+  if (await backupWriter.save(autoBackup.value)) {
     notificationStore.info(autoBackup.value ? t('saves.autoBackupOn') : t('saves.autoBackupOff'));
-  } catch (e) {
-    autoBackup.value = !autoBackup.value;
-    logError('Failed to save auto backup setting', e, 'SavesPanel');
-    notificationStore.error(t('saves.saveFailed'), getErrorMessage(e));
   }
 }
 
 async function commitRetention(event: Event) {
   const raw = Number((event.target as HTMLInputElement).value);
   retention.value = Math.min(Math.max(Math.round(raw) || 3, 1), 50);
-  try {
-    await configApi.saveConfigKey('saveBackupRetention', String(retention.value));
-  } catch (e) {
-    logError('Failed to save backup retention', e, 'SavesPanel');
-    notificationStore.error(t('saves.saveFailed'), getErrorMessage(e));
-  }
+  await retentionWriter.save(retention.value);
 }
 
 async function backupSave(save: SaveInfo) {
@@ -90,7 +88,7 @@ async function backupSave(save: SaveInfo) {
   }
 }
 
-async function confirmRestore(backup: SaveBackupInfo) {
+async function confirmRestore(backup: ListedBackup) {
   const task = scope.begin();
   const isolated = versionIsolation.value;
   const transfer = backup.isolated !== isolated;
@@ -103,10 +101,10 @@ async function confirmRestore(backup: SaveBackupInfo) {
       }),
     'warning',
   );
-  if (!confirmed || !scope.isCurrent(task)) return;
+  if (!confirmed || !scope.isCurrent(task) || running.value) return;
   busyKey.value = `restore:${backup.world}:${backup.fileName}`;
   try {
-    await saveApi.restore(task.instanceName, backup.world, backup.fileName, isolated, transfer);
+    await saveApi.restore(task.instanceName, backup.world, backup.fileName, isolated, transfer, backup.target);
     if (!scope.isCurrent(task)) return;
     notificationStore.success(t('saves.restoreSuccess'), t('saves.restoreSuccessHint', { name: backup.displayName }));
     await load();
@@ -119,7 +117,8 @@ async function confirmRestore(backup: SaveBackupInfo) {
   }
 }
 
-async function confirmDelete(backup: SaveBackupInfo) {
+async function confirmDelete(backup: ListedBackup) {
+  const task = scope.begin();
   const confirmed = await notificationStore.confirm(
     t('saves.deleteBackupTitle'),
     t('saves.deleteBackupConfirm', {
@@ -129,12 +128,10 @@ async function confirmDelete(backup: SaveBackupInfo) {
     'error',
     true,
   );
-  if (!confirmed) return;
-
-  const task = scope.begin();
+  if (!confirmed || !scope.isCurrent(task) || running.value) return;
   busyKey.value = `delete:${backup.world}:${backup.fileName}`;
   try {
-    await saveApi.deleteBackup(task.instanceName, backup.world, backup.fileName);
+    await saveApi.deleteBackup(task.instanceName, backup.world, backup.fileName, backup.target);
     if (!scope.isCurrent(task)) return;
     notificationStore.success(t('saves.deleteSuccess'));
     await load();
@@ -148,22 +145,24 @@ async function confirmDelete(backup: SaveBackupInfo) {
 }
 
 async function importFolder() {
+  const task = scope.begin();
   const selected = await open({
     directory: true,
     multiple: true,
     title: t('saves.importFolder'),
   });
-  if (!selected) return;
+  if (!selected || !scope.isCurrent(task) || running.value) return;
   await importPaths(Array.isArray(selected) ? selected : [selected]);
 }
 
 async function importZip() {
+  const task = scope.begin();
   const selected = await open({
     multiple: true,
     title: t('saves.importZip'),
     filters: [{ name: 'ZIP', extensions: ['zip'] }],
   });
-  if (!selected) return;
+  if (!selected || !scope.isCurrent(task) || running.value) return;
   await importPaths(Array.isArray(selected) ? selected : [selected]);
 }
 
@@ -200,7 +199,7 @@ async function openSavesFolder() {
   }
 }
 
-function kindLabel(kind: SaveBackupInfo['kind']): string {
+function kindLabel(kind: ListedBackup['kind']): string {
   if (kind === 'manual') return t('saves.kindManual');
   if (kind === 'auto') return t('saves.kindAuto');
   return t('saves.kindPreRestore');
@@ -214,7 +213,12 @@ function lastPlayedLabel(save: SaveInfo): string {
 onMounted(load);
 watch(
   () => props.instanceName,
-  () => void load(),
+  () => {
+    busyKey.value = null;
+    saves.value = [];
+    backups.value = [];
+    void load();
+  },
 );
 </script>
 
@@ -226,7 +230,7 @@ watch(
         variant="tonal"
         size="small"
         prepend-icon="mdi-folder-open-outline"
-        :disabled="busyKey !== null"
+        :disabled="running || busyKey !== null"
         @click="importFolder"
       >
         {{ t('saves.importFolder') }}
@@ -235,7 +239,7 @@ watch(
         variant="text"
         size="small"
         prepend-icon="mdi-zip-box-outline"
-        :disabled="busyKey !== null"
+        :disabled="running || busyKey !== null"
         @click="importZip"
       >
         {{ t('saves.importZip') }}
@@ -331,7 +335,7 @@ watch(
                 color="primary"
                 prepend-icon="mdi-content-save-plus-outline"
                 :loading="busyKey === `backup:${save.folder}`"
-                :disabled="busyKey !== null"
+                :disabled="running || busyKey !== null"
                 @click="backupSave(save)"
               >
                 {{ t('saves.backup') }}
@@ -372,7 +376,7 @@ watch(
                 color="primary"
                 prepend-icon="mdi-history"
                 :loading="busyKey === `restore:${backup.world}:${backup.fileName}`"
-                :disabled="busyKey !== null"
+                :disabled="running || busyKey !== null"
                 @click="confirmRestore(backup)"
               >
                 {{ t('saves.restore') }}
@@ -383,7 +387,7 @@ watch(
                 color="error"
                 prepend-icon="mdi-delete-outline"
                 :loading="busyKey === `delete:${backup.world}:${backup.fileName}`"
-                :disabled="busyKey !== null"
+                :disabled="running || busyKey !== null"
                 @click="confirmDelete(backup)"
               >
                 {{ t('saves.delete') }}

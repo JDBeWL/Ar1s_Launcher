@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import type { UnlistenFn } from '@tauri-apps/api/event';
+import { refSetting } from '../../stores/settingWriter';
 import { useSettingsStore } from '../../stores/settings';
 import { useUiLanguageStore } from '../../stores/uiLanguage';
 import { configApi } from '../../services';
@@ -19,6 +20,9 @@ const versionIsolation = ref(true);
 const downloadThreads = ref(16);
 const downloadThreadsInput = ref('16');
 const isInitialized = ref(false);
+const threads = refSetting(downloadThreads, (value) => configApi.setDownloadThreads(value));
+const isolation = refSetting(versionIsolation, (value) => configApi.saveConfigKey('versionIsolation', String(value)));
+const directory = refSetting(gameDir, (path) => configApi.setGameDir(path));
 const appVersion = __APP_VERSION__;
 
 // 界面语言用 nativeName 展示，游戏内语言用各自语言的写法
@@ -31,6 +35,7 @@ const downloadMirrorOptions = computed(() => [
 ]);
 
 const gameLanguage = ref('keep');
+const language = refSetting(gameLanguage, (value) => configApi.saveConfigKey('language', value));
 const gameLanguages = computed(() => [
   { title: t('settings.general.keepLanguage'), value: 'keep' },
   { title: t('settings.general.followLanguage'), value: 'launcher' },
@@ -52,7 +57,8 @@ let unlistenGameDirChanged: UnlistenFn | null = null;
 
 async function loadGameDir() {
   try {
-    gameDir.value = await configApi.getGameDir();
+    const start = directory.beginLoad();
+    directory.load(await configApi.getGameDir(), start);
   } catch (err) {
     logError('Failed to get game directory', err, 'GeneralSettings');
   }
@@ -66,8 +72,8 @@ async function selectGameDir() {
       title: t('settings.general.gameDirDialog'),
     });
     if (selected) {
-      gameDir.value = selected as string;
-      await configApi.setGameDir(gameDir.value);
+      gameDir.value = selected;
+      await directory.save(selected);
     }
   } catch (err) {
     logError('Failed to select directory', err, 'GeneralSettings');
@@ -76,7 +82,8 @@ async function selectGameDir() {
 
 async function loadDownloadThreads() {
   try {
-    downloadThreads.value = clampDownloadThreads(await configApi.getDownloadThreads());
+    const start = threads.beginLoad();
+    threads.load(clampDownloadThreads(await configApi.getDownloadThreads()), start);
     downloadThreadsInput.value = String(downloadThreads.value);
   } catch (err) {
     logError('Failed to get download threads', err, 'GeneralSettings');
@@ -87,12 +94,8 @@ function clampDownloadThreads(value: number): number {
   return Math.min(256, Math.max(1, Math.round(value)));
 }
 
-async function saveDownloadThreads() {
-  try {
-    await configApi.setDownloadThreads(downloadThreads.value);
-  } catch (err) {
-    logError('Failed to set download threads', err, 'GeneralSettings');
-  }
+function saveDownloadThreads() {
+  return threads.save(downloadThreads.value);
 }
 
 function commitDownloadThreads() {
@@ -111,44 +114,13 @@ function commitDownloadThreads() {
 
 async function loadVersionIsolation() {
   try {
-    const isolation = await configApi.loadConfigKey('versionIsolation');
-    if (isolation !== null) {
-      versionIsolation.value = isolation === 'true';
-    }
+    const start = isolation.beginLoad();
+    const value = await configApi.loadConfigKey('versionIsolation');
+    isolation.load(value !== 'false', start);
   } catch (err) {
     logError('Failed to load isolation settings', err, 'GeneralSettings');
   }
 }
-
-async function saveIsolationSetting(key: string, value: boolean) {
-  try {
-    await configApi.saveConfigKey(key, value.toString());
-  } catch (err) {
-    logError(`Failed to save ${key}`, err, 'GeneralSettings');
-  }
-}
-
-// onMounted 的 load 会给这些 ref 赋值，没有守卫就会一进页面把原值回写一遍
-watch(versionIsolation, (v) => {
-  if (!isInitialized.value) return;
-  saveIsolationSetting('versionIsolation', v);
-});
-watch(gameLanguage, async (v) => {
-  if (!isInitialized.value) return;
-  try {
-    await configApi.saveConfigKey('language', v);
-  } catch (err) {
-    logError('Failed to save language', err, 'GeneralSettings');
-  }
-});
-
-watch(
-  () => settingsStore.downloadMirror,
-  async () => {
-    if (!isInitialized.value) return;
-    await settingsStore.saveDownloadMirror();
-  },
-);
 
 watch(downloadThreads, (value) => {
   downloadThreadsInput.value = String(value);
@@ -161,8 +133,9 @@ onMounted(async () => {
   await settingsStore.loadSettings();
 
   try {
+    const start = language.beginLoad();
     const lang = await configApi.loadConfigKey('language');
-    if (lang) gameLanguage.value = lang;
+    if (lang) language.load(lang, start);
   } catch (err) {
     logError('Failed to load language', err, 'GeneralSettings');
   }
@@ -170,7 +143,7 @@ onMounted(async () => {
   isInitialized.value = true;
 
   unlistenGameDirChanged = await listen('game-dir-changed', (event) => {
-    gameDir.value = event.payload as string;
+    directory.load(event.payload as string);
   });
 });
 
@@ -213,6 +186,8 @@ onUnmounted(() => {
           </div>
           <v-switch
             v-model="versionIsolation"
+            :disabled="!isInitialized"
+            @update:model-value="isolation.save(versionIsolation)"
             :aria-label="t('settings.general.isolationTitle')"
             hide-details
             inset
@@ -242,6 +217,7 @@ onUnmounted(() => {
             <span class="text-body-medium">{{ t('settings.general.downloadThreads') }}</span>
             <v-text-field
               v-model="downloadThreadsInput"
+              :disabled="!isInitialized"
               type="number"
               density="compact"
               :aria-label="t('settings.general.downloadThreads')"
@@ -255,6 +231,7 @@ onUnmounted(() => {
           </div>
           <v-slider
             v-model="downloadThreads"
+            :disabled="!isInitialized"
             :min="1"
             :max="256"
             :step="1"
@@ -279,6 +256,8 @@ onUnmounted(() => {
           <div class="text-body-medium mb-3">{{ t('settings.general.mirrorTitle') }}</div>
           <v-select
             v-model="settingsStore.downloadMirror"
+            :disabled="!isInitialized"
+            @update:model-value="settingsStore.saveDownloadMirror()"
             :items="downloadMirrorOptions"
             :aria-label="t('settings.general.mirrorTitle')"
             variant="outlined"
@@ -320,6 +299,8 @@ onUnmounted(() => {
         </div>
         <v-select
           v-model="gameLanguage"
+          :disabled="!isInitialized"
+          @update:model-value="language.save(gameLanguage)"
           :items="gameLanguages"
           item-title="title"
           item-value="value"

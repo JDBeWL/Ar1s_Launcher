@@ -5,7 +5,7 @@ import { VApp } from 'vuetify/components';
 import { mountComponent, settle } from '../test/mount';
 import { useNotificationStore } from '../stores/notificationStore';
 import { useDownloadStore } from '../stores/downloadStore';
-import { versionApi } from '../services/api';
+import { configApi, versionApi } from '../services/api';
 import GlobalNotification from './GlobalNotification.vue';
 import GlobalDownloadStatus from './GlobalDownloadStatus.vue';
 
@@ -32,6 +32,7 @@ it('关闭第一条通知后显示下一条', async () => {
 });
 it('底栏显示任务、进度和等待数量，完成后收起', async () => {
   const done = Promise.withResolvers<void>();
+  const directory = vi.spyOn(configApi, 'getGameDir').mockResolvedValue('root');
   const download = vi.spyOn(versionApi, 'downloadVersion').mockReturnValue(done.promise);
   const wrapper = mountComponent({ render: () => h(VApp, null, () => h(GlobalDownloadStatus)) });
   try {
@@ -52,5 +53,6 @@ it('底栏显示任务、进度和等待数量，完成后收起', async () => {
   } finally {
     wrapper.unmount();
     download.mockRestore();
+    directory.mockRestore();
   }
 });

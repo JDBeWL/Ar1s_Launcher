@@ -74,11 +74,12 @@ it.each([
   ['update_modrinth_shader_pack', shaderPackApi.updateShaderPack],
 ] as const)('向 %s 传递检查更新时的原文件摘要', async (command, update) => {
   invokeMock.mockReset().mockResolvedValue(undefined);
-  await update('Sky', 'old', 'new', 'original');
+  await update('Sky', 'old', 'new', 'original', 'folder');
   expect(invokeMock).toHaveBeenCalledWith(command, {
     instanceName: 'Sky',
     fileName: 'old',
     versionId: 'new',
     expectedSha1: 'original',
+    target: 'folder',
   });
 });

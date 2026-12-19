@@ -2,7 +2,7 @@
 
 use super::{acquire_instance_lock, get_dirs};
 use crate::errors::LauncherError;
-use crate::services::launcher;
+use crate::services::{config, launcher};
 use crate::utils::file_utils::validate_instance_name_or_error;
 use log::info;
 use serde::Serialize;
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModInfo {
+    pub target: String,
     /// 磁盘上的实际文件名，禁用时带 .disabled 后缀
     pub file_name: String,
     /// 展示名，读不到 jar 内元数据时回退成文件名
@@ -25,11 +26,16 @@ pub struct ModInfo {
 
 /// 定位 mods 目录下的某个文件，顺带挡住越界的文件名
 pub(super) fn resolve_mod_path(
+    game_dir: &Path,
     instance_name: &str,
     file_name: &str,
+    target: &str,
 ) -> Result<(PathBuf, PathBuf), LauncherError> {
-    let (game_dir, _) = get_dirs()?;
-    let mods_dir = launcher::isolation::content_root_for(&game_dir, instance_name).join("mods");
+    let current = config::reload_config_from_disk()?;
+    super::check_target(&current.game_dir, &game_dir.to_string_lossy())?;
+    let mods_dir =
+        launcher::isolation::content_root(&current, game_dir, instance_name).join("mods");
+    super::check_target(&super::directory_target(&mods_dir)?, target)?;
     if !mods_dir.is_dir() {
         return Err(LauncherError::Custom(format!(
             "没有找到 mods 目录: {}",
@@ -470,12 +476,15 @@ pub(super) fn strip_toml_comment(value: &str) -> &str {
 pub fn get_instance_mods(instance_name: String) -> Result<Vec<ModInfo>, LauncherError> {
     validate_instance_name_or_error(&instance_name)?;
 
-    let (game_dir, _) = get_dirs()?;
-    let mods_dir = launcher::isolation::content_root_for(&game_dir, &instance_name).join("mods");
+    let config = config::load_config()?;
+    let mods_dir =
+        launcher::isolation::content_root(&config, Path::new(&config.game_dir), &instance_name)
+            .join("mods");
     if !mods_dir.is_dir() {
         return Ok(Vec::new());
     }
 
+    let target = super::directory_target(&mods_dir)?;
     let mut mods = Vec::new();
     for entry in fs::read_dir(&mods_dir)? {
         let path = entry?.path();
@@ -499,6 +508,7 @@ pub fn get_instance_mods(instance_name: String) -> Result<Vec<ModInfo>, Launcher
         let metadata = read_mod_metadata(&path);
         let display_name = metadata.name.unwrap_or_else(|| stem.to_string());
         mods.push(ModInfo {
+            target: target.clone(),
             file_name,
             display_name,
             version: metadata.version,
@@ -518,12 +528,14 @@ pub async fn set_mod_enabled(
     instance_name: String,
     file_name: String,
     enabled: bool,
+    target: String,
 ) -> Result<(), LauncherError> {
     validate_instance_name_or_error(&instance_name)?;
     let (game_dir, _) = get_dirs()?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
-    let (mods_dir, path) = resolve_mod_path(&instance_name, &file_name)?;
+    let (mods_dir, path) = resolve_mod_path(&game_dir, &instance_name, &file_name, &target)?;
 
+    let _run = super::lock_content(&game_dir, &instance_name, &mods_dir).await?;
     let target_name = if enabled {
         match file_name.strip_suffix(".disabled") {
             Some(stripped) => stripped.to_string(),
@@ -551,11 +563,13 @@ pub async fn set_mod_enabled(
 pub async fn delete_instance_mod(
     instance_name: String,
     file_name: String,
+    target: String,
 ) -> Result<(), LauncherError> {
     validate_instance_name_or_error(&instance_name)?;
     let (game_dir, _) = get_dirs()?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
-    let (_, path) = resolve_mod_path(&instance_name, &file_name)?;
+    let (mods_dir, path) = resolve_mod_path(&game_dir, &instance_name, &file_name, &target)?;
+    let _run = super::lock_content(&game_dir, &instance_name, &mods_dir).await?;
     fs::remove_file(&path)?;
     info!("已删除模组: {}", path.display());
     Ok(())

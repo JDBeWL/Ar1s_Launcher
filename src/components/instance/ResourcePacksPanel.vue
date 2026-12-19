@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import ResourcePackBrowserDialog from './ResourcePackBrowserDialog.vue';
 import { recordProjectUpdate } from '../../composables/useInstalledProjects';
+import { useGameProcesses } from '../../stores/gameProcesses';
 import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, resourcePackApi } from '../../services';
@@ -24,6 +25,8 @@ const emit = defineEmits<{
 const notificationStore = useNotificationStore();
 const { t } = useI18n();
 const scope = useInstanceScope(() => props.instanceName);
+const games = useGameProcesses();
+const running = computed(() => games.has(props.instanceName));
 
 const packs = ref<ResourcePackInfo[]>([]);
 const loading = ref(false);
@@ -33,6 +36,12 @@ const importing = ref(false);
 const deleteDialog = ref(false);
 const packToDelete = ref<ResourcePackInfo | null>(null);
 const browser = ref(false);
+watch(running, (active) => {
+  if (active) {
+    browser.value = false;
+    deleteDialog.value = false;
+  }
+});
 const updates = ref<ResourcePackUpdate[]>([]);
 const checking = ref(false);
 const updatingFile = ref<string | null>(null);
@@ -279,6 +288,7 @@ async function updatePack(pack: ResourcePackInfo) {
       pack.fileName,
       update.versionId,
       update.expectedSha1,
+      update.target,
     );
     recordProjectUpdate('resourcepacks', task.instanceName, pack.fileName, installed.fileName);
     if (!scope.isCurrent(task)) return;
@@ -317,13 +327,18 @@ async function updateAll() {
   try {
     for (const update of pending) {
       // 实例切换后停止派发后续更新，已提交的操作仍由后端完成。
-      if (!scope.isCurrent(task)) break;
+      if (!scope.isCurrent(task)) return;
+      if (running.value) {
+        notificationStore.warning(t('errors.backend.content_in_use'));
+        break;
+      }
       try {
         const installed = await resourcePackApi.updateResourcePack(
           task.instanceName,
           update.fileName,
           update.versionId,
           update.expectedSha1,
+          update.target,
         );
         recordProjectUpdate('resourcepacks', task.instanceName, update.fileName, installed.fileName);
         if (!scope.isCurrent(task)) break;
@@ -331,6 +346,11 @@ async function updateAll() {
         updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
       } catch (e) {
         if (!scope.isCurrent(task)) break;
+        if (getErrorCode(e) === 'target_changed' || getErrorCode(e) === 'content_in_use') {
+          updates.value = [];
+          notificationStore.error(t('resourcePacks.updateFailed'), getErrorMessage(e), true);
+          return;
+        }
         failed += 1;
         if (getErrorCode(e) === 'update_source_changed')
           updates.value = updates.value.filter((item) => item.fileName !== update.fileName);
@@ -341,7 +361,9 @@ async function updateAll() {
     if (!scope.isCurrent(task)) return;
 
     await loadPacks();
+    if (!scope.isCurrent(task)) return;
     emit('changed');
+    if (succeeded + failed < pending.length) return;
 
     if (failed === 0) {
       notificationStore.success(
@@ -388,7 +410,14 @@ watch(
 <template>
   <div>
     <div class="d-flex align-center ga-2 mb-3 flex-wrap">
-      <v-btn color="primary" variant="tonal" size="small" prepend-icon="mdi-plus" @click="openBrowser">
+      <v-btn
+        color="primary"
+        variant="tonal"
+        size="small"
+        prepend-icon="mdi-plus"
+        :disabled="running"
+        @click="openBrowser"
+      >
         {{ t('resourcePacks.install') }}
       </v-btn>
       <v-btn
@@ -396,6 +425,7 @@ watch(
         size="small"
         prepend-icon="mdi-folder-open-outline"
         :loading="importing"
+        :disabled="running"
         @click="importPacks"
       >
         {{ t('resourcePacks.importFromFile') }}
@@ -412,6 +442,7 @@ watch(
         variant="tonal"
         size="small"
         :loading="updatingAll"
+        :disabled="running"
         @click="updateAll"
       >
         {{ t('resourcePacks.updateAll', { count: updatableCount }) }}
@@ -487,7 +518,7 @@ watch(
                 variant="text"
                 color="primary"
                 :loading="updatingFile === pack.fileName"
-                :disabled="updatingAll"
+                :disabled="running || updatingAll"
                 :aria-label="t('resourcePacks.updateAria', { name: pack.displayName })"
                 @click="updatePack(pack)"
               >
@@ -496,7 +527,7 @@ watch(
               <v-switch
                 :model-value="pack.enabled"
                 :loading="busyFile === pack.fileName"
-                :disabled="busyFile === pack.fileName"
+                :disabled="running || busyFile === pack.fileName"
                 :aria-label="
                   pack.enabled
                     ? t('resourcePacks.disableAria', { name: pack.displayName })
@@ -513,7 +544,7 @@ watch(
                 size="small"
                 variant="text"
                 :aria-label="t('resourcePacks.deleteAria', { name: pack.displayName })"
-                :disabled="busyFile === pack.fileName"
+                :disabled="running || busyFile === pack.fileName"
                 @click="askDeletePack(pack)"
               >
                 <v-icon size="18">mdi-delete-outline</v-icon>
@@ -568,7 +599,7 @@ watch(
         <v-card-actions class="pa-4 pt-0">
           <v-spacer />
           <v-btn variant="text" @click="deleteDialog = false">{{ t('common.cancel') }}</v-btn>
-          <v-btn color="error" :loading="busyFile === packToDelete?.fileName" @click="deletePack">
+          <v-btn color="error" :loading="busyFile === packToDelete?.fileName" :disabled="running" @click="deletePack">
             {{ t('common.delete') }}
           </v-btn>
         </v-card-actions>

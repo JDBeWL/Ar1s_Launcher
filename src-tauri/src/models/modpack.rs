@@ -78,6 +78,7 @@ pub struct ModpackInstallOptions {
 pub struct LocalModpackInstallOptions {
     pub file_path: String,
     pub instance_name: String,
+    pub expected_game_dir: Option<String>,
 }
 
 /// 导出整合包的参数

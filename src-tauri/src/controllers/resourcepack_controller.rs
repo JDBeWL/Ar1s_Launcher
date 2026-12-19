@@ -96,8 +96,9 @@ pub async fn update_modrinth_resource_pack(
     file_name: String,
     version_id: String,
     expected_sha1: String,
+    target: String,
 ) -> Result<InstalledResourcePack, LauncherError> {
     resourcepack_installer::get_installer()
-        .update(instance_name, file_name, version_id, expected_sha1)
+        .update(instance_name, file_name, version_id, expected_sha1, target)
         .await
 }

@@ -78,12 +78,14 @@ export const resourcePackApi = {
     fileName: string,
     versionId: string,
     expectedSha1: string,
+    target: string,
   ): Promise<InstalledResourcePack> {
     return invokeLong<InstalledResourcePack>('update_modrinth_resource_pack', {
       instanceName,
       fileName,
       versionId,
       expectedSha1,
+      target,
     });
   },
 };

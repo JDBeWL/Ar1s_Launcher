@@ -27,6 +27,7 @@ vi.mock('../../utils/logger', async (importOriginal) => {
   return { ...actual, logError: vi.fn(), logWarn: vi.fn() };
 });
 
+import { useGameProcesses } from '../../stores/gameProcesses';
 import ModsPanel from './ModsPanel.vue';
 import { mountComponent, settle } from '../../test/mount';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -49,8 +50,8 @@ const VirtualScrollStub = defineComponent({
 });
 
 const MODS: ModInfo[] = [
-  { fileName: 'sodium.jar', displayName: 'Sodium', version: '0.5.8', enabled: true, size: 1024 },
-  { fileName: 'iris.jar', displayName: 'Iris Shaders', version: null, enabled: false, size: 2048 },
+  { target: 'local', fileName: 'sodium.jar', displayName: 'Sodium', version: '0.5.8', enabled: true, size: 1024 },
+  { target: 'local', fileName: 'iris.jar', displayName: 'Iris Shaders', version: null, enabled: false, size: 2048 },
 ];
 
 const SODIUM_REPORT = {
@@ -60,6 +61,7 @@ const SODIUM_REPORT = {
     {
       fileName: 'sodium.jar',
       versionId: 'sodium-new',
+      target: 'local',
       expectedSha1: 'source-hash',
       projectId: 'sodium',
       versionNumber: '0.6.0',
@@ -100,6 +102,76 @@ describe('ModsPanel', () => {
         },
       ],
     });
+  });
+
+  it('运行中禁止修改，最后一个游戏进程结束才可继续', async () => {
+    const wrapper = mountPanel();
+    const games = useGameProcesses();
+    for (const pid of [1, 2]) games.update({ instance: 'Test Instance', pid, state: 'running' });
+    games.update({ instance: 'Test Instance', pid: 1, state: 'stopped' });
+    await settle();
+    const button = () => wrapper.get('button[aria-label="删除 Sodium"]');
+    expect(button().attributes('disabled')).toBeDefined();
+    expect(wrapper.get('input[type=checkbox]').attributes('disabled')).toBeDefined();
+    games.update({ instance: 'Test Instance', pid: 2, state: 'stopped' });
+    await settle();
+    expect(button().attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('批量更新发现目录已变更时停止剩余提交', async () => {
+    services.modApi.checkModUpdates.mockResolvedValue({
+      total: 2,
+      matched: 2,
+      updates: MODS.map(({ fileName, target }) => ({
+        fileName,
+        target,
+        versionId: 'v2',
+        expectedSha1: 'source',
+        versionNumber: '2',
+      })),
+    });
+    services.modApi.updateMod.mockRejectedValueOnce({ code: 'target_changed', message: 'changed' });
+    const wrapper = mountPanel();
+    await settle();
+    for (const label of ['检查更新', '全部更新']) {
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text().includes(label))!
+        .trigger('click');
+      await settle();
+    }
+    expect(services.modApi.updateMod).toHaveBeenCalledOnce();
+    expect(wrapper.text()).not.toContain('全部更新');
+    wrapper.unmount();
+  });
+
+  it('游戏在批量更新期间启动时停止派发，也不报告整批成功', async () => {
+    const first = Promise.withResolvers<unknown>();
+    services.modApi.checkModUpdates.mockResolvedValueOnce({
+      ...SODIUM_REPORT,
+      updates: MODS.map(({ fileName }) => ({ ...SODIUM_REPORT.updates[0], fileName })),
+    });
+    services.modApi.updateMod.mockReturnValueOnce(first.promise);
+    const wrapper = mountPanel();
+    const notices = useNotificationStore();
+    await settle();
+    for (const label of ['检查更新', '全部更新']) {
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text().includes(label))!
+        .trigger('click');
+      await settle();
+    }
+    const success = vi.spyOn(notices, 'success');
+    const warning = vi.spyOn(notices, 'warning');
+    useGameProcesses().update({ instance: 'Test Instance', pid: 17, state: 'waiting' });
+    first.resolve({ installed: [{ fileName: 'sodium-new.jar' }] });
+    await settle();
+    expect(services.modApi.updateMod).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledOnce();
+    expect(success).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it('挂载后加载并渲染模组列表', async () => {
@@ -144,7 +216,7 @@ describe('ModsPanel', () => {
     await switches[1].setValue(true);
     await settle();
 
-    expect(services.instanceApi.setModEnabled).toHaveBeenCalledWith('Test Instance', 'iris.jar', true);
+    expect(services.instanceApi.setModEnabled).toHaveBeenCalledWith('Test Instance', 'iris.jar', true, 'local');
     expect(wrapper.emitted('changed')).toHaveLength(1);
   });
 
@@ -197,7 +269,13 @@ describe('ModsPanel', () => {
     expect(services.instanceApi.getMods).toHaveBeenCalledTimes(2);
     await wrapper.get('button[aria-label="更新 Sodium"]').trigger('click');
     await settle();
-    expect(services.modApi.updateMod).toHaveBeenCalledWith('Test Instance', 'sodium.jar', 'sodium-new', 'source-hash');
+    expect(services.modApi.updateMod).toHaveBeenCalledWith(
+      'Test Instance',
+      'sodium.jar',
+      'sodium-new',
+      'source-hash',
+      'local',
+    );
     wrapper.unmount();
   });
 
@@ -230,6 +308,7 @@ describe('ModsPanel', () => {
       'sodium.jar.disabled',
       'sodium-new',
       'source-hash',
+      'local',
       expect.any(String),
     );
     wrapper.unmount();
@@ -239,7 +318,13 @@ describe('ModsPanel', () => {
     services.modApi.checkModUpdates.mockResolvedValue({
       total: 2,
       matched: 2,
-      updates: MODS.map(({ fileName }) => ({ fileName, versionId: 'new', expectedSha1: 'old', versionNumber: '2' })),
+      updates: MODS.map(({ fileName }) => ({
+        fileName,
+        versionId: 'new',
+        target: 'local',
+        expectedSha1: 'old',
+        versionNumber: '2',
+      })),
     });
     const wrapper = mountPanel();
     await settle();
@@ -252,7 +337,7 @@ describe('ModsPanel', () => {
         await settle();
       }
     }
-    const ids = services.modApi.updateMod.mock.calls.map((call) => call[4]);
+    const ids = services.modApi.updateMod.mock.calls.map((call) => call[5]);
     expect(ids).toEqual([expect.any(String), ids[0], expect.any(String), ids[2]]);
     expect(ids[0]).not.toBe(ids[2]);
     wrapper.unmount();
@@ -284,7 +369,7 @@ describe('ModsPanel', () => {
       .find((button) => button.text().includes('删除'))!
       .trigger('click');
     await settle();
-    expect(services.instanceApi.deleteMod).toHaveBeenCalledWith('Test Instance', 'sodium.jar');
+    expect(services.instanceApi.deleteMod).toHaveBeenCalledWith('Test Instance', 'sodium.jar', 'local');
     expect(wrapper.text()).not.toContain('全部更新');
     checking.resolve(report);
     await settle();
@@ -304,6 +389,7 @@ describe('ModsPanel', () => {
         {
           fileName: 'sodium.jar',
           versionId: 'sodium-new',
+          target: 'local',
           expectedSha1: 'source-hash',
           projectId: 'sodium',
           versionNumber: '0.6.0',
@@ -352,7 +438,14 @@ describe('ModsPanel', () => {
       total: 2,
       matched: 1,
       updates: [
-        { fileName: 'sodium.jar', expectedSha1: 'old', versionId: 'new', projectId: 'sodium', versionNumber: '0.6.0' },
+        {
+          fileName: 'sodium.jar',
+          target: 'local',
+          expectedSha1: 'old',
+          versionId: 'new',
+          projectId: 'sodium',
+          versionNumber: '0.6.0',
+        },
       ],
     });
     services.modApi.updateMod

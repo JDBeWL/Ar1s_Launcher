@@ -3,7 +3,7 @@ import type { ModInfo } from '../types/events';
 import { setModEnabledInList } from './modList';
 
 function mod(fileName: string, enabled: boolean): ModInfo {
-  return { fileName, displayName: fileName, enabled, size: 1024 };
+  return { target: 'local', fileName, displayName: fileName, enabled, size: 1024 };
 }
 
 describe('setModEnabledInList', () => {

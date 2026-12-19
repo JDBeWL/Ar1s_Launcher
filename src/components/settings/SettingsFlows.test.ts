@@ -5,6 +5,7 @@ import { mountComponent, settle } from '../../test/mount';
 import { useAuthStore } from '../../stores/authStore';
 import { cache } from '../../services/cache';
 import JavaSettings from './JavaSettings.vue';
+import GeneralSettings from './GeneralSettings.vue';
 import AdvancedSettings from './AdvancedSettings.vue';
 import AuthSettings from './AuthSettings.vue';
 
@@ -47,6 +48,35 @@ it('在线目录未返回时已经列出本机 Java，手动查找会重新扫�
     expect(page.text()).toContain('D:/java21/bin/java.exe');
   } finally {
     catalog.resolve([]);
+    page.unmount();
+  }
+});
+
+it('保存隔离和线程数失败恢复原值，回退不重复提交', async () => {
+  replies.get_game_dir = 'A';
+  replies.get_download_threads = 8;
+  replies.load_config_key = 'true';
+  invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === 'save_config_key' || cmd === 'set_download_threads') throw new Error('read only');
+    return replies[cmd] ?? null;
+  });
+  const page = mountComponent(GeneralSettings, { global: { stubs: { NetworkProxySettings: true } } });
+  try {
+    await settle();
+    const toggle = page.get<HTMLInputElement>('input[type="checkbox"]');
+    expect(toggle.element.checked).toBe(true);
+    await toggle.setValue(false);
+    await settle();
+    expect(toggle.element.checked).toBe(true);
+    expect(calls('save_config_key')).toHaveLength(1);
+    expect(calls('save_config_key')[0][1]).toEqual({ key: 'versionIsolation', value: 'false' });
+    const threads = page.get<HTMLInputElement>('input[type="number"]');
+    await threads.setValue('12');
+    await threads.trigger('blur');
+    await settle();
+    expect(threads.element.value).toBe('8');
+    expect(calls('set_download_threads')).toHaveLength(1);
+  } finally {
     page.unmount();
   }
 });

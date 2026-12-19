@@ -17,9 +17,10 @@ export const versionApi = {
     owner: 'queue' | 'pack' | 'background' | 'creation' = 'queue',
     operationId = crypto.randomUUID(),
     javaPath?: string,
+    expectedGameDir?: string,
   ): Promise<void> {
     return withGameDirInfoInvalidation(() =>
-      invokeLong('download_version', { versionId, mirror, owner, operationId, javaPath }),
+      invokeLong('download_version', { versionId, mirror, owner, operationId, javaPath, expectedGameDir }),
     );
   },
 
@@ -28,7 +29,7 @@ export const versionApi = {
   },
 
   /** 按指定 JVM 的架构校验所需文件。返回空数组表示无需修复。 */
-  async validateVersionFiles(versionId: string, javaPath?: string): Promise<string[]> {
-    return dedupedInvokeLong<string[]>('validate_version_files', { versionId, javaPath });
+  async validateVersionFiles(versionId: string, javaPath?: string, expectedGameDir?: string): Promise<string[]> {
+    return dedupedInvokeLong<string[]>('validate_version_files', { versionId, javaPath, expectedGameDir });
   },
 };

@@ -31,19 +31,27 @@ struct SaveContext {
     game_dir: PathBuf,
     saves_dir: PathBuf,
     backups_dir: PathBuf,
+    instance_dir: PathBuf,
 }
 
 fn save_context(instance_name: &str) -> Result<SaveContext, LauncherError> {
-    let config = config::load_config()?;
+    context_for(instance_name, config::load_config()?.as_ref())
+}
+
+fn context_for(
+    instance_name: &str,
+    config: &crate::models::GameConfig,
+) -> Result<SaveContext, LauncherError> {
     let game_dir = PathBuf::from(&config.game_dir);
     let instance_dir = file_utils::instance_dir(&game_dir.join("versions"), instance_name)?;
-    let saves_dir = isolation::content_root(&config, &game_dir, instance_name).join("saves");
+    let saves_dir = isolation::content_root(config, &game_dir, instance_name).join("saves");
     let backups_dir = instance_dir.join(".ar1s").join("save-backups");
     Ok(SaveContext {
         isolated: config.version_isolation,
         game_dir,
         saves_dir,
         backups_dir,
+        instance_dir,
     })
 }
 
@@ -223,9 +231,24 @@ fn validate_backup_file_name(file_name: &str) -> Result<(), LauncherError> {
     Ok(())
 }
 
-pub fn list_backups(instance_name: &str) -> Result<Vec<SaveBackupInfo>, LauncherError> {
+pub fn list_backups(
+    instance_name: &str,
+) -> Result<Vec<instance::Targeted<SaveBackupInfo>>, LauncherError> {
     let context = save_context(instance_name)?;
-    list_backups_in(&context.backups_dir)
+    let target = instance::directory_target(&context.instance_dir)?;
+    Ok(list_backups_in(&context.backups_dir)?
+        .into_iter()
+        .map(|value| instance::Targeted {
+            target: target.clone(),
+            value,
+        })
+        .collect())
+}
+
+fn checked_context(instance_name: &str, target: &str) -> Result<SaveContext, LauncherError> {
+    let context = context_for(instance_name, config::reload_config_from_disk()?.as_ref())?;
+    instance::check_target(&instance::directory_target(&context.instance_dir)?, target)?;
+    Ok(context)
 }
 
 pub(crate) fn list_backups_in(backups_dir: &Path) -> Result<Vec<SaveBackupInfo>, LauncherError> {
@@ -294,17 +317,12 @@ pub async fn backup_save(
     let context = save_context(instance_name)?;
     let retention = clamp_retention(config::load_config()?.save_backup_retention);
 
-    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
-        .await
-        .map_err(|error| match error {
-            LauncherError::Busy(_) => {
-                LauncherError::Custom("实例正在运行，请先退出游戏再备份存档".to_string())
-            }
-            other => other,
-        })?;
+    let run_lock =
+        instance::lock_content(&context.game_dir, instance_name, &context.saves_dir).await?;
 
     let world = world.to_string();
     tokio::task::spawn_blocking(move || {
+        let _run = run_lock;
         create_backup_at(
             &context.saves_dir,
             &context.backups_dir,
@@ -521,16 +539,21 @@ fn prune_auto_backups(
     Ok(())
 }
 
-pub fn delete_backup(
+pub async fn delete_backup(
     instance_name: &str,
     world: &str,
     file_name: &str,
+    target: &str,
 ) -> Result<(), LauncherError> {
     if !is_safe_world_name(world) {
         return Err(LauncherError::Custom("存档文件夹名无效".to_string()));
     }
     validate_backup_file_name(file_name)?;
-    let context = save_context(instance_name)?;
+    let context = checked_context(instance_name, target)?;
+    let _run = instance::acquire_run_lock(&context.game_dir, instance_name).await?;
+    // 备份放在实例目录内。等恢复和自动备份退出后，再核对用户确认过的目录。
+    instance::check_target(&instance::directory_target(&context.instance_dir)?, target)?;
+    instance::ensure_installed(&context.instance_dir)?;
     let path = context.backups_dir.join(world).join(file_name);
     if !path.is_file() {
         return Err(LauncherError::Custom(format!(
@@ -577,13 +600,14 @@ pub async fn restore_backup(
     instance_name: &str,
     world: &str,
     file_name: &str,
+    target: &str,
 ) -> Result<(), LauncherError> {
     if !is_safe_world_name(world) {
         return Err(LauncherError::Custom("存档文件夹名无效".to_string()));
     }
     validate_backup_file_name(file_name)?;
 
-    let context = save_context(instance_name)?;
+    let context = checked_context(instance_name, target)?;
     let backup_path = context.backups_dir.join(world).join(file_name);
     let manifest = read_backup_manifest(&backup_path)
         .ok_or_else(|| LauncherError::Custom("备份文件损坏或缺少 manifest".to_string()))?;
@@ -608,16 +632,15 @@ pub async fn restore_backup(
     }
 
     let retention = clamp_retention(config::load_config()?.save_backup_retention);
-    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
-        .await
-        .map_err(|error| match error {
-            LauncherError::Busy(_) => {
-                LauncherError::Custom("实例正在运行，请先退出游戏再恢复存档".to_string())
-            }
-            other => other,
-        })?;
+    let run_lock =
+        instance::lock_content(&context.game_dir, instance_name, &context.saves_dir).await?;
 
+    let current = checked_context(instance_name, target)?;
+    if current.saves_dir != context.saves_dir {
+        return Err(LauncherError::Custom("存档目录已改变，请刷新后重试".into()));
+    }
     tokio::task::spawn_blocking(move || {
+        let _run = run_lock;
         restore_world(
             &context.saves_dir,
             &context.backups_dir,
@@ -763,17 +786,12 @@ pub async fn import_saves(
     source_paths: &[String],
 ) -> Result<SaveImportSummary, LauncherError> {
     let context = save_context(instance_name)?;
-    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
-        .await
-        .map_err(|error| match error {
-            LauncherError::Busy(_) => {
-                LauncherError::Custom("实例正在运行，请先退出游戏再导入存档".to_string())
-            }
-            other => other,
-        })?;
+    let run_lock =
+        instance::lock_content(&context.game_dir, instance_name, &context.saves_dir).await?;
 
     let sources = source_paths.to_vec();
     tokio::task::spawn_blocking(move || {
+        let _run = run_lock;
         fs::create_dir_all(&context.saves_dir)?;
         let mut summary = SaveImportSummary {
             imported: Vec::new(),
@@ -1001,26 +1019,25 @@ fn sanitize_world_folder(name: &str) -> String {
 
 /// 启用自动备份时，在更新文件前备份当前存档。备份失败会返回错误以中止更新。
 /// 相同批次的连续调用可复用最近一次成功的备份，前提是存档和备份目录均未变化。
-pub async fn auto_backup_before_update(
+pub(crate) async fn auto_backup_before_update(
     instance_name: &str,
     batch_id: Option<String>,
+    mods_dir: &Path,
 ) -> Result<(), LauncherError> {
-    let config = config::load_config()?;
+    // 更新流程已取得实例和内容目录的独占锁，备份与文件提交使用同一份目录快照。
+    let config = config::reload_config_from_disk()?;
+    let context = context_for(instance_name, &config)?;
+    if context.saves_dir.parent() != mods_dir.parent() {
+        return Err(LauncherError::localized(
+            "target_changed",
+            "更新目录已改变，请刷新后重试",
+            vec![],
+        ));
+    }
     if !config.save_auto_backup {
         return Ok(());
     }
     let retention = clamp_retention(config.save_backup_retention);
-    let context = save_context(instance_name)?;
-
-    let _run_lock = instance::acquire_save_lock(&context.game_dir, instance_name, context.isolated)
-        .await
-        .map_err(|error| match error {
-            LauncherError::Busy(_) => LauncherError::Custom(
-                "实例正在运行，无法在更新前自动备份存档，请先退出游戏".to_string(),
-            ),
-            other => other,
-        })?;
-
     tokio::task::spawn_blocking(move || {
         backup_update_batch(&context, batch_id, now_ms(), retention)
     })
@@ -1576,6 +1593,7 @@ fn batch_updates_keep_the_previous_snapshot_and_retry_failed_backups() {
     let temp = tempfile::tempdir().unwrap();
     let context = SaveContext {
         isolated: true,
+        instance_dir: temp.path().into(),
         game_dir: temp.path().into(),
         saves_dir: temp.path().join("saves"),
         backups_dir: temp.path().join("backups"),

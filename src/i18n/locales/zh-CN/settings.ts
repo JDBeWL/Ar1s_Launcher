@@ -1,6 +1,7 @@
 /** 设置页外壳与各设置分区 */
 export default {
   settings: {
+    saveFailed: '设置保存失败，已恢复上次保存的值。',
     title: '设置',
     subtitle: '管理启动器配置',
 

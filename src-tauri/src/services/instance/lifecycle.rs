@@ -27,7 +27,7 @@ pub fn get_deletion_info(name: &str) -> Result<DeletionInfo, LauncherError> {
     deletion_info_in(&file_utils::instance_dir(&versions, name)?)
 }
 
-fn deletion_target(dir: &Path) -> Result<String, LauncherError> {
+pub(crate) fn directory_target(dir: &Path) -> Result<String, LauncherError> {
     let meta = dir.symlink_metadata()?;
     if !meta.is_dir() {
         return Err(LauncherError::Custom("实例目录无效，请刷新列表".into()));
@@ -48,7 +48,7 @@ fn deletion_target(dir: &Path) -> Result<String, LauncherError> {
 /// 与删除范围保持一致。即使关闭隔离，也只统计实例目录里的本地存档和备份。
 pub(super) fn deletion_info_in(dir: &Path) -> Result<DeletionInfo, LauncherError> {
     let mut info = DeletionInfo {
-        target: deletion_target(dir)?,
+        target: directory_target(dir)?,
         ..Default::default()
     };
     let worlds = dir.join("saves");
@@ -110,7 +110,7 @@ pub async fn delete_instance(instance_name: String, target: String) -> Result<()
     ensure_unreferenced(&versions_dir, &instance_name)?;
     // 等待锁和用户确认期间可能切换游戏目录，或在原路径创建了另一个同名实例。
     let current = config::reload_config_from_disk()?;
-    if Path::new(&current.game_dir) != game_dir || deletion_target(&instance_dir)? != target {
+    if Path::new(&current.game_dir) != game_dir || directory_target(&instance_dir)? != target {
         return Err(LauncherError::Custom(
             "实例目录已变更，请刷新后重新确认删除".into(),
         ));
@@ -181,14 +181,10 @@ fn ensure_unreferenced(versions: &Path, id: &str) -> Result<(), LauncherError> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == id {
+        if name == id || super::installing(&entry.path()) {
             continue;
         }
-        let path = entry.path().join(format!("{name}.json"));
-        if !path.try_exists()? {
-            continue;
-        }
-        let Ok(profile) = serde_json::from_slice::<Value>(&fs::read(path)?) else {
+        let Some(profile) = super::profile::scan_profile(&entry.path(), &name)? else {
             continue;
         };
         if crate::utils::minecraft::shared_core(&profile).is_some() {
@@ -295,12 +291,14 @@ pub async fn launch_instance(
     instance_name: String,
     override_java_path: Option<String>,
     force_java_mismatch: bool,
+    expected_game_dir: Option<&str>,
     window: Window,
 ) -> Result<(), LauncherError> {
-    let config = config::reload_config_from_disk()?;
+    let config = config::for_game_dir(expected_game_dir)?;
     let versions_dir = Path::new(&config.game_dir).join("versions");
     let instance_dir = file_utils::instance_dir(&versions_dir, &instance_name)?;
 
+    super::ensure_launchable(&instance_dir, config.version_isolation)?;
     let json_path = instance_dir.join(format!("{}.json", instance_name));
     if !json_path.exists() {
         return Err(LauncherError::Custom(format!(
@@ -317,9 +315,9 @@ pub async fn launch_instance(
         ))
     })?;
 
-    if !json.get("id").and_then(|v| v.as_str()).is_some() {
+    if !super::profile_intact(&instance_dir, &instance_name, &json) {
         return Err(LauncherError::Custom(format!(
-            "实例 '{}' 的配置文件缺少 'id' 字段",
+            "实例 '{}' 的版本配置不完整，请先修复实例",
             instance_name
         )));
     }
@@ -342,7 +340,9 @@ pub async fn launch_instance(
         crate::models::AuthType::Offline => None,
     };
 
-    let instance_settings = Some(crate::services::instance_settings::load(&instance_name)?);
+    let instance_settings = Some(crate::services::instance_settings::read_from_instance_dir(
+        &instance_dir,
+    )?);
 
     if auth_type.is_none()
         && config
@@ -371,5 +371,5 @@ pub async fn launch_instance(
         force_java_mismatch,
     };
 
-    launcher::launch_minecraft(launch_options, window).await
+    launcher::launch_minecraft(launch_options, &config.game_dir, window).await
 }

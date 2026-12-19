@@ -5,6 +5,7 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { configApi, javaApi } from '../services';
+import { refSetting } from './settingWriter';
 import { logError } from '../utils/logger';
 
 export const useSettingsStore = defineStore('settings', () => {
@@ -18,6 +19,11 @@ export const useSettingsStore = defineStore('settings', () => {
   const hasFoundJavaInstallations = ref(false);
   const autoMatchJava = ref(true);
   const autoMemoryEnabled = ref(false);
+
+  const memory = refSetting(maxMemory, (v) => configApi.saveConfigKey('maxMemory', String(v)));
+  const mirror = refSetting(downloadMirror, (v) => configApi.saveConfigKey('downloadMirror', v));
+  const java = refSetting(autoMatchJava, (v) => configApi.saveConfigKey('autoMatchJava', String(v)));
+  const automatic = refSetting(autoMemoryEnabled, (v) => configApi.saveConfigKey('autoMemoryEnabled', String(v)));
 
   async function loadSystemMemory() {
     try {
@@ -33,36 +39,15 @@ export const useSettingsStore = defineStore('settings', () => {
 
   async function loadSettings() {
     try {
+      const start = [memory.beginLoad(), mirror.beginLoad(), java.beginLoad(), automatic.beginLoad()];
       const config = await configApi.getConfig();
-      if (config.max_memory) {
-        maxMemory.value = config.max_memory;
-      }
-      if (config.download_mirror) {
-        // 旧配置里的 bmcl / hkmc / hkmc-eo 都归到“优先镜像”，未知值同样按镜像处理
-        downloadMirror.value = ['auto', 'official', 'mirror'].includes(config.download_mirror)
-          ? config.download_mirror
-          : 'mirror';
-      }
-      autoMatchJava.value = config.auto_match_java;
-      autoMemoryEnabled.value = config.auto_memory_enabled;
+      memory.load(config.max_memory || 4096, start[0]);
+      const source = config.download_mirror || 'auto';
+      mirror.load(['auto', 'official', 'mirror'].includes(source) ? source : 'mirror', start[1]);
+      java.load(config.auto_match_java, start[2]);
+      automatic.load(config.auto_memory_enabled, start[3]);
     } catch (err) {
       logError('Failed to load settings', err, 'SettingsStore');
-    }
-  }
-
-  async function saveMaxMemory() {
-    try {
-      await configApi.saveConfigKey('maxMemory', maxMemory.value.toString());
-    } catch (err) {
-      logError('Failed to set max memory', err, 'SettingsStore');
-    }
-  }
-
-  async function saveDownloadMirror() {
-    try {
-      await configApi.saveConfigKey('downloadMirror', downloadMirror.value);
-    } catch (err) {
-      logError('Failed to set download mirror', err, 'SettingsStore');
     }
   }
 
@@ -75,24 +60,6 @@ export const useSettingsStore = defineStore('settings', () => {
     } catch (err) {
       logError('Failed to find Java installations', err, 'SettingsStore');
       return [];
-    }
-  }
-
-  async function saveAutoMatchJava() {
-    try {
-      await configApi.saveConfigKey('autoMatchJava', autoMatchJava.value.toString());
-      return true;
-    } catch (err) {
-      logError('Failed to save auto match java', err, 'SettingsStore');
-      return false;
-    }
-  }
-
-  async function saveAutoMemoryEnabled() {
-    try {
-      await configApi.saveConfigKey('autoMemoryEnabled', autoMemoryEnabled.value.toString());
-    } catch (err) {
-      logError('Failed to save auto memory setting', err, 'SettingsStore');
     }
   }
 
@@ -109,10 +76,10 @@ export const useSettingsStore = defineStore('settings', () => {
     autoMemoryEnabled,
     loadSystemMemory,
     loadSettings,
-    saveMaxMemory,
-    saveDownloadMirror,
+    saveMaxMemory: () => memory.save(maxMemory.value),
+    saveDownloadMirror: () => mirror.save(downloadMirror.value),
     findJavaInstallations,
-    saveAutoMatchJava,
-    saveAutoMemoryEnabled,
+    saveAutoMatchJava: () => java.save(autoMatchJava.value),
+    saveAutoMemoryEnabled: () => automatic.save(autoMemoryEnabled.value),
   };
 });

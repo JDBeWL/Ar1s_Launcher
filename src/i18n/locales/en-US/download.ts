@@ -22,6 +22,7 @@ export default {
   },
 
   downloadStatus: {
+    dirChanged: 'The game directory changed. Switch back before retrying, or skip this task.',
     title: 'Download failed',
     unknownError: 'An unknown error occurred during the download',
     cancelDownload: 'Cancel download',

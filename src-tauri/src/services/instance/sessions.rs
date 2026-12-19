@@ -1,5 +1,5 @@
 //! 启动器异常退出后，用游戏进程自身的 PID 和启动时间补足文件锁。
-//! 标记只在共享运行锁内发布，读者拿到对应独占锁以后才检查。
+//! 标记在共享运行锁内发布。普通写入需独占运行锁，多开启动时在启动锁内复查。
 use crate::errors::LauncherError;
 use std::{
     fs,
@@ -64,7 +64,7 @@ impl Marker {
     }
 }
 
-pub(super) fn ensure_idle(root: &Path, instance: Option<&str>) -> Result<(), LauncherError> {
+pub(crate) fn ensure_idle(root: &Path, instance: Option<&str>) -> Result<(), LauncherError> {
     let dir = super::lock_dir(root).join("running");
     if !dir.try_exists()? {
         return Ok(());

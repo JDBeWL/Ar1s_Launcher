@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted, watch, computed } from 'vue';
+import { ref, onMounted, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
+import { settingWriter } from '../../stores/settingWriter';
 import { useSettingsStore } from '../../stores/settings';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useEventSubscription } from '../../composables/useEventSubscription';
@@ -20,25 +21,33 @@ const javaVersion = ref('');
 const customJavaPaths = ref<string[]>([]);
 const inputJavaPath = ref('');
 
-watch(
-  javaPath,
-  (val) => {
-    inputJavaPath.value = val;
-  },
-  { immediate: true },
-);
+function showPath(path: string) {
+  javaPath.value = path;
+  inputJavaPath.value = path;
+  isJavaPathValid.value = false;
+  javaVersion.value = '';
+  if (path) void probePath(path);
+}
+
+const pathWriter = settingWriter<string>('', (path) => configApi.saveConfigKey('javaPath', path), showPath);
+
+async function probePath(path: string) {
+  try {
+    const valid = await javaApi.validateJavaPath(path);
+    const version = valid ? await fetchJavaVersion(path) : '';
+    if (javaPath.value === path) {
+      isJavaPathValid.value = valid;
+      javaVersion.value = version;
+    }
+  } catch (error) {
+    logError('Failed to validate Java path', error, 'JavaSettings');
+  }
+}
 
 async function loadJavaPath() {
   try {
-    const path = await configApi.loadConfigKey('javaPath');
-    javaPath.value = path || '';
-    inputJavaPath.value = javaPath.value;
-    if (javaPath.value) {
-      isJavaPathValid.value = await javaApi.validateJavaPath(javaPath.value);
-      if (isJavaPathValid.value) {
-        await getJavaVersion();
-      }
-    }
+    const start = pathWriter.beginLoad();
+    pathWriter.load((await configApi.loadConfigKey('javaPath')) || '', start);
   } catch (error) {
     logError('Failed to load Java path', error, 'JavaSettings');
   }
@@ -55,14 +64,6 @@ async function loadCustomJavaPaths() {
     await loadCustomJavaVersions();
   } catch (error) {
     logError('Failed to load custom Java paths', error, 'JavaSettings');
-  }
-}
-
-async function getJavaVersion() {
-  try {
-    javaVersion.value = await javaApi.getJavaVersion(javaPath.value);
-  } catch {
-    javaVersion.value = '';
   }
 }
 
@@ -83,17 +84,8 @@ async function findJavaInstallations(refresh = false) {
 }
 
 async function selectJavaPath(path: string) {
-  try {
-    javaPath.value = path;
-    inputJavaPath.value = path;
-    await configApi.saveConfigKey('javaPath', path);
-    isJavaPathValid.value = await javaApi.validateJavaPath(path);
-    if (isJavaPathValid.value) {
-      await getJavaVersion();
-    }
-  } catch (err) {
-    logError('Failed to set Java path', err, 'JavaSettings');
-  }
+  showPath(path);
+  await pathWriter.save(path);
 }
 
 async function browseJavaPath() {

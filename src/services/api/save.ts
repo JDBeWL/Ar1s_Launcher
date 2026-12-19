@@ -3,13 +3,15 @@ import { invokeCommand } from '../invoke';
 import type { SaveBackupInfo, SaveImportSummary, SaveInfo } from '../../types/events';
 import { invokeLong } from './internal';
 
+export type ListedBackup = SaveBackupInfo & { readonly target: string };
+
 export const saveApi = {
   async getSaves(instanceName: string): Promise<SaveInfo[]> {
     return invokeLong<SaveInfo[]>('get_instance_saves', { instanceName });
   },
 
-  async getBackups(instanceName: string): Promise<SaveBackupInfo[]> {
-    return invokeLong<SaveBackupInfo[]>('get_save_backups', { instanceName });
+  async getBackups(instanceName: string): Promise<ListedBackup[]> {
+    return invokeLong<ListedBackup[]>('get_save_backups', { instanceName });
   },
 
   async backup(instanceName: string, world: string): Promise<SaveBackupInfo> {
@@ -26,12 +28,20 @@ export const saveApi = {
     fileName: string,
     expectedIsolation: boolean,
     allowTransfer: boolean,
+    target: string,
   ): Promise<void> {
-    await invokeLong('restore_save_backup', { expectedIsolation, allowTransfer, instanceName, world, fileName });
+    await invokeLong('restore_save_backup', {
+      expectedIsolation,
+      allowTransfer,
+      instanceName,
+      world,
+      fileName,
+      target,
+    });
   },
 
-  async deleteBackup(instanceName: string, world: string, fileName: string): Promise<void> {
-    await invokeLong('delete_save_backup', { instanceName, world, fileName });
+  async deleteBackup(instanceName: string, world: string, fileName: string, target: string): Promise<void> {
+    await invokeLong('delete_save_backup', { instanceName, world, fileName, target });
   },
 
   /** 支持部分成功。`imported` 为实际导入的目录名，`skipped` 为未导入的来源路径。 */

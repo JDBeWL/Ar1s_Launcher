@@ -469,6 +469,11 @@ fn review_rename_preserves_child_instance() {
     let error = super::lifecycle::rename_instance_files(&dir, "1.20.1", "Vanilla").unwrap_err();
     assert!(error.to_string().contains("Fabric"));
     assert!(validate().is_empty());
+    super::save_profile_backup(&dir.join("Fabric"), "Fabric").unwrap();
+    fs::remove_file(dir.join("Fabric/Fabric.json")).unwrap();
+    assert!(!validate().is_empty());
+    let error = super::lifecycle::rename_instance_files(&dir, "1.20.1", "Vanilla").unwrap_err();
+    assert!(error.to_string().contains("Fabric"));
 }
 
 #[test]
@@ -534,4 +539,41 @@ async fn shared_pack_does_not_lock_or_modify_existing_vanilla_instance() {
         Some("1.20.1")
     );
     assert!(!versions.join("1.20.1").exists());
+}
+
+#[test]
+fn scan_allows_repair_of_an_old_renamed_client_without_a_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("Sky");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("Sky.jar"),
+        crate::utils::file_utils::test_jar_bytes(),
+    )
+    .unwrap();
+    assert!(get_instances_sync(root.path(), true).unwrap().is_empty());
+    fs::write(dir.join("instance.json"), r#"{"minecraft":"1.20.1"}"#).unwrap();
+    assert_eq!(
+        get_instances_sync(root.path(), true).unwrap()[0].name,
+        "Sky"
+    );
+    fs::write(dir.join(".install-111-222"), b"").unwrap();
+    assert!(get_instances_sync(root.path(), true).unwrap().is_empty());
+}
+
+#[test]
+fn scan_ignores_an_uncommitted_modpack_even_after_profile_publish() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("Pack");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("Pack.json"),
+        r#"{"id":"Pack","mainClass":"Loader"}"#,
+    )
+    .unwrap();
+    let marker = dir.join(".install-123-1234567890");
+    fs::write(&marker, b"").unwrap();
+    assert!(get_instances_sync(root.path(), true).unwrap().is_empty());
+    fs::remove_file(marker).unwrap();
+    assert_eq!(get_instances_sync(root.path(), true).unwrap().len(), 1);
 }

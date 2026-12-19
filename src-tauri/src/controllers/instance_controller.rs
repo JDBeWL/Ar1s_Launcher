@@ -32,9 +32,17 @@ pub async fn create_instance(
     new_instance_name: String,
     base_version_id: String,
     loader: Option<LoaderType>,
+    expected_game_dir: Option<String>,
     window: tauri::Window,
 ) -> Result<(), LauncherError> {
-    instance::create_instance(new_instance_name, base_version_id, loader, &window).await
+    instance::create_instance(
+        new_instance_name,
+        base_version_id,
+        loader,
+        expected_game_dir.as_deref(),
+        &window,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -46,8 +54,14 @@ pub async fn get_instances() -> Result<Vec<InstanceInfo>, LauncherError> {
 pub async fn check_manual_downloads(
     instance_name: String,
     file_names: Option<std::collections::HashMap<String, String>>,
+    expected_game_dir: Option<String>,
 ) -> Result<Vec<crate::services::curseforge::CfManualFile>, LauncherError> {
-    instance::check_manual_downloads(instance_name, file_names.unwrap_or_default()).await
+    instance::check_manual_downloads(
+        instance_name,
+        file_names.unwrap_or_default(),
+        expected_game_dir.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -77,28 +91,34 @@ pub async fn launch_instance(
     instance_name: String,
     override_java_path: Option<String>,
     force_java_mismatch: Option<bool>,
+    expected_game_dir: Option<String>,
     window: tauri::Window,
 ) -> Result<(), LauncherError> {
     instance::launch_instance(
         instance_name,
         override_java_path,
         force_java_mismatch.unwrap_or(false),
+        expected_game_dir.as_deref(),
         window,
     )
     .await
 }
 
 #[tauri::command]
-pub fn get_instance_settings(instance_name: String) -> Result<InstanceSettings, LauncherError> {
-    instance_settings::load(&instance_name)
+pub fn get_instance_settings(
+    instance_name: String,
+    expected_game_dir: Option<String>,
+) -> Result<instance::Targeted<InstanceSettings>, LauncherError> {
+    instance_settings::load_draft_for(&instance_name, expected_game_dir.as_deref())
 }
 
 #[tauri::command]
 pub async fn set_instance_settings(
     instance_name: String,
     settings: InstanceSettings,
+    target: String,
 ) -> Result<(), LauncherError> {
-    run_blocking(move || instance_settings::save(&instance_name, settings)).await
+    instance_settings::save(&instance_name, settings, &target).await
 }
 
 /// 列出实例模组：每个 jar 都要打开读 fabric.mod.json / mods.toml，几百个模组时
@@ -113,14 +133,16 @@ pub async fn set_mod_enabled(
     instance_name: String,
     file_name: String,
     enabled: bool,
+    target: String,
 ) -> Result<(), LauncherError> {
-    instance::set_mod_enabled(instance_name, file_name, enabled).await
+    instance::set_mod_enabled(instance_name, file_name, enabled, target).await
 }
 
 #[tauri::command]
 pub async fn delete_instance_mod(
     instance_name: String,
     file_name: String,
+    target: String,
 ) -> Result<(), LauncherError> {
-    instance::delete_instance_mod(instance_name, file_name).await
+    instance::delete_instance_mod(instance_name, file_name, target).await
 }

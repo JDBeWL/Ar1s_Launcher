@@ -1,7 +1,7 @@
 //! 启动预检和修复下载共用大小、SHA-1 和文件指纹缓存。
 
 use crate::errors::LauncherError;
-use crate::services::config::load_config;
+use crate::services::config;
 use crate::utils::{file_utils, library::resolve_library_files, minecraft};
 use serde_json::Value;
 use std::{collections::HashSet, fs, path::Path};
@@ -158,8 +158,16 @@ use crate::services::launcher::java::{self, JavaArch};
 pub fn validate_version_files_sync(
     version_id: String,
     java_path: Option<String>,
+    expected_game_dir: Option<&str>,
 ) -> Result<Vec<String>, LauncherError> {
-    let config = load_config()?;
+    let config = config::for_game_dir(expected_game_dir)?;
+    if !config.version_isolation {
+        let dir = file_utils::version_dir(
+            &java::resolve_game_dir(&config.game_dir).join("versions"),
+            &version_id,
+        )?;
+        crate::services::instance::ensure_launchable(&dir, false)?;
+    }
     let started = std::time::Instant::now();
     let arch = java::preflight_arch(&config, &version_id, java_path.as_deref())?;
     let java_time = started.elapsed();
@@ -197,12 +205,23 @@ pub(crate) fn validate_for_arch(
         if !visited.insert(id.clone()) {
             return Err(LauncherError::Custom(format!("版本继承链存在循环: {id}")));
         }
-        let path = file_utils::version_dir(&versions, &id)?.join(format!("{id}.json"));
+        let dir = file_utils::version_dir(&versions, &id)?;
+        crate::services::instance::ensure_ready(&dir)?;
+        if chain.len() > minecraft::MAX_INHERITS_DEPTH {
+            return Err(LauncherError::Custom("版本继承链过深".into()));
+        }
+        let path = dir.join(format!("{id}.json"));
         if !path.is_file() {
             missing.push(format!("版本 JSON 文件不存在: {}", path.display()));
-            break;
+            return Ok(missing);
         }
-        let json: Value = serde_json::from_slice(&fs::read(path)?)?;
+        // 损坏的父配置也必须进入修复流程，不能交给 client_jar 再解析一次后直接抛错。
+        let json = serde_json::from_slice::<Value>(&fs::read(&path)?).ok();
+        let Some(json) = json.filter(|v| crate::services::instance::profile_intact(&dir, &id, v))
+        else {
+            missing.push(format!("版本 JSON 损坏或缺少启动信息: {}", path.display()));
+            return Ok(missing);
+        };
         if let Some(mc) = minecraft::shared_core(&json) {
             let Ok(core) = minecraft::read_core(game_dir, mc) else {
                 missing.push(format!("共享核心 {mc} 配置缺失或损坏"));
@@ -263,9 +282,12 @@ pub(crate) fn validate_for_arch(
                 .map(|file| format!("加载器文件缺失或损坏: {file}")),
         );
         for file in resolve_library_files(&merged) {
-            if !file_utils::is_safe_relative_path(&file.relative_path)
-                || !libraries.insert(file.relative_path.clone())
-            {
+            if !file_utils::is_safe_relative_path(&file.relative_path) {
+                return Err(LauncherError::Custom(
+                    "版本配置含无效的库路径，请检查版本 JSON".into(),
+                ));
+            }
+            if !libraries.insert(file.relative_path.clone()) {
                 continue;
             }
             let path = library_dir.join(file.relative_path);
@@ -354,12 +376,66 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_profiles_and_pending_downloads_cannot_pass_preflight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("versions/Sky");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Sky.jar"), file_utils::test_jar_bytes()).unwrap();
+        let path = dir.join("Sky.json");
+        for data in [
+            "{",
+            "null",
+            r#"{"id":"Sky"}"#,
+            r#"{"mainClass":"Main"}"#,
+            r#"{"id":"Sky","mainClass":" "}"#,
+            r#"{"id":"Sky","mainClass":"Main","libraries":[null]}"#,
+            r#"{"id":"Sky","mainClass":"Main","arguments":{"jvm":{}}}"#,
+            r#"{"id":"Sky","mainClass":"Main","downloads":{"client":{"sha1":"bad"}}}"#,
+            r#"{"id":"Sky","mainClass":"Main","inheritsFrom":"Sky"}"#,
+        ] {
+            fs::write(&path, data).unwrap();
+            assert!(!validate_files(root, "Sky").unwrap().is_empty());
+        }
+        // 同名以外的有效 JAR 也不能让错误的实例 id 通过。
+        fs::create_dir_all(root.join("versions/Other")).unwrap();
+        fs::write(
+            root.join("versions/Other/Other.jar"),
+            file_utils::test_jar_bytes(),
+        )
+        .unwrap();
+        fs::write(&path, r#"{"id":"Other","mainClass":"Main"}"#).unwrap();
+        assert!(!validate_files(root, "Sky").unwrap().is_empty());
+        let child = root.join("versions/Child");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(
+            child.join("Child.json"),
+            r#"{"id":"Child","inheritsFrom":"Sky"}"#,
+        )
+        .unwrap();
+        fs::write(&path, [255]).unwrap();
+        assert!(!validate_files(root, "Child").unwrap().is_empty());
+        fs::write(&path, r#"{"id":"Sky","mainClass":"Main"}"#).unwrap();
+        assert!(validate_files(root, "Child").unwrap().is_empty());
+        fs::write(
+            child.join("instance.json"),
+            r#"{"manual_downloads":[{"name":"mod.jar","url":"page"}]}"#,
+        )
+        .unwrap();
+        assert!(validate_files(root, "Child").is_err());
+    }
+
+    #[test]
     fn local_modpack_changes_are_not_missing_game_files() {
         let dir = tempfile::tempdir().unwrap();
         let pack = dir.path().join("versions/Pack");
         let mods = pack.join("mods");
         fs::create_dir_all(&mods).unwrap();
-        fs::write(pack.join("Pack.json"), r#"{"id":"Pack"}"#).unwrap();
+        fs::write(
+            pack.join("Pack.json"),
+            r#"{"id":"Pack","mainClass":"Main"}"#,
+        )
+        .unwrap();
         fs::write(pack.join("Pack.jar"), file_utils::test_jar_bytes()).unwrap();
         fs::write(
             pack.join("instance.json"),
@@ -408,7 +484,7 @@ mod tests {
         fs::write(
             root.join("versions/base/base.json"),
             json!({
-                "id":"base","downloads":{"client":{"size":4,"sha1":hash}},
+                "id":"base","mainClass":"Main","downloads":{"client":{"size":4,"sha1":hash}},
                 "assetIndex":{"id":"17"},
                 "libraries":[{"downloads":{"artifact":{"path":"lib.jar","size":4,"sha1":hash}}}]
             })

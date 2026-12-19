@@ -127,6 +127,41 @@ it('保存的实例失效时优先显示最近游玩的实例，未登录快捷�
   }
 });
 
+it('首页快捷启动等待已有的账户查询，已登录时不跳转设置', async () => {
+  mocks.getSavedUsername.mockResolvedValue(null);
+  const { wrapper, router } = await mountHome();
+  try {
+    const read = Promise.withResolvers<unknown>();
+    mocks.getAuthStatus.mockReturnValueOnce(read.promise);
+    const focus = useAuthStore().loadAuthStatus();
+    await wrapper.get('.hero-primary').trigger('click');
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    read.resolve({ authType: 'microsoft', username: 'Alex', loggedIn: true, uuid: 'player' });
+    await focus;
+    await settle();
+    expect(mocks.getAuthStatus).toHaveBeenCalledTimes(2);
+    expect(mocks.launchInstance).toHaveBeenCalledExactlyOnceWith('Spring');
+    expect(router.currentRoute.value.path).not.toBe('/settings');
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('首页读取账户出错时不跳转登录页', async () => {
+  mocks.getSavedUsername.mockResolvedValue(null);
+  const { wrapper, router } = await mountHome();
+  try {
+    mocks.getAuthStatus.mockRejectedValueOnce(new Error('busy'));
+    await wrapper.get('.hero-primary').trigger('click');
+    await settle();
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+    expect(router.currentRoute.value.path).not.toBe('/settings');
+    expect(useNotificationStore().notifications.at(-1)?.type).toBe('error');
+  } finally {
+    wrapper.unmount();
+  }
+});
+
 it('实例选择写入失败时保留当前选择并显示提示', async () => {
   mocks.setLastSelectedVersion.mockRejectedValue(new Error('write failed'));
   const { wrapper } = await mountHome();

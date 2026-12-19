@@ -27,7 +27,7 @@ export default {
   },
 
   theme: {
-    saveFailed: '主题设置未能保存，重启后可能丢失。',
+    saveFailed: '主题设置未能保存，已恢复上次保存的配色。',
     title: '主题色',
     reset: '恢复默认配色',
     seed: '自定义颜色',

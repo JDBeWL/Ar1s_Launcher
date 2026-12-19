@@ -5,7 +5,7 @@ import type {
   GameInstance,
   InstanceDeletionInfo,
   InstanceNameValidation,
-  InstanceSettings,
+  InstanceDraft,
   ModInfo,
 } from '../../types/events';
 import { dedupedInvoke, dedupedInvokeLong, invokeLong, withGameDirInfoInvalidation } from './internal';
@@ -19,13 +19,20 @@ export const instanceApi = {
     newInstanceName: string,
     baseVersionId: string,
     loader?: { type: string; mc_version: string; loader_version: string },
+    expectedGameDir?: string,
   ): Promise<void> {
-    return withGameDirInfoInvalidation(() => invokeLong('create_instance', { newInstanceName, baseVersionId, loader }));
+    return withGameDirInfoInvalidation(() =>
+      invokeLong('create_instance', { newInstanceName, baseVersionId, loader, expectedGameDir }),
+    );
   },
 
   /** 复查后保存并返回剩余待办。平台未提供文件名时，`fileNames` 按下载页 URL 指定本地文件名。 */
-  async checkManualDownloads(instanceName: string, fileNames?: Record<string, string>): Promise<CfManualFile[]> {
-    return invokeLong<CfManualFile[]>('check_manual_downloads', { instanceName, fileNames });
+  async checkManualDownloads(
+    instanceName: string,
+    fileNames?: Record<string, string>,
+    expectedGameDir?: string,
+  ): Promise<CfManualFile[]> {
+    return invokeLong<CfManualFile[]>('check_manual_downloads', { instanceName, fileNames, expectedGameDir });
   },
 
   async getDeletionInfo(instanceName: string): Promise<InstanceDeletionInfo> {
@@ -51,12 +58,12 @@ export const instanceApi = {
   },
 
   /** 启用/禁用模组（改名 *.jar <-> *.jar.disabled） */
-  async setModEnabled(instanceName: string, fileName: string, enabled: boolean): Promise<void> {
-    await invokeCommand('set_mod_enabled', { instanceName, fileName, enabled });
+  async setModEnabled(instanceName: string, fileName: string, enabled: boolean, target: string): Promise<void> {
+    await invokeCommand('set_mod_enabled', { instanceName, fileName, enabled, target });
   },
 
-  async deleteMod(instanceName: string, fileName: string): Promise<void> {
-    await invokeCommand('delete_instance_mod', { instanceName, fileName });
+  async deleteMod(instanceName: string, fileName: string, target: string): Promise<void> {
+    await invokeCommand('delete_instance_mod', { instanceName, fileName, target });
   },
 
   /** 将诊断包写入用户选定的路径。后端对配置快照脱敏，日志文件按原样收录。 */
@@ -65,17 +72,22 @@ export const instanceApi = {
   },
 
   /** 命令成功表示已创建游戏进程。运行状态和崩溃信息由后续事件报告。 */
-  async launchInstance(instanceName: string, overrideJavaPath?: string, forceJavaMismatch?: boolean): Promise<void> {
-    await invokeLong('launch_instance', { instanceName, overrideJavaPath, forceJavaMismatch });
+  async launchInstance(
+    instanceName: string,
+    overrideJavaPath?: string,
+    forceJavaMismatch?: boolean,
+    expectedGameDir?: string,
+  ): Promise<void> {
+    await invokeLong('launch_instance', { instanceName, overrideJavaPath, forceJavaMismatch, expectedGameDir });
   },
 
-  async getInstanceSettings(instanceName: string): Promise<InstanceSettings> {
-    return dedupedInvoke<InstanceSettings>('get_instance_settings', { instanceName });
+  async getInstanceSettings(instanceName: string, expectedGameDir?: string): Promise<InstanceDraft> {
+    return invokeCommand<InstanceDraft>('get_instance_settings', { instanceName, expectedGameDir });
   },
 
   /** 整体替换实例设置，调用方需串行提交同一实例的快照。 */
-  async setInstanceSettings(instanceName: string, settings: InstanceSettings): Promise<void> {
-    await invokeCommand('set_instance_settings', { instanceName, settings });
+  async setInstanceSettings(instanceName: string, { target, ...settings }: InstanceDraft): Promise<void> {
+    await invokeCommand('set_instance_settings', { instanceName, settings, target });
   },
 
   async validateInstanceName(name: string): Promise<InstanceNameValidation> {

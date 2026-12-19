@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /** 实例详情页依据路由中的实例名同步摘要和各管理面板。 */
+import { useGameProcesses } from '../stores/gameProcesses';
 import { useLaunchButton } from '../composables/useLaunchButton';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -33,6 +34,7 @@ const {
   launchInstance: startInstance,
 } = useGameLaunch((name) => void router.push({ path: '/settings', query: { section: 'auth', resume: name } }));
 const { t } = useI18n();
+const games = useGameProcesses();
 const { buttonLabel, buttonIcon, isWaiting } = useLaunchButton();
 const { instanceMeta } = useInstanceInfo();
 
@@ -181,7 +183,11 @@ onMounted(() => {
             <v-btn variant="text" prepend-icon="mdi-wrench-outline" :disabled="launchBusy" @click="repair">
               {{ t('launch.repair') }}
             </v-btn>
-            <v-btn color="primary" :disabled="launchBusy || isWaiting(instance.name)" @click="launch">
+            <v-btn
+              color="primary"
+              :disabled="launchBusy || isWaiting(instance.name) || !!instance.manualDownloads?.length"
+              @click="launch"
+            >
               <v-icon start>{{ buttonIcon(instance.name, activeInstance === instance.name) }}</v-icon>
               {{ buttonLabel(instance.name, activeInstance === instance.name, 'instanceDetail.launch') }}
             </v-btn>
@@ -200,6 +206,10 @@ onMounted(() => {
         class="mb-3"
         @checked="onManualChecked"
       />
+
+      <v-alert v-if="games.has(instance.name)" type="info" variant="tonal" class="mb-3">
+        {{ t('errors.backend.content_in_use') }}
+      </v-alert>
 
       <v-tabs show-arrows v-model="tab" color="primary" class="mb-3">
         <v-tab value="settings">

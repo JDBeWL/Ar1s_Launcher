@@ -12,7 +12,9 @@ pub async fn get_instance_saves(instance_name: String) -> Result<Vec<SaveInfo>, 
 }
 
 #[tauri::command]
-pub async fn get_save_backups(instance_name: String) -> Result<Vec<SaveBackupInfo>, LauncherError> {
+pub async fn get_save_backups(
+    instance_name: String,
+) -> Result<Vec<crate::services::instance::Targeted<SaveBackupInfo>>, LauncherError> {
     run_blocking(move || saves::list_backups(&instance_name)).await
 }
 
@@ -31,6 +33,7 @@ pub async fn restore_save_backup(
     instance_name: String,
     world: String,
     file_name: String,
+    target: String,
 ) -> Result<(), LauncherError> {
     saves::restore_backup(
         expected_isolation,
@@ -38,6 +41,7 @@ pub async fn restore_save_backup(
         &instance_name,
         &world,
         &file_name,
+        &target,
     )
     .await
 }
@@ -47,8 +51,9 @@ pub async fn delete_save_backup(
     instance_name: String,
     world: String,
     file_name: String,
+    target: String,
 ) -> Result<(), LauncherError> {
-    run_blocking(move || saves::delete_backup(&instance_name, &world, &file_name)).await
+    saves::delete_backup(&instance_name, &world, &file_name, &target).await
 }
 
 #[tauri::command]

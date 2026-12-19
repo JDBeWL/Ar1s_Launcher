@@ -5,6 +5,51 @@ use log::{info, warn};
 use std::fs;
 use std::path::Path;
 
+/// 只识别安装器独占创建的空文件 .install-<pid>-<纳秒>，不跟随目录链接。
+pub(crate) fn installing(dir: &Path) -> bool {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some((pid, nanos)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(".install-"))
+            .and_then(|s| s.split_once('-'))
+        else {
+            return false;
+        };
+        pid.parse::<u32>().is_ok()
+            && nanos.parse::<u128>().is_ok()
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && entry.metadata().is_ok_and(|m| m.len() == 0)
+    })
+}
+
+/// 调用方持有 instances.lock。先移出 versions，即使回滚清理失败也不再占用实例名。
+pub(crate) fn move_incomplete(
+    game: &Path,
+    dir: &Path,
+) -> Result<std::path::PathBuf, crate::LauncherError> {
+    let root = lock_dir(game).join("interrupted");
+    fs::create_dir_all(&root)?;
+    let dest = root.join(crate::utils::file_utils::unique_suffix());
+    fs::rename(dir, &dest)?;
+    Ok(dest)
+}
+
+pub(crate) fn ensure_installed(dir: &Path) -> Result<(), crate::LauncherError> {
+    if installing(dir) {
+        return Err(crate::LauncherError::Custom(
+            "整合包尚未安装完成，请重新安装".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 只兜底清理旧版本或异常中断留下的空壳，判断依据见 `remove_if_unused`
 ///
 /// 不能直接 `remove_file`：共享锁允许 FILE_SHARE_DELETE，直接删会把正在运行的游戏

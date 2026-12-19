@@ -62,18 +62,13 @@ fn resourcepacks_dir(instance_name: &str) -> Result<(PathBuf, PathBuf), Launcher
     file_utils::validate_instance_name_or_error(instance_name)?;
     let config = config::load_config()?;
     let game_dir = PathBuf::from(&config.game_dir);
-    let root = launcher::isolation::content_root_for(&game_dir, instance_name);
+    let root = launcher::isolation::content_root(&config, &game_dir, instance_name);
     Ok((game_dir, root.join("resourcepacks")))
-}
-
-/// options.txt 与游戏工作目录同源：开隔离在实例目录，关隔离在根目录
-fn options_path(game_dir: &Path, instance_name: &str) -> PathBuf {
-    launcher::isolation::content_root_for(game_dir, instance_name).join("options.txt")
 }
 
 pub fn list_resource_packs(instance_name: &str) -> Result<Vec<ResourcePackInfo>, LauncherError> {
     let (game_dir, packs_dir) = resourcepacks_dir(instance_name)?;
-    let enabled_ids = read_enabled_ids(&options_path(&game_dir, instance_name));
+    let enabled_ids = read_enabled_ids(&packs_dir.parent().unwrap().join("options.txt"));
     let game_format = game_resource_pack_format(&game_dir, instance_name);
 
     if !packs_dir.is_dir() {
@@ -187,6 +182,8 @@ pub async fn set_resource_pack_enabled(
 ) -> Result<(), LauncherError> {
     let (game_dir, packs_dir) = resourcepacks_dir(&instance_name)?;
     let _instance_lock = crate::services::instance::acquire_instance_lock(&game_dir).await?;
+    let _run =
+        crate::services::instance::lock_content(&game_dir, &instance_name, &packs_dir).await?;
 
     let pack_path = resolve_pack_path(&packs_dir, &file_name)?;
     if !pack_path.exists() {
@@ -196,7 +193,7 @@ pub async fn set_resource_pack_enabled(
         )));
     }
 
-    let path = options_path(&game_dir, &instance_name);
+    let path = packs_dir.parent().unwrap().join("options.txt");
     let (mut lines, crlf) = read_options(&path)?;
     let raw = find_option(&lines, "resourcePacks").unwrap_or_else(|| "[]".to_string());
     let mut ids = parse_pack_list(&raw);
@@ -265,6 +262,8 @@ pub async fn delete_resource_pack(
 ) -> Result<(), LauncherError> {
     let (game_dir, packs_dir) = resourcepacks_dir(&instance_name)?;
     let _instance_lock = crate::services::instance::acquire_instance_lock(&game_dir).await?;
+    let _run =
+        crate::services::instance::lock_content(&game_dir, &instance_name, &packs_dir).await?;
 
     let path = resolve_pack_path(&packs_dir, &file_name)?;
     if !path.exists() {
@@ -274,7 +273,7 @@ pub async fn delete_resource_pack(
         )));
     }
 
-    let options = options_path(&game_dir, &instance_name);
+    let options = packs_dir.parent().unwrap().join("options.txt");
     file_utils::delete_pack(&path, || remove_selection(&options, &file_name))?;
     info!("已删除资源包: {}", path.display());
     Ok(())
@@ -292,6 +291,8 @@ pub async fn import_resource_packs(
         });
     }
     let _instance_lock = crate::services::instance::acquire_instance_lock(&game_dir).await?;
+    let _run =
+        crate::services::instance::lock_content(&game_dir, &instance_name, &packs_dir).await?;
     fs::create_dir_all(&packs_dir)?;
 
     let mut summary = ImportSummary {

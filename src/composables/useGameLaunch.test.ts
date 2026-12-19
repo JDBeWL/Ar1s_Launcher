@@ -5,6 +5,7 @@ import { effectScope } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 
 const mocks = vi.hoisted(() => ({
+  getGameDir: vi.fn().mockResolvedValue('game'),
   isLoggedIn: true,
   init: vi.fn(),
   authType: 'offline',
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }));
 vi.mock('../services', () => ({
+  configApi: { getGameDir: mocks.getGameDir },
   versionApi: {
     downloadVersion: mocks.downloadVersion,
     cancelDownload: mocks.cancelDownload,
@@ -90,6 +92,7 @@ describe('useGameLaunch 文件修复', () => {
     vi.clearAllMocks();
     mocks.authType = 'offline';
     mocks.isLoggedIn = true;
+    mocks.init.mockResolvedValue(true);
     mocks.listen.mockResolvedValue(vi.fn());
     mocks.downloadVersion.mockResolvedValue(undefined);
     mocks.checkJavaCompatibility.mockResolvedValue({ compatible: true });
@@ -103,7 +106,14 @@ describe('useGameLaunch 文件修复', () => {
     const { checkAndRepair, loading, repairTarget } = setup();
     expect(await checkAndRepair('Sky')).toBe(true);
     expect(mocks.init).not.toHaveBeenCalled();
-    expect(mocks.downloadVersion).toHaveBeenCalledWith('Sky', 'auto', 'background', expect.any(String), undefined);
+    expect(mocks.downloadVersion).toHaveBeenCalledWith(
+      'Sky',
+      'auto',
+      'background',
+      expect.any(String),
+      undefined,
+      'game',
+    );
     expect(mocks.validateVersionFiles).toHaveBeenCalledTimes(2);
     expect(mocks.success).toHaveBeenCalledWith('launch.repairDone', 'launch.verified');
     expect(mocks.launchInstance).not.toHaveBeenCalled();
@@ -136,10 +146,43 @@ describe('useGameLaunch 文件修复', () => {
     expect(mocks.launchInstance).not.toHaveBeenCalled();
   });
 
+  it('同名实例切换目录后启动不重试旧草稿，返回原目录仍可重试', async () => {
+    const { launchInstance } = setup();
+    const writes = useInstanceWrites();
+    const draft = {
+      target: 'A/Sky',
+      memoryMb: 8192,
+      javaPath: null,
+      jvmExtraArgs: null,
+      windowHeight: null,
+      windowWidth: null,
+    };
+    writes.schedule('Sky', draft);
+    mocks.getInstanceSettings.mockResolvedValue(draft);
+    mocks.setInstanceSettings.mockRejectedValueOnce(new Error('disk full'));
+    expect(await writes.flush('Sky')).toBe(false);
+    mocks.getInstanceSettings.mockResolvedValue({ ...draft, target: 'B/Sky', memoryMb: 2048 });
+    mocks.validateVersionFiles.mockResolvedValue([]);
+    expect(await launchInstance('Sky')).toBe(true);
+    expect(mocks.setInstanceSettings).toHaveBeenCalledTimes(1);
+    mocks.getInstanceSettings.mockResolvedValue(draft);
+    expect(await writes.flush('Sky')).toBe(true);
+    expect(mocks.setInstanceSettings).toHaveBeenCalledTimes(2);
+    expect(mocks.setInstanceSettings).toHaveBeenLastCalledWith('Sky', draft);
+  });
+
   it('立即启动先等待最后一次设置落盘，写失败后可以再试', async () => {
     const { launchInstance } = setup();
     const writes = useInstanceWrites();
-    const snapshot = { javaPath: 'jdk17', memoryMb: null, jvmExtraArgs: null, windowWidth: null, windowHeight: null };
+    mocks.getInstanceSettings.mockResolvedValue({ target: 'root-a' });
+    const snapshot = {
+      target: 'root-a',
+      javaPath: 'jdk17',
+      memoryMb: null,
+      jvmExtraArgs: null,
+      windowWidth: null,
+      windowHeight: null,
+    };
     writes.schedule('A', snapshot);
     writes.schedule('A', { ...snapshot, javaPath: 'jdk21' });
     const saving = Promise.withResolvers<void>();
@@ -157,6 +200,16 @@ describe('useGameLaunch 文件修复', () => {
     expect(mocks.setInstanceSettings).toHaveBeenCalledTimes(2);
   });
 
+  it('文件校验后换目录时禁止在新目录启动同名实例', async () => {
+    const { launchInstance } = setup();
+    mocks.validateVersionFiles.mockImplementationOnce(async () => {
+      mocks.getGameDir.mockResolvedValueOnce('other');
+      return [];
+    });
+    expect(await launchInstance('Sky')).toBe(false);
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+  });
+
   it('自动匹配保存后继续启动，保存失败停止', async () => {
     mocks.checkJavaCompatibility.mockResolvedValue({
       compatible: false,
@@ -170,8 +223,8 @@ describe('useGameLaunch 文件修复', () => {
     expect(await launchInstance('A')).toBe(false);
     expect(mocks.launchInstance).not.toHaveBeenCalled();
     expect(await launchInstance('A')).toBe(true);
-    expect(mocks.validateVersionFiles).toHaveBeenCalledWith('A', 'jdk21');
-    expect(mocks.launchInstance).toHaveBeenCalledWith('A', 'jdk21', undefined);
+    expect(mocks.validateVersionFiles).toHaveBeenCalledWith('A', 'jdk21', 'game');
+    expect(mocks.launchInstance).toHaveBeenCalledWith('A', 'jdk21', undefined, 'game');
   });
 
   it('Java 确定不兼容时只突出推荐操作且不能固定当前路径', async () => {
@@ -217,8 +270,8 @@ describe('useGameLaunch 文件修复', () => {
       .mockResolvedValueOnce([{ feature: 21, state: 'installed', installedPath: 'jdk21' }]);
     expect(await setup().launchInstance('A')).toBe(true);
     expect(mocks.downloadJava).toHaveBeenCalledWith(21);
-    expect(mocks.validateVersionFiles).toHaveBeenLastCalledWith('A', 'jdk21');
-    expect(mocks.launchInstance).toHaveBeenCalledWith('A', 'jdk21', undefined);
+    expect(mocks.validateVersionFiles).toHaveBeenLastCalledWith('A', 'jdk21', 'game');
+    expect(mocks.launchInstance).toHaveBeenCalledWith('A', 'jdk21', undefined, 'game');
   });
 
   it('认证刷新失败时正常启动和崩溃重试都停止', async () => {
@@ -269,6 +322,17 @@ describe('useGameLaunch 文件修复', () => {
     expect(games.has('A')).toBe(false);
   });
 
+  it('第一次读取账户失败时保留当前页面，不误导到登录流程', async () => {
+    mocks.isLoggedIn = false;
+    mocks.init.mockResolvedValueOnce(false);
+    const redirect = vi.fn();
+    const launch = useGameLaunch(redirect);
+    expect(await launch.launchInstance('A')).toBe(false);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledWith('launch.launchFailed', 'launch.statusFailed', true);
+    expect(mocks.launchInstance).not.toHaveBeenCalled();
+  });
+
   it('未登录时引导账户设置并跳过启动预检', async () => {
     mocks.isLoggedIn = false;
     const redirect = vi.fn();
@@ -285,6 +349,7 @@ describe('useGameLaunch 文件修复', () => {
     mocks.isLoggedIn = false;
     mocks.init.mockImplementationOnce(() => {
       mocks.isLoggedIn = true;
+      return true;
     });
     mocks.validateVersionFiles.mockResolvedValue([]);
     const redirect = vi.fn();
@@ -316,8 +381,8 @@ describe('useGameLaunch 文件修复', () => {
     mocks.validateVersionFiles.mockResolvedValue([]);
     const { launchInstance } = setup();
     expect(await launchInstance('A')).toBe(true);
-    expect(mocks.validateVersionFiles.mock.calls).toEqual([['A', path]]);
-    expect(mocks.launchInstance).toHaveBeenCalledWith('A', path, undefined);
+    expect(mocks.validateVersionFiles.mock.calls).toEqual([['A', path, 'game']]);
+    expect(mocks.launchInstance).toHaveBeenCalledWith('A', path, undefined, 'game');
   });
 
   it('更换 Java 重启时按临时 JVM 校验、修复并复查', async () => {
@@ -326,17 +391,24 @@ describe('useGameLaunch 文件修复', () => {
     const path = 'C:/java32/bin/java.exe';
     expect(await relaunchWithJava('A', path)).toBe(true);
     expect(mocks.validateVersionFiles.mock.calls).toEqual([
-      ['A', path],
-      ['A', path],
+      ['A', path, 'game'],
+      ['A', path, 'game'],
     ]);
-    expect(mocks.downloadVersion).toHaveBeenCalledWith('A', 'auto', 'background', expect.any(String), path);
+    expect(mocks.downloadVersion).toHaveBeenCalledWith('A', 'auto', 'background', expect.any(String), path, 'game');
   });
 
   it('修复后仍有缺失时不循环修复也不启动', async () => {
     const { launchInstance } = setup();
     expect(await launchInstance('A')).toBe(false);
     expect(mocks.downloadVersion).toHaveBeenCalledOnce();
-    expect(mocks.downloadVersion).toHaveBeenCalledWith('A', 'auto', 'background', expect.any(String), undefined);
+    expect(mocks.downloadVersion).toHaveBeenCalledWith(
+      'A',
+      'auto',
+      'background',
+      expect.any(String),
+      undefined,
+      'game',
+    );
     expect(mocks.validateVersionFiles).toHaveBeenCalledTimes(2);
     expect(mocks.launchInstance).not.toHaveBeenCalled();
     expect(mocks.error).toHaveBeenCalledOnce();
@@ -431,6 +503,7 @@ describe('useGameLaunch 文件修复', () => {
     });
     mocks.choice.mockResolvedValue('fixed');
     mocks.getInstanceSettings.mockResolvedValue({
+      target: 'root-a',
       javaPath: null,
       memoryMb: null,
       jvmExtraArgs: null,
@@ -448,7 +521,7 @@ describe('useGameLaunch 文件修复', () => {
       'A',
       expect.objectContaining({ javaPath: 'C:/jdk17/bin/java.exe' }),
     );
-    expect(mocks.launchInstance).toHaveBeenCalledWith('A', undefined, true);
+    expect(mocks.launchInstance).toHaveBeenCalledWith('A', undefined, true, 'game');
   });
 
   it('写盘失败时复位状态并退订', async () => {

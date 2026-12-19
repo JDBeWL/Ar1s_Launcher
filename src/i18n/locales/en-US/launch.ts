@@ -31,6 +31,7 @@ export default {
     checkingFiles: 'Verifying files',
     startingProcess: 'Starting game',
     selectInstanceFirst: 'Select an instance first',
+    statusFailed: 'Could not read your account status. Try again in a moment.',
     loginFirst: 'Set a player name or sign in with Microsoft first',
     missingFilesTitle: 'Missing or damaged files',
     missingFilesContent:

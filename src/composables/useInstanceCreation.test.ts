@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }));
 vi.mock('../services', () => ({
   api: {
+    config: { getGameDir: vi.fn().mockResolvedValue('game') },
     instance: {
       checkInstanceNameAvailable: mocks.validateInstanceName,
       createInstance: mocks.createInstance,
@@ -121,6 +122,23 @@ describe('useInstanceCreation 安装流程', () => {
     form.scope.stop();
   });
 
+  it('创建后切换目录时不补全或打开新目录的同名实例', async () => {
+    const form = setup();
+    vi.mocked(api.config.getGameDir)
+      .mockResolvedValueOnce('game')
+      .mockResolvedValueOnce('other')
+      .mockResolvedValueOnce('other');
+    mocks.listen.mockResolvedValue(vi.fn());
+    mocks.createInstance.mockResolvedValue(undefined);
+    expect(await form.createInstance()).toBe(false);
+    expect(mocks.createInstance).toHaveBeenCalledWith('MyPack', '1.20.1', undefined, 'game');
+    expect(mocks.validateVersionFiles).not.toHaveBeenCalled();
+    expect(mocks.downloadVersion).not.toHaveBeenCalled();
+    expect(form.createdName.value).toBe('');
+    expect(mocks.warning).toHaveBeenCalledWith('downloadStatus.dirChanged');
+    form.scope.stop();
+  });
+
   it('补全后二次校验抛错时不跳转并复位状态', async () => {
     const form = setup();
     mocks.listen.mockResolvedValue(vi.fn());
@@ -181,7 +199,7 @@ describe('useInstanceCreation 安装流程', () => {
     const form = setup();
     form.instanceName.value = '';
     expect(await form.createInstance()).toBe(true);
-    expect(mocks.createInstance).toHaveBeenCalledWith('1.20.1', '1.20.1', undefined);
+    expect(mocks.createInstance).toHaveBeenCalledWith('1.20.1', '1.20.1', undefined, 'game');
     form.scope.stop();
   });
 
@@ -192,7 +210,14 @@ describe('useInstanceCreation 安装流程', () => {
     mocks.downloadVersion.mockRejectedValueOnce(new Error('网络断开'));
     const form = setup();
     expect(await form.createInstance()).toBe(false);
-    expect(mocks.downloadVersion).toHaveBeenCalledWith(expect.any(String), 'auto', 'creation', expect.any(String));
+    expect(mocks.downloadVersion).toHaveBeenCalledWith(
+      expect.any(String),
+      'auto',
+      'creation',
+      expect.any(String),
+      undefined,
+      'game',
+    );
     expect(form.installing.value).toBe(false);
     expect(form.showProgress.value).toBe(false);
     expect(mocks.warning).toHaveBeenCalledWith(
@@ -215,7 +240,7 @@ describe('useInstanceCreation 安装流程', () => {
     expect(await form.createInstance()).toBe(false);
     validation.resolve({ is_valid: true });
     expect(await pending).toBe(true);
-    expect(mocks.createInstance).toHaveBeenCalledExactlyOnceWith('MyPack', '1.20.1', undefined);
+    expect(mocks.createInstance).toHaveBeenCalledExactlyOnceWith('MyPack', '1.20.1', undefined, 'game');
     form.scope.stop();
   });
 

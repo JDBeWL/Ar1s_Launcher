@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { configApi } from '../../services';
 import { useSettingsStore } from '../../stores/settings';
 import { useDebounceFn } from '../../composables/useDebounce';
+import { settingWriter } from '../../stores/settingWriter';
 import { logError } from '../../utils/logger';
 import type { JvmAdvancedOptions, GcStrategy } from '../../types/events';
 
@@ -82,10 +83,22 @@ const gcArgsPreview = computed(() => {
   }
 });
 
+let edits = 0;
+const writer = settingWriter(
+  { ...options.value },
+  (v) => configApi.setJvmAdvancedOptions(v),
+  (v) => {
+    const loaded = isInitialized.value;
+    isInitialized.value = false;
+    options.value = { ...v };
+    metaspaceEnabled.value = metaspaceConfigured(v);
+    isInitialized.value = loaded;
+  },
+);
+
 async function loadOptions() {
   try {
-    options.value = await configApi.getJvmAdvancedOptions();
-    metaspaceEnabled.value = metaspaceConfigured(options.value);
+    writer.load(await configApi.getJvmAdvancedOptions());
     isInitialized.value = true;
     if (showPreview.value) await refreshPreview();
   } catch (err) {
@@ -95,14 +108,13 @@ async function loadOptions() {
 
 async function saveOptions() {
   saving.value = true;
-  try {
-    await configApi.setJvmAdvancedOptions(options.value);
-    if (showPreview.value) await refreshPreview();
-  } catch (err) {
-    logError('Failed to save JVM advanced options', err, 'AdvancedSettings');
-  } finally {
-    saving.value = false;
-  }
+  const edit = edits;
+  const result = writer.save({ ...options.value }, () => edits === edit);
+  const revision = writer.revision;
+  await result;
+  if (writer.revision !== revision) return;
+  saving.value = false;
+  if (showPreview.value) await refreshPreview();
 }
 
 async function refreshPreview() {
@@ -154,6 +166,7 @@ watch(
   options,
   () => {
     if (!isInitialized.value) return;
+    edits++;
     debouncedSaveOptions.call();
   },
   { deep: true, flush: 'sync' },

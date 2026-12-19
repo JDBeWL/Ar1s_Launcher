@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n';
 import type { VVirtualScroll } from 'vuetify/components';
 import ModBrowserDialog from './ModBrowserDialog.vue';
 import { recordProjectUpdate } from '../../composables/useInstalledProjects';
+import { useGameProcesses } from '../../stores/gameProcesses';
 import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { configApi, instanceApi, modApi } from '../../services';
@@ -31,6 +32,8 @@ const emit = defineEmits<{
 const notificationStore = useNotificationStore();
 const { t } = useI18n();
 const scope = useInstanceScope(() => props.instanceName);
+const games = useGameProcesses();
+const running = computed(() => games.has(props.instanceName));
 
 const supported = computed(() => ['forge', 'neoforge', 'fabric', 'quilt'].includes(props.loader?.toLowerCase() ?? ''));
 const mods = ref<ModInfo[]>([]);
@@ -40,6 +43,12 @@ const busyFile = ref<string | null>(null);
 const deleteDialog = ref(false);
 const modToDelete = ref<ModInfo | null>(null);
 const browser = ref(false);
+watch(running, (active) => {
+  if (active) {
+    browser.value = false;
+    deleteDialog.value = false;
+  }
+});
 const updates = ref<ModUpdate[]>([]);
 const checking = ref(false);
 const updatingFile = ref<string | null>(null);
@@ -145,7 +154,7 @@ async function toggleMod(mod: ModInfo) {
   const oldFileName = mod.fileName;
   busyFile.value = mod.fileName;
   try {
-    await instanceApi.setModEnabled(task.instanceName, mod.fileName, enabled);
+    await instanceApi.setModEnabled(task.instanceName, mod.fileName, enabled, mod.target);
     if (!scope.isCurrent(task)) return;
     setModEnabledInList(mods.value, mod.fileName, enabled);
     syncUpdateFile(oldFileName, mod.fileName);
@@ -173,7 +182,7 @@ async function deleteMod() {
   const fileName = modToDelete.value.fileName;
   busyFile.value = fileName;
   try {
-    await instanceApi.deleteMod(task.instanceName, fileName);
+    await instanceApi.deleteMod(task.instanceName, fileName, modToDelete.value.target);
     if (!scope.isCurrent(task)) return;
     deleteDialog.value = false;
     modToDelete.value = null;
@@ -245,7 +254,13 @@ async function updateMod(mod: ModInfo) {
   const task = scope.begin();
   updatingFile.value = mod.fileName;
   try {
-    const result = await modApi.updateMod(task.instanceName, mod.fileName, update.versionId, update.expectedSha1);
+    const result = await modApi.updateMod(
+      task.instanceName,
+      mod.fileName,
+      update.versionId,
+      update.expectedSha1,
+      update.target,
+    );
     recordProjectUpdate('mods', task.instanceName, mod.fileName, result.installed[0]?.fileName);
     if (!scope.isCurrent(task)) return;
     syncUpdateFile(update.fileName);
@@ -297,13 +312,18 @@ async function updateAll() {
     const batchId = crypto.randomUUID();
     for (const update of pending) {
       // 切换实例后停止派发剩余更新，已提交的请求仍针对原实例。
-      if (!scope.isCurrent(task)) break;
+      if (!scope.isCurrent(task)) return;
+      if (running.value) {
+        notificationStore.warning(t('errors.backend.content_in_use'));
+        break;
+      }
       try {
         const result = await modApi.updateMod(
           task.instanceName,
           update.fileName,
           update.versionId,
           update.expectedSha1,
+          update.target,
           batchId,
         );
         recordProjectUpdate('mods', task.instanceName, update.fileName, result.installed[0]?.fileName);
@@ -312,6 +332,11 @@ async function updateAll() {
         syncUpdateFile(update.fileName);
       } catch (e) {
         if (!scope.isCurrent(task)) break;
+        if (getErrorCode(e) === 'target_changed' || getErrorCode(e) === 'content_in_use') {
+          updates.value = [];
+          notificationStore.error(t('mods.updateFailed'), getErrorMessage(e), true);
+          return;
+        }
         failed += 1;
         if (getErrorCode(e) === 'update_source_changed') syncUpdateFile(update.fileName);
         logError(`Failed to update ${update.fileName}`, e, 'ModsPanel');
@@ -321,7 +346,9 @@ async function updateAll() {
     if (!scope.isCurrent(task)) return;
 
     await loadMods();
+    if (!scope.isCurrent(task)) return;
     emit('changed');
+    if (succeeded + failed < pending.length) return;
 
     if (failed === 0) {
       notificationStore.success(t('mods.updateDone'), t('mods.updateDoneHint', { count: succeeded }, succeeded));
@@ -348,6 +375,7 @@ onMounted(() => {
 watch(
   () => props.instanceName,
   () => {
+    mods.value = [];
     changesDuringCheck.length = 0;
     updates.value = [];
     checking.value = false;
@@ -376,7 +404,7 @@ watch(
         variant="tonal"
         size="small"
         prepend-icon="mdi-plus"
-        :disabled="!supported"
+        :disabled="running || !supported"
         @click="openBrowser"
       >
         {{ t('mods.install') }}
@@ -400,7 +428,7 @@ watch(
         variant="tonal"
         size="small"
         :loading="updatingAll"
-        :disabled="busyFile !== null || updatingFile !== null"
+        :disabled="running || busyFile !== null || updatingFile !== null"
         @click="updateAll"
       >
         {{ t('mods.updateAll', { count: updatableCount }) }}
@@ -479,7 +507,7 @@ watch(
                   variant="text"
                   color="primary"
                   :loading="updatingFile === mod.fileName"
-                  :disabled="updatingAll || busyFile === mod.fileName"
+                  :disabled="running || updatingAll || busyFile === mod.fileName"
                   :aria-label="t('mods.updateAria', { name: mod.displayName })"
                   @click="updateMod(mod)"
                 >
@@ -488,7 +516,7 @@ watch(
                 <v-switch
                   :model-value="mod.enabled"
                   :loading="busyFile === mod.fileName"
-                  :disabled="busyFile === mod.fileName || isModUpdating(mod.fileName)"
+                  :disabled="running || busyFile === mod.fileName || isModUpdating(mod.fileName)"
                   :aria-label="
                     mod.enabled
                       ? t('mods.disableAria', { name: mod.displayName })
@@ -505,7 +533,7 @@ watch(
                   size="small"
                   variant="text"
                   :aria-label="t('mods.deleteAria', { name: mod.displayName })"
-                  :disabled="busyFile === mod.fileName || isModUpdating(mod.fileName)"
+                  :disabled="running || busyFile === mod.fileName || isModUpdating(mod.fileName)"
                   @click="askDeleteMod(mod)"
                 >
                   <v-icon size="18">mdi-delete-outline</v-icon>
@@ -554,7 +582,7 @@ watch(
           <v-btn
             color="error"
             :loading="busyFile === modToDelete?.fileName"
-            :disabled="modToDelete ? isModUpdating(modToDelete.fileName) : false"
+            :disabled="running || (modToDelete ? isModUpdating(modToDelete.fileName) : false)"
             @click="deleteMod"
           >
             {{ t('common.delete') }}

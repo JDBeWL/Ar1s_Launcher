@@ -30,6 +30,7 @@ vi.mock('../services', () => ({
     deleteInstance: mocks.deleteInstance,
   },
   api: {
+    config: { getGameDir: async () => 'game' },
     instance: { checkInstanceNameAvailable: mocks.validateInstanceName, createInstance: mocks.createInstance },
     version: { getVersions: async () => ({ versions: [] }), validateVersionFiles: mocks.validateVersionFiles },
     loader: { getAvailableLoaders: async () => ({}) },

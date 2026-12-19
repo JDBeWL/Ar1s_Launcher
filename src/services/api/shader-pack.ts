@@ -105,12 +105,14 @@ export const shaderPackApi = {
     fileName: string,
     versionId: string,
     expectedSha1: string,
+    target: string,
   ): Promise<InstalledShaderPack> {
     return invokeLong<InstalledShaderPack>('update_modrinth_shader_pack', {
       instanceName,
       fileName,
       versionId,
       expectedSha1,
+      target,
     });
   },
 };

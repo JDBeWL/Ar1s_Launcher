@@ -110,10 +110,10 @@ impl ModpackInstaller {
         let _session = INSTALL.start()?;
         validate_new_instance_name(&options.instance_name)?;
 
-        let config = config::load_config()?;
+        let config = config::for_game_dir(Some(&options.install_path))?;
         let targets = build_targets(&config, &options.instance_name)?;
         let _install_lock = acquire_install_lock(&targets).await?;
-        ensure_instance_free(&targets, &options.instance_name)?;
+        ensure_instance_free(&targets, &options.instance_name).await?;
 
         let result = async {
             let plan = self
@@ -143,10 +143,10 @@ impl ModpackInstaller {
         let _session = INSTALL.start()?;
         validate_new_instance_name(&options.instance_name)?;
 
-        let config = config::load_config()?;
+        let config = config::for_game_dir(Some(&options.install_path))?;
         let targets = build_targets(&config, &options.instance_name)?;
         let _install_lock = acquire_install_lock(&targets).await?;
-        ensure_instance_free(&targets, &options.instance_name)?;
+        ensure_instance_free(&targets, &options.instance_name).await?;
 
         let result = async {
             let (plan, manual) = self.prepare_cf_plan(&options, &targets, window).await?;
@@ -185,10 +185,10 @@ impl ModpackInstaller {
         let archive_path = PathBuf::from(&options.file_path);
         validate_local_archive(&archive_path)?;
 
-        let config = config::load_config()?;
+        let config = config::for_game_dir(options.expected_game_dir.as_deref())?;
         let targets = build_targets(&config, &options.instance_name)?;
         let _install_lock = acquire_install_lock(&targets).await?;
-        ensure_instance_free(&targets, &options.instance_name)?;
+        ensure_instance_free(&targets, &options.instance_name).await?;
 
         let result = async {
             let file_stem = file_stem_of(&archive_path);

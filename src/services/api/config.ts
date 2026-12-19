@@ -29,7 +29,7 @@ export const configApi = {
   },
 
   async getGameDir(): Promise<string> {
-    return dedupedInvoke<string>('get_game_dir');
+    return invokeCommand<string>('get_game_dir');
   },
 
   async setGameDir(path: string): Promise<void> {

@@ -1,6 +1,6 @@
 //! 创建原版或带加载器的实例，区分默认原版目录和独立命名的实例。
 
-use super::{acquire_instance_lock, get_dirs};
+use super::acquire_instance_lock;
 use crate::errors::LauncherError;
 use crate::services::{
     config, download,
@@ -29,6 +29,7 @@ pub async fn create_instance(
     new_instance_name: String,
     base_version_id: String,
     loader: Option<LoaderType>,
+    expected_game_dir: Option<&str>,
     window: &Window,
 ) -> Result<(), LauncherError> {
     validate_new_instance_name(&new_instance_name)?;
@@ -36,7 +37,9 @@ pub async fn create_instance(
         return Err(LauncherError::Custom("加载器实例不能与基础版本同名".into()));
     }
 
-    let (game_dir, versions_dir) = get_dirs()?;
+    let config = config::for_game_dir(expected_game_dir)?;
+    let game_dir = std::path::PathBuf::from(&config.game_dir);
+    let versions_dir = game_dir.join("versions");
     file_utils::validate_java_root(&game_dir)?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
     let vanilla_default = loader.is_none() && new_instance_name == base_version_id;
@@ -58,6 +61,7 @@ pub async fn create_instance(
         );
     };
 
+    super::recover_interrupted(&game_dir, &dest_dir, &new_instance_name).await?;
     if dest_dir.try_exists()?
         && !(loader.is_none()
             && source_dir == dest_dir
@@ -74,7 +78,6 @@ pub async fn create_instance(
 
     // 先核实版本 JSON 和客户端 JAR，完整的原版库与资源由创建后的校验流程补齐。
     send_progress(10, "准备基础版本核心...", true);
-    let config = config::load_config()?;
     if vanilla_default {
         download::ensure_version_core(
             &game_dir,
@@ -153,6 +156,9 @@ pub async fn create_instance(
         }
     }
 
+    if !vanilla_default && let Err(e) = super::save_profile_backup(&dest_dir, &new_instance_name) {
+        warn!("无法保存实例版本配置备份：{e}");
+    }
     send_progress(100, "实例创建完成！", false);
 
     if let Ok(game_dir_str) = config::get_game_dir() {

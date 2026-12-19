@@ -212,14 +212,16 @@ it('异步配置返回时保留正在拖动的饱和度', async () => {
   expect(configApi.saveConfigKey).not.toHaveBeenCalled();
 });
 
-it('写入失败保留界面选择，重试成功后才更新缓存', async () => {
+it('写入失败回退界面选择，重试成功后才更新缓存', async () => {
   const store = useThemeStore();
   const write = vi.mocked(configApi.saveConfigKey).mockRejectedValueOnce(new Error('disk full'));
+  const initial = store.seed;
   await store.selectPalette('#ABCDEF');
   expect(store.saveFailed).toBe(true);
-  expect(store.seed).toBe('#ABCDEF');
+  expect(store.seed).toBe(initial);
   expect(localStorage.getItem('themePalette')).toBeNull();
   await store.retrySave();
+  expect(store.seed).toBe('#ABCDEF');
   expect(write).toHaveBeenCalledTimes(2);
   expect(write).toHaveBeenLastCalledWith('themePalette', '#ABCDEF');
   expect(store.saveFailed).toBe(false);

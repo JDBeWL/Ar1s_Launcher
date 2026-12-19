@@ -12,6 +12,7 @@ vi.mock('vue-router', () => ({
 }));
 
 const services = vi.hoisted(() => ({
+  configApi: { getGameDir: async () => 'game' },
   modpackApi: {
     getModrinthModpackVersions: vi.fn(),
     previewLocalModpack: vi.fn(),
@@ -108,11 +109,11 @@ describe('InstallModpackView', () => {
         modpack_id: 'proj-1',
         version_id: 'forge-1',
         instance_name: 'Integrated Pack',
-        install_path: '',
+        install_path: 'game',
       },
       expect.any(String),
     );
-    expect(services.versionApi.validateVersionFiles).toHaveBeenCalledWith('Integrated Pack');
+    expect(services.versionApi.validateVersionFiles).toHaveBeenCalledWith('Integrated Pack', undefined, 'game');
     expect(router.push).toHaveBeenCalledWith({ name: 'instance-detail', params: { name: 'Integrated Pack' } });
   });
 
@@ -201,13 +202,13 @@ describe('InstallModpackView', () => {
         .trigger('click');
     await check();
     await settle();
-    expect(services.instanceApi.checkManualDownloads).toHaveBeenCalledWith('Sky', {});
+    expect(services.instanceApi.checkManualDownloads).toHaveBeenCalledWith('Sky', {}, 'game');
     expect(services.versionApi.validateVersionFiles).not.toHaveBeenCalled();
     expect(w.text()).toContain('demo.jar');
     expect(router.push).not.toHaveBeenCalled();
     await check();
     await settle();
-    expect(services.versionApi.validateVersionFiles).toHaveBeenCalledWith('Sky');
+    expect(services.versionApi.validateVersionFiles).toHaveBeenCalledWith('Sky', undefined, 'game');
     expect(router.push).toHaveBeenCalledWith({ name: 'instance-detail', params: { name: 'Sky' } });
     w.unmount();
   });
@@ -303,6 +304,7 @@ describe('InstallModpackView', () => {
       {
         filePath: 'D:/packs/demo.mrpack',
         instanceName: 'Demo Pack',
+        expectedGameDir: 'game',
       },
       expect.any(String),
     );

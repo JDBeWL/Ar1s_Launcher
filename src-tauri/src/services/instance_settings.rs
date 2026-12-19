@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::errors::LauncherError;
 use crate::models::InstanceSettings;
-use crate::services::config;
+use crate::services::{config, instance};
 use crate::utils::file_utils;
 
 pub const SETTINGS_FILE_NAME: &str = "instance-settings.json";
@@ -24,11 +24,41 @@ pub fn load(instance_name: &str) -> Result<InstanceSettings, LauncherError> {
     read_from_instance_dir(&dir)
 }
 
+pub fn load_draft(
+    instance_name: &str,
+) -> Result<instance::Targeted<InstanceSettings>, LauncherError> {
+    load_draft_for(instance_name, None)
+}
+
+pub(crate) fn load_draft_for(
+    instance_name: &str,
+    expected_game_dir: Option<&str>,
+) -> Result<instance::Targeted<InstanceSettings>, LauncherError> {
+    let config = config::for_game_dir(expected_game_dir)?;
+    let dir =
+        file_utils::instance_dir(&Path::new(&config.game_dir).join("versions"), instance_name)?;
+    Ok(instance::Targeted {
+        target: instance::directory_target(&dir)?,
+        value: read_from_instance_dir(&dir)?,
+    })
+}
+
 /// 规范化并校验完整设置后替换实例配置文件。校验失败时保留原文件。
-pub fn save(instance_name: &str, settings: InstanceSettings) -> Result<(), LauncherError> {
+pub async fn save(
+    instance_name: &str,
+    settings: InstanceSettings,
+    target: &str,
+) -> Result<(), LauncherError> {
     let settings = settings.normalized();
     settings.validate()?;
-    let dir = instance_dir(instance_name)?;
+    let game = PathBuf::from(&config::load_config()?.game_dir);
+    let _lock = instance::acquire_instance_lock(&game).await?;
+    let current = config::reload_config_from_disk()?;
+    instance::check_target(&current.game_dir, &game.to_string_lossy())?;
+    let dir = file_utils::instance_dir(&game.join("versions"), instance_name)?;
+    let _run = instance::acquire_run_lock(&game, instance_name).await?;
+    instance::check_target(&instance::directory_target(&dir)?, target)?;
+    instance::ensure_installed(&dir)?;
     write_to_instance_dir(&dir, &settings)
 }
 
@@ -69,7 +99,6 @@ pub(crate) fn write_to_instance_dir(
     dir: &Path,
     settings: &InstanceSettings,
 ) -> Result<(), LauncherError> {
-    fs::create_dir_all(dir)?;
     let path = dir.join(SETTINGS_FILE_NAME);
     let json = serde_json::to_string_pretty(settings)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;

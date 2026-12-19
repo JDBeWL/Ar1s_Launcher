@@ -135,6 +135,8 @@ export const useThemeStore = defineStore('theme', () => {
   async function load() {
     const start = sequence;
     const initialOptions = options.value;
+    // 配置读取必须排在此前的主题写入之后。
+    await pending;
     try {
       const [storedMode, storedPalette, storedOptions] = await Promise.all(
         ['themeMode', 'themePalette', 'themeOptions'].map((key) => configApi.loadConfigKey(key)),
@@ -149,8 +151,11 @@ export const useThemeStore = defineStore('theme', () => {
         const stored = readOptions(storedOptions);
         // 拖动期间只预览饱和度，其他选项仍从磁盘加载。缓存只记录已持久化的值。
         options.value = options.value === initialOptions ? stored : { ...stored, saturation: options.value.saturation };
+        saved.set('themeOptions', JSON.stringify(stored));
         localStorage.setItem('themeOptions', JSON.stringify(stored));
       }
+      if ((latest.get('themeMode') ?? 0) <= start) saved.set('themeMode', mode.value);
+      if ((latest.get('themePalette') ?? 0) <= start) saved.set('themePalette', palette.value);
       if ((latest.get('themeMode') ?? 0) <= start) localStorage.setItem('theme', mode.value);
       if ((latest.get('themePalette') ?? 0) <= start) localStorage.setItem('themePalette', palette.value);
     } catch (err) {
@@ -159,6 +164,16 @@ export const useThemeStore = defineStore('theme', () => {
   }
 
   // 串行写入，避免快速切换时较早的请求最后落盘。
+  const saved = new Map([
+    ['themeMode', mode.value],
+    ['themePalette', palette.value],
+    ['themeOptions', JSON.stringify(options.value)],
+  ]);
+  function apply(key: string, value: string) {
+    if (key === 'themeMode' && (value === 'light' || value === 'dark')) mode.value = value;
+    if (key === 'themePalette') palette.value = value;
+    if (key === 'themeOptions') options.value = readOptions(value);
+  }
   const failed = ref(new Map<string, string>());
   const saveFailed = computed(() => failed.value.size > 0);
   const latest = new Map<string, number>();
@@ -171,6 +186,7 @@ export const useThemeStore = defineStore('theme', () => {
     pending = pending
       .then(() => configApi.saveConfigKey(key, value))
       .then(() => {
+        saved.set(key, value);
         if (latest.get(key) === id) failed.value.delete(key);
         try {
           localStorage.setItem(key === 'themeMode' ? 'theme' : key, value);
@@ -180,14 +196,20 @@ export const useThemeStore = defineStore('theme', () => {
         return undefined;
       })
       .catch((err) => {
-        if (latest.get(key) === id) failed.value.set(key, value);
+        if (latest.get(key) === id) {
+          failed.value.set(key, value);
+          apply(key, saved.get(key)!);
+        }
         logError('Failed to save theme settings', err, 'ThemeStore');
       });
     return pending;
   }
 
   function retrySave() {
-    for (const [key, value] of failed.value) save(key, value);
+    for (const [key, value] of failed.value) {
+      apply(key, value);
+      save(key, value);
+    }
     return pending;
   }
 

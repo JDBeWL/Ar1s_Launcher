@@ -179,10 +179,11 @@ pub(super) async fn install(
     run_bounded(missing, context.concurrency, download_mod_file).await?;
 
     let lock = instance::acquire_instance_lock(&context.game_dir).await?;
+    let run = instance::lock_content(&context.game_dir, instance_name, &context.mods_dir).await?;
     context.check_target(instance_name)?;
     let mods_dir = context.mods_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let _lock = lock;
+        let _locks = (lock, run);
         let pending = missing_jobs(&jobs, staging.path())?;
         commit(&mods_dir, &pending)?;
         Ok(pending

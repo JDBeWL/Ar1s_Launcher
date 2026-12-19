@@ -33,6 +33,7 @@ pub async fn download_version(
     owner: Option<DownloadOwner>,
     java_path: Option<String>,
     operation_id: Option<String>,
+    expected_game_dir: Option<String>,
 ) -> Result<(), LauncherError> {
     let (flag, listener) = match owner.unwrap_or_default() {
         DownloadOwner::Queue => {
@@ -60,7 +61,14 @@ pub async fn download_version(
         &window,
         source,
         operation_id,
-        download::process_and_download_version(java_path, version_id, mirror, &window, flag),
+        download::process_and_download_version(
+            java_path,
+            expected_game_dir,
+            version_id,
+            mirror,
+            &window,
+            flag,
+        ),
     )
     .await;
     if let Some(id) = listener {

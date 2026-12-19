@@ -2,13 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, reactive } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from 'vue-i18n';
+import { useGameProcesses } from '../../stores/gameProcesses';
 import { useInstanceScope } from '../../composables/useInstanceScope';
 import { useInstanceWrites } from '../../stores/instanceWrites';
 import { watchDebounced } from '../../composables/useDebounce';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useSettingsStore } from '../../stores/settings';
 import { configApi, instanceApi, javaApi } from '../../services';
-import type { GameConfig, InstanceSettings } from '../../types/events';
+import type { GameConfig, InstanceDraft } from '../../types/events';
 import { getErrorMessage } from '../../utils/format';
 import { logError } from '../../utils/logger';
 
@@ -21,12 +22,14 @@ const { t } = useI18n();
 const notificationStore = useNotificationStore();
 const settingsStore = useSettingsStore();
 const scope = useInstanceScope(() => props.instanceName);
+const games = useGameProcesses();
+const running = computed(() => games.has(props.instanceName));
 
 const loading = ref(true);
 const loadFailed = ref(false);
 let detach: (() => void) | undefined;
 const writes = useInstanceWrites();
-const settings = ref<InstanceSettings>(emptySettings());
+const settings = ref<InstanceDraft>(emptySettings());
 const globalConfig = ref<GameConfig | null>(null);
 const javaPaths = ref<string[]>([]);
 const javaVersions = ref<Record<string, string>>({});
@@ -39,8 +42,8 @@ const windowPresets = [
   { width: 1920, height: 1080, label: '1920 × 1080' },
 ];
 
-function emptySettings(): InstanceSettings {
-  return { javaPath: null, memoryMb: null, jvmExtraArgs: null, windowWidth: null, windowHeight: null };
+function emptySettings(): InstanceDraft {
+  return { target: '', javaPath: null, memoryMb: null, jvmExtraArgs: null, windowWidth: null, windowHeight: null };
 }
 
 const followJava = computed({
@@ -191,8 +194,11 @@ async function load() {
     }
     if (!scope.isCurrent(task)) return;
     // 将同一个响应式草稿交给启动弹窗，避免固定 Java 后被面板中的旧值覆盖。
-    const draft = instanceApi.getInstanceSettings(task.instanceName).then((value) => reactive(value));
-    detach = writes.attach(task.instanceName, draft);
+    const draft = instanceApi.getInstanceSettings(task.instanceName).then((value) => {
+      const stored = reactive(value);
+      if (scope.isCurrent(task) && !loadFailed.value) detach = writes.attach(stored);
+      return stored;
+    });
     const [stored, config] = await Promise.all([draft, configApi.getConfig(), settingsStore.loadSystemMemory()]);
     if (!scope.isCurrent(task)) return;
 
@@ -332,7 +338,7 @@ watch(
 <template>
   <v-btn v-if="loadFailed" variant="tonal" @click="load">{{ t('common.retry') }}</v-btn>
   <v-progress-linear v-else-if="loading" indeterminate />
-  <div v-else class="settings-group mb-4">
+  <div v-else class="settings-group mb-4" :inert="running">
     <v-card variant="tonal" color="primary" class="mb-3 pa-4">
       <div class="d-flex flex-wrap justify-space-between ga-2 mb-2">
         <strong>{{ t('instanceDetail.instanceSettings.preview') }}</strong>
