@@ -1,9 +1,12 @@
+/**
+ * 搜索结果的安装状态
+ * 按实例和资源类型缓存项目与文件名的映射，刷新时以本地文件列表为准。
+ */
 import { ref, watch } from 'vue';
 
 type Kind = 'mods' | 'resourcepacks' | 'shaderpacks';
 type Files = { fileName: string }[];
 
-// 搜索结果只有项目标识，安装结果才知道实际文件名。只在本地列表还能找到文件时显示已安装。
 function records(kind: Kind, instance: string) {
   const key = `installed:${kind}:${instance}`;
   const files = new Map<string, string>();
@@ -26,6 +29,7 @@ function records(kind: Kind, instance: string) {
   };
 }
 
+// 禁用模组只会改变扩展名，仍应匹配原项目的安装记录。
 function baseName(name: string) {
   return name.replace(/\.jar\.disabled$/, '.jar');
 }

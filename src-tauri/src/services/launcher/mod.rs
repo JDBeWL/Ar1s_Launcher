@@ -1,6 +1,6 @@
-//! Minecraft 启动流程模块
+//! Minecraft 实例启动流程。
 //!
-//! 串起 token 刷新、隔离目录、natives 解压、classpath、参数拼装、Java 匹配与进程监控
+//! 根据账户、实例设置和版本元数据构建启动环境，在创建 JVM 进程后将运行锁移交给监控线程。
 
 mod arguments;
 mod classpath;
@@ -117,6 +117,13 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// 准备并启动游戏进程，不等待游戏窗口就绪或进程退出。
+///
+/// 启动后通过 `minecraft-process` 报告状态。写入最近启动记录失败只记录警告。
+///
+/// # Errors
+///
+/// 身份验证、实例加锁、运行环境准备或进程创建失败时返回错误。
 pub async fn launch_minecraft(
     options: LaunchOptions,
     window: tauri::Window,
@@ -168,7 +175,7 @@ pub async fn launch_minecraft(
     info!("[Launch] 认证完成 +{}ms", started.elapsed().as_millis());
     let config = (*load_config()?).clone();
     let effective = overrides::resolve_overrides(&config, &options);
-    // 实例设置或本次临时指定的 Java 是用户的明确选择，后续闸门不能再替他换掉
+    // 记录选择来源，区别用户显式指定的 JVM 和自动匹配或全局配置提供的候选。
     let explicit_java = effective.java_path.is_some();
 
     let game_dir = java::resolve_game_dir(&config.game_dir);
@@ -200,7 +207,7 @@ pub async fn launch_minecraft(
     emit("log-debug", format!("尝试启动版本: {}", options.version));
     emit("log-debug", format!("游戏目录: {}", game_dir.display()));
 
-    // 版本 JSON 要沿 inheritsFrom 递归读盘解析，是纯同步活
+    // 递归解析父版本会同步读取多个文件，交由阻塞线程池执行。
     let legacy_root = isolation::content_root_of(&config, &game_dir, &version_dir);
     let (version_json, loader_warning) = {
         let game_dir_clone = game_dir.clone();
@@ -248,7 +255,7 @@ pub async fn launch_minecraft(
             ),
         );
 
-        // 关掉隔离后实例目录里的内容不会再生效，明确指出来，免得以为模组丢了
+        // 关闭隔离后游戏改用共享目录，实例目录中仍存在的模组不会被加载。
         let stale_mods = version_dir.join("mods");
         let stale_count = java_requirement::list_mod_files(&stale_mods).len();
         if stale_count > 0 {
@@ -280,7 +287,7 @@ pub async fn launch_minecraft(
     }
 
     info!("[Launch] 版本配置完成 +{}ms", started.elapsed().as_millis());
-    // 判据要打开 mods 下每个 jar 抽样读 class 版本，大型实例是秒级纯同步读盘
+    // 兼容性分析需要从多个模组 JAR 中采样 class 版本，避免阻塞异步执行线程。
     let (profile, version_json) = {
         let version = options.version.clone();
         let game_dir = game_dir.clone();
@@ -305,7 +312,7 @@ pub async fn launch_minecraft(
             .to_string_lossy()
             .into_owned()
     } else if config.auto_match_java {
-        // 候选装配可能触发全盘扫描 + 起 JVM 子进程探测（冷缓存时秒级），不能占着 async worker
+        // 缓存未命中时，收集候选需要扫描安装目录并启动 JVM 探测进程。
         let profile_for_match = profile.clone();
         let matched =
             tokio::task::spawn_blocking(move || java::auto_match_java(&profile_for_match))
@@ -331,7 +338,6 @@ pub async fn launch_minecraft(
         java::resolve_java_path(&config)?
     };
 
-    // 单次 JVM 子进程探测，冷缓存约几百毫秒，进阻塞池
     let java_path_for_detect = java_path.clone();
     let probe = tokio::task::spawn_blocking(move || {
         crate::services::java::probe_java(&java_path_for_detect)
@@ -341,8 +347,7 @@ pub async fn launch_minecraft(
 
     let mut java_version = probe.as_ref().and_then(|p| p.version);
     let mut java_arch = probe.map_or(java::JavaArch::Unknown, |p| p.arch);
-    // 三条分支选出来的 Java 都要过同一道判据；版本 JSON 读不到时不硬拦。
-    // 显式指定的 Java 只警告不自动换：用户知道这份能跑，闸门替他换掉等于设置没生效
+    // 仅在实例需求和 JVM 版本均已确定时检查兼容性。临时指定或实例固定的 JVM 只提示风险。
     if profile.resolved
         && let Some(ver) = java_version
         && !java_requirement::java_allowed(&profile.requirement, ver)
@@ -373,7 +378,6 @@ pub async fn launch_minecraft(
                 options.force_java_mismatch,
                 &candidates,
             ) {
-                // 用户已经在弹窗里点过“仍用当前 Java”：这里再替他换一份，等于那个选项没生效
                 java::JavaGate::KeepCurrent(report) => {
                     emit(
                         "log-warning",
@@ -472,7 +476,7 @@ pub async fn launch_minecraft(
         &window,
     );
 
-    // classpath 要为每个库 stat 一次，LaunchWrapper 预检还会整树递归找 jar，同样是同步活
+    // 旧版 LaunchWrapper 可能递归查找依赖，类路径预检在阻塞线程池执行。
     let prepare_classpath = async {
         let version_json = version_json.clone();
         let libraries_base_dir = libraries_base_dir.clone();
@@ -532,7 +536,7 @@ pub async fn launch_minecraft(
     options.window_width = effective.window_width;
     options.window_height = effective.window_height;
 
-    // build_arguments 会打开多个 jar 判 F3 实现、读 classpath 文件，也是同步活
+    // 构造参数时需读取客户端 JAR，识别调试界面的版本显示方式。
     let (jvm_args, game_args_vec) = {
         let version_json = version_json.clone();
         let config = config.clone();
@@ -654,7 +658,7 @@ pub async fn launch_minecraft(
     final_args.push(main_class.to_string());
     final_args.extend(game_args_vec);
 
-    // 版本 JSON 的 has_custom_resolution 规则可能已注入 --width/--height；Forge 只取第一个 --width，重复传参会让用户设置被占位符挤掉
+    // Forge 使用首次出现的窗口尺寸参数，版本规则已注入的参数不能重复追加。
     let has_arg = |flag: &str| final_args.iter().any(|a| a == flag);
     let width_present = has_arg("--width");
     let height_present = has_arg("--height");

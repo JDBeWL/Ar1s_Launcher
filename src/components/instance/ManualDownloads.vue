@@ -14,8 +14,10 @@ const { t } = useI18n();
 const notifications = useNotificationStore();
 const checking = ref(false);
 const remaining = ref(false);
+// 缺少真实文件名时用下载页 URL 标识待办，列表复查后下标可能发生变化。
 const fileNames = ref<Record<string, string>>({});
 
+/** 由后端核验并更新实例元数据，`checked` 仅向父组件报告剩余待办。 */
 async function recheck() {
   if (checking.value) return;
   checking.value = true;

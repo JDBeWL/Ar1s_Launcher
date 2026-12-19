@@ -508,6 +508,10 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 在线整合包安装与本地导入共用此页面。
+ * 实例创建后如有手动下载待办，需先复查文件，再进入安装后的版本校验与补齐流程。
+ */
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -577,7 +581,7 @@ const missingFileCount = ref(0);
 const completingFiles = ref(false);
 const completionError = ref<string | null>(null);
 const awaitingPostInstall = ref(false);
-/** CurseForge 受限文件清单：安装本体已完成，但这些文件要用户手动下载后放进 mods */
+/** 已写入实例元数据的手动下载待办，用户稍后仍可在实例详情页复查。 */
 const manualDownloads = ref<CfManualFile[]>([]);
 
 const instanceNameError = ref<string | null>(null);
@@ -586,9 +590,7 @@ const checkingInstanceName = ref(false);
 let instanceNameCheckTimeout: ReturnType<typeof setTimeout> | null = null;
 
 const activeFiles = computed(() => fileProgress.value?.files ?? []);
-// 模组下载与游戏核心并行：模组进度走 55..74，加载器不确定态在 74，核心下载的
-// download-progress 事件另行显示。两段并行期间同时展示文件列表与核心进度，
-// 都完成后再由后端推到 90
+// 核心与清单文件并行下载，两个视图共享阶段区间，但分别消费各自的进度事件。
 const filesStage = computed(
   () => installing.value && installProgress.value.progress >= 55 && installProgress.value.progress < 90,
 );
@@ -620,6 +622,7 @@ const etaText = computed(() => {
 
 const installSubscriptions = useMultiEventSubscription();
 installSubscriptions.add<InstallProgressPayload>('modpack-install-progress', (event) => {
+  // 后端安装完成后仍有文件复查和补齐步骤，先为这些步骤保留最后一段进度。
   installProgress.value = { ...event.payload, progress: Math.min(95, event.payload.progress) };
 });
 installSubscriptions.add<ModpackFilesProgress>('modpack-file-progress', (event) => {
@@ -667,7 +670,7 @@ watch(instanceName, (newName) => {
   }, 300);
 });
 
-// 每次发起校验递增：慢的旧校验后到时不得覆盖新结论、也不得提前解除安装按钮的禁用
+// 仅最近一次异步校验可以更新错误提示和安装按钮的禁用状态。
 let instanceNameCheckSeq = 0;
 
 async function checkInstanceName(name: string) {
@@ -859,7 +862,7 @@ async function install() {
   manualDownloads.value = [];
 
   try {
-    // 订阅失败也要走 catch/finally，别让 installing 一直停在任务中
+    // 先订阅再启动安装以接收首个进度事件。订阅失败时也要执行下方的状态清理。
     operationId = crypto.randomUUID();
     await installSubscriptions.subscribeAll();
     if (isLocal.value) {
@@ -878,7 +881,6 @@ async function install() {
         instance_name: effectiveInstanceName.value,
         install_path: '',
       };
-      // CF 安装返回受限文件清单；Modrinth 安装没有返回值
       manualDownloads.value = isCurseforge ? await curseforgeApi.installModpack(installOptions, operationId) : [];
       if (!isCurseforge) {
         await modpackApi.installModrinthModpack(installOptions, operationId);
@@ -901,6 +903,7 @@ async function install() {
     }
   } finally {
     cancelling.value = false;
+    // 手动下载和后台补齐会延续到安装命令返回之后，期间仍需保留面板与事件订阅。
     if (!awaitingPostInstall.value && manualDownloads.value.length === 0) {
       installSubscriptions.unsubscribeAll();
       installing.value = false;
@@ -944,7 +947,7 @@ async function runPostInstall() {
     return;
   }
 
-  // 默认直接补齐缺失的原版文件，不再让用户确认
+  // 补齐任务异步继续，须在返回安装流程前标记为等待状态。
   awaitingPostInstall.value = true;
   void completeMissingFiles();
 }

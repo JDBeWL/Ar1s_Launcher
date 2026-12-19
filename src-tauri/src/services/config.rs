@@ -1,9 +1,7 @@
-//! 配置文件读写模块
+//! 启动器配置的读取、迁移与持久化。
 //!
-//! 绿色版布局：配置固定放在 exe 同级目录。所有读改写走跨进程文件锁，读取用 mtime/长度
-//! 失效缓存，写入走临时文件 rename，解析失败时备份 .bak 再重建默认配置。
-//! token 与其余设置同存 ar1s.json，所以落盘前要收紧权限（Unix 0600、Windows 收紧 DACL）；
-//! 旧版本的 credentials.json 在第一次读取时并入配置，写回成功后删除。
+//! `ar1s.json` 同时保存设置和登录凭据。读取可复用进程内快照，增量更新在跨进程锁内
+//! 重新读取磁盘内容。配置无法解析时先备份原文件，再生成默认配置。
 
 use serde::Deserialize;
 use std::fs;
@@ -23,12 +21,10 @@ static CONFIG_CACHE: std::sync::LazyLock<RwLock<Option<CachedConfig>>> =
 
 static CONFIG_MUTATION_LOCK: Mutex<()> = Mutex::new(());
 
-/// 上次真正 stat 配置文件的时间：`load_config()` 调用极密（遍历实例与资源包时每个都要问一次），
-/// 每次 `fs::metadata` 是纯浪费；不检查又会读到另一个实例刚写进去的旧值。
-/// 折中：最多每 [`STAMP_TTL`] 真 stat 一次，期间的变化最晚 500ms 后被看到
+/// 批量扫描实例时会反复读取配置，在 `STAMP_TTL` 内复用文件元数据以减少系统调用。
 static LAST_STAMP_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
-/// 上一次 stat 的结果，TTL 内直接复用
+/// 上一次检查得到的文件长度与修改时间。
 static LAST_STAMP: std::sync::Mutex<Option<FileStamp>> = std::sync::Mutex::new(None);
 
 const STAMP_TTL: Duration = Duration::from_millis(500);
@@ -139,8 +135,7 @@ fn current_cache_stamp() -> FileStamp {
     stamp
 }
 
-/// 写完配置后必须让下一次 `load_config` 立刻看到新内容，
-/// 否则会命中 TTL 内缓存的旧 stamp，读回旧配置
+/// 本进程写入后立即使旧文件标记失效，避免新快照继续关联旧标记。
 fn invalidate_stamp_cache() {
     *LAST_STAMP_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *LAST_STAMP.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -232,6 +227,9 @@ pub fn set_saved_uuid(uuid: String) -> Result<(), LauncherError> {
     set_config_value(|config| config.uuid = Some(uuid))
 }
 
+/// 返回可共享的配置快照。其他进程的写入可能要到元数据缓存过期后才能被观察到。
+///
+/// 首次读取、格式迁移或损坏恢复可能写入磁盘。需要基于最新值修改配置时使用 `update_config`。
 pub fn load_config() -> Result<Arc<GameConfig>, LauncherError> {
     let stamp = current_cache_stamp();
     if let Some(config) = with_read_lock(|cache| {
@@ -304,7 +302,7 @@ fn load_legacy_credentials(path: &Path) -> Option<LegacyCredentials> {
     }
 }
 
-/// 把旧凭据文件里的 token 并进配置；返回是否需要写回（写回成功后旧文件会被删除）
+/// 仅在当前配置缺少令牌时合并旧凭据，返回值表示是否需要写回配置。
 fn merge_legacy_credentials_from(path: &Path, config: &mut GameConfig) -> bool {
     let Some(legacy) = load_legacy_credentials(path) else {
         return false;
@@ -473,13 +471,13 @@ fn create_default_config(root: &Path, is_first_run: bool) -> Result<GameConfig, 
 
 use crate::services::java::auto_detect_java;
 
-/// 全量保存配置快照；登录/登出等 token 变更也走 update_config
+/// 保存完整配置快照，优先保留磁盘上已有的令牌。
+/// 登录、刷新和登出应通过 `update_config` 更新凭据，以免与其他进程的写入冲突。
 pub fn save_config(config: &GameConfig) -> Result<(), LauncherError> {
     let _guard = lock_config()?;
     let _file_lock = file_lock::acquire(&config_lock_path(), CONFIG_LOCK_TIMEOUT)?;
 
-    // token 和设置同处一个文件，全量写回会把调用方手里可能过期的 token 盖回去：
-    // 锁内重读一次，磁盘上已经有 token 就以磁盘为准（真正改 token 的登录/登出走 update_config）
+    // 获取锁之前，另一进程可能已刷新令牌。锁内重新读取可避免旧快照覆盖新凭据。
     let mut config = config.clone();
     if let Some(current) = read_tokens_from_disk()
         && has_tokens(&current)
@@ -498,7 +496,7 @@ pub fn save_config(config: &GameConfig) -> Result<(), LauncherError> {
     Ok(())
 }
 
-/// 只取磁盘上已有的 token；文件不存在或损坏时返回 None，不触发默认配置的构造
+/// 直接读取已有配置供凭据合并。文件不可用时返回 `None`，避免在持锁期间触发配置初始化。
 fn read_tokens_from_disk() -> Option<GameConfig> {
     read_tokens_from_disk_at(storage())
 }
@@ -508,7 +506,10 @@ fn read_tokens_from_disk_at(root: &Path) -> Option<GameConfig> {
     serde_json::from_str::<GameConfig>(&content).ok()
 }
 
-/// 所有读改写都走这里：跨进程锁 + 重读磁盘，避免两个实例用旧快照互相覆盖
+/// 在进程内互斥锁和跨进程文件锁保护下重新读取配置，应用 `update` 后保存。
+///
+/// 闭包在持锁期间执行，不可重入配置写入接口。闭包返回错误时放弃本次修改，
+/// 写入成功后才更新缓存并返回闭包的结果。
 pub fn update_config<F, R>(update: F) -> Result<R, LauncherError>
 where
     F: FnOnce(&mut GameConfig) -> Result<R, LauncherError>,
@@ -525,9 +526,7 @@ where
     Ok(result)
 }
 
-/// update_config 的异步版：跨进程文件锁最多轮询 3 秒，加上整文件重读、全量写回与
-/// 权限收紧全是阻塞操作，async 上下文（启动、登录、刷新 token 等）必须走这里，
-/// 别占住 tokio worker。同步命令（已在主线程/阻塞池上的）仍用 update_config
+/// 在阻塞线程池中执行 `update_config`，避免等待文件锁和同步读写占用异步工作线程。
 pub async fn update_config_async<F, R>(update: F) -> Result<R, LauncherError>
 where
     F: FnOnce(&mut GameConfig) -> Result<R, LauncherError> + Send + 'static,
@@ -542,7 +541,7 @@ fn has_tokens(config: &GameConfig) -> bool {
     config.ms_access_token.is_some() || config.ms_refresh_token.is_some()
 }
 
-/// 诊断包里的配置快照：token、账户标识与代理 URL 都不能带出去
+/// 生成诊断包专用副本，移除令牌、账户标识、皮肤地址与实例游玩记录，并遮蔽代理地址。
 pub(crate) fn config_for_diagnostics(config: &GameConfig) -> GameConfig {
     let mut snapshot = config.clone();
     snapshot.ms_access_token = None;
@@ -564,7 +563,7 @@ fn save_config_internal(config: &GameConfig) -> Result<(), LauncherError> {
     save_config_to(storage(), config)
 }
 
-/// 写配置并收紧权限；写完顺手删掉已经合并过的旧凭据文件
+/// 通过同目录临时文件替换配置，提交成功后再尝试清理旧凭据。
 fn save_config_to(root: &Path, config: &GameConfig) -> Result<(), LauncherError> {
     let config_path = root.join("ar1s.json");
     let dir = config_path
@@ -584,12 +583,12 @@ fn save_config_to(root: &Path, config: &GameConfig) -> Result<(), LauncherError>
     });
     let json = serde_json::to_string_pretty(config)?;
 
-    // 直接覆写会在崩溃时留下截断的 ar1s.json，先写临时文件再 rename
+    // 临时文件与目标位于同一文件系统，写入中断时可保留原配置。
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(json.as_bytes())?;
     tmp.flush()?;
 
-    // 文件里有 token，权限在 rename 之前设好，避免落盘瞬间是可读的
+    // 在替换目标文件前尝试限制临时文件权限，避免新配置沿用宽松的默认权限。
     if let Err(e) = crate::utils::secure_file::set_owner_only(tmp.path()) {
         log::warn!("设置配置文件权限失败: {}", e);
     }
@@ -597,7 +596,7 @@ fn save_config_to(root: &Path, config: &GameConfig) -> Result<(), LauncherError>
     tmp.persist(&config_path).map_err(|e| e.error)?;
     crate::utils::secure_file::restrict_to_current_user(&config_path);
 
-    // 旧的凭据文件已经并进配置，写完再删，失败也不影响本次启动
+    // 再次核对旧凭据，避免删除迁移期间由其他进程更新的文件。
     if migrated.is_some() && load_legacy_credentials(&legacy) == migrated {
         match fs::remove_file(&legacy) {
             Ok(()) => log::info!("旧的凭据文件已合并并删除"),
@@ -615,23 +614,20 @@ static EXE_DIR: std::sync::LazyLock<Result<PathBuf, String>> = std::sync::LazyLo
         .ok_or_else(|| "无法获取可执行文件目录".to_string())
 });
 
-/// 兼容旧版本留下的函数名；实际路径就是 exe 同级的 ar1s.json
 fn config_path() -> PathBuf {
     storage().join("ar1s.json")
 }
 
-/// 配置写入锁：临界区只有一次读改写，等不久
 fn config_lock_path() -> PathBuf {
     storage().join(".ar1s-config.lock")
 }
 
-/// token 刷新锁要跨网络请求持有，不能和配置写锁共用同一个文件：
-/// 刷新流程内部还会调用 update_config，同进程二次加锁会自己把自己挡住
+/// 刷新令牌需要跨网络请求持锁，并在提交时嵌套获取配置写锁，因此两类锁使用不同文件。
 fn auth_lock_path() -> PathBuf {
     storage().join(".ar1s-auth.lock")
 }
 
-/// 只为升级过的目录清掉历史垃圾；新锁由内核在最后一个持有者释放时删除
+/// 尝试清理旧版本或异常退出遗留的锁文件，正在使用的锁保持不变。
 pub fn cleanup_legacy_lock_files() {
     for name in [".ar1s-config.lock", ".ar1s-auth.lock"] {
         let path = storage().join(name);
@@ -645,7 +641,7 @@ pub(crate) async fn acquire_auth_lock() -> Result<file_lock::FileLock, LauncherE
     file_lock::acquire_async(&auth_lock_path(), AUTH_LOCK_TIMEOUT).await
 }
 
-/// token 刷新拿到跨进程锁后强制重读，确认别的实例有没有刚轮换过
+/// 绕过缓存读取磁盘配置。获取认证锁后需据此判断其他进程是否已刷新令牌。
 pub(crate) fn reload_config_from_disk() -> Result<Arc<GameConfig>, LauncherError> {
     let loaded = read_config()?;
     let arc = Arc::new(loaded.config);

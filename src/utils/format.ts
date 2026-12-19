@@ -26,7 +26,7 @@ export function formatLastPlayed(timestamp?: number): string {
   return formatTimeAgo(timestamp);
 }
 
-/** 资源包、模组这类文件体积展示：不到 1 MB 按 KB 取整，避免出现「0 MB」 */
+/** 列表中的文件大小按单位调整精度，小于 1 KB 时显示字节数。 */
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
   if (bytes < 1024) return `${bytes} B`;
@@ -35,10 +35,7 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-/**
- * 下载进度里的体积展示：保留两位有效小数并随量级调整精度。[`formatFileSize`] 会把 1500 B
- * 取整成「1 KB」，而进度条每帧都在变，取整会让数字长时间不动、看着像卡住
- */
+/** 下载进度使用比文件列表更细的精度，减少小幅变化因取整而无法显示的情况。 */
 export function formatBytesProgress(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
 
@@ -49,7 +46,7 @@ export function formatBytesProgress(bytes: number): string {
   return `${value.toFixed(digits)} ${units[index]}`;
 }
 
-/** 下载速度：按 KB/s、MB/s 展示，0 或非法值时给 `0 B/s` */
+/** 按下载进度的单位显示每秒速率，非正值或非有限值统一显示为 `0 B/s`。 */
 export function formatBytesPerSecond(bytesPerSecond: number): string {
   if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '0 B/s';
   return `${formatBytesProgress(bytesPerSecond)}/s`;
@@ -76,7 +73,7 @@ export function getLoaderIcon(loaderType?: string, context: 'list' | 'select' = 
   return context === 'select' ? 'mdi-puzzle' : 'mdi-minecraft';
 }
 
-/** Tauri 命令 reject 的载荷是 { message } 对象，不是 Error */
+/** 同时支持标准异常、字符串和 Tauri 返回的结构化错误。 */
 export function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
@@ -86,7 +83,7 @@ export function getErrorMessage(error: unknown): string {
   return String(error);
 }
 
-/** 后端 LauncherError 的稳定错误码；普通 JS Error 没有 code */
+/** 提取用于控制流程的错误码。缺少 `code` 时返回 null，避免依赖本地化消息判断。 */
 export function getErrorCode(error: unknown): string | null {
   if (error && typeof error === 'object' && 'code' in error) {
     return String((error as { code: unknown }).code);

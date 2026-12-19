@@ -1,8 +1,7 @@
 <script setup lang="ts">
 /**
- * 实例详情页的模组面板
- * 列表、启停、删除、安装（含依赖）、检查与批量更新都在这里，
- * 所有操作完成后通过 changed 通知父级刷新实例信息（模组数量会变）
+ * 实例模组管理
+ * 模组文件变更后通知父组件更新实例摘要。更新检查期间发生的文件操作需同步到检查结果。
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -110,7 +109,7 @@ watch(searchTerm, () => {
 });
 
 async function loadMods() {
-  // 快速切换实例时旧实例的慢响应后到会覆盖新列表，之后按旧文件名操作就会写错目录
+  // 作用域标识用于识别实例切换，请求序号用于区分同一实例的多次刷新。
   const task = scope.begin();
   const seq = ++loadSeq;
   loading.value = true;
@@ -297,7 +296,7 @@ async function updateAll() {
     }
     const batchId = crypto.randomUUID();
     for (const update of pending) {
-      // 切换实例后立刻停手，别把剩余更新写进另一个实例
+      // 切换实例后停止派发剩余更新，已提交的请求仍针对原实例。
       if (!scope.isCurrent(task)) break;
       try {
         const result = await modApi.updateMod(
@@ -345,7 +344,7 @@ onMounted(() => {
   void loadIsolationSetting();
 });
 
-// 在实例之间切换时组件会被复用，必须按新实例重新拉列表并丢掉旧实例的操作状态
+// 路由切换时会复用面板，需清除上一实例的操作状态和更新结果。
 watch(
   () => props.instanceName,
   () => {

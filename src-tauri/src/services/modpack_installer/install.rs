@@ -1,7 +1,6 @@
-//! 执行安装
+//! 整合包安装计划的执行与回滚。
 //!
-//! 解压 → 铺 overrides → 补文件 → 装游戏与加载器 → 写 instance.json；
-//! 中途失败或被取消时按 `finalize_install` 回滚这次产生的文件
+//! 解压并复制覆盖文件后，并行安装清单文件和游戏核心。两项都成功后才写入实例元数据。
 
 use super::plan::{InstallTargets, ModpackPlan};
 use super::progress::progress_emitter;
@@ -30,7 +29,6 @@ fn rejects_self_inheriting_pack() {
     assert!(validate_pack_name("Sky", "1.20.1").is_ok());
 }
 
-/// 解压 → 复制 overrides → 下载清单文件 → 装游戏与加载器 → 写 instance.json
 impl ModpackInstaller {
     pub(super) async fn install_plan(
         &self,
@@ -109,10 +107,7 @@ impl ModpackInstaller {
         send_progress(55, "下载模组文件与游戏核心...", false);
         check_cancelled()?;
 
-        // 模组下载和「游戏核心 + 加载器」互不依赖，串行只是白等网络；两段各用自己的信号量限流。
-        //
-        // 进度区间必须错开：模组占 55..74，加载器阶段只在 74 上报不确定态，
-        // 否则核心先装完会把进度推到 80，模组随后又报 62，进度条就倒退了
+        // 两个分支会同时上报进度。文件传输和核心安装共享同一阶段，完成后再统一推进。
         let mods_future = self.download_modpack_files(&client_files, &targets.content_root, window);
         let core_future = self.install_game_and_loader(
             &plan.index.dependencies,
@@ -121,8 +116,9 @@ impl ModpackInstaller {
             window,
         );
 
+        // 等待两个写入分支都退出后再传播错误，避免回滚与仍在执行的写入竞争。
         let (mods_result, core_result) = tokio::join!(mods_future, core_future);
-        // 先报核心的错：模组缺失还能靠修复补，核心或加载器没装好是完全跑不起来的
+        // 两个分支都失败时优先返回核心或加载器错误。
         core_result?;
         mods_result?;
 
@@ -200,7 +196,7 @@ impl ModpackInstaller {
 
         let loader = deps.loader();
         if loader.is_some() {
-            // 74 而不是 80：和并行跑的模组下载（55..74）错开，进度条才不会倒退
+            // 安装加载器时清单文件仍可能在下载，此处上报阶段提示，两个分支都结束后再进入配置阶段。
             let _ = window.emit(
                 "modpack-install-progress",
                 ModpackInstallProgress {
@@ -247,7 +243,7 @@ impl ModpackInstaller {
     }
 }
 
-/// 与实例创建/删除/重命名共用一把锁；失败清理会删实例目录，不能和另一实例互相踩
+/// 与创建、重命名和删除实例共用目录锁。调用方需要持锁至安装完成或回滚结束。
 pub(super) async fn acquire_install_lock(
     targets: &InstallTargets,
 ) -> Result<crate::utils::file_lock::FileLock, LauncherError> {
@@ -271,6 +267,7 @@ pub(super) fn ensure_instance_free(
     Ok(())
 }
 
+/// 独占创建实例目录并写入本次安装的标记，供失败清理时确认目录归属。
 fn reserve_instance(targets: &InstallTargets) -> Result<(), LauncherError> {
     fs::create_dir_all(targets.game_dir.join("versions"))?;
     fs::create_dir(&targets.instance_dir)?;
@@ -281,7 +278,8 @@ fn reserve_instance(targets: &InstallTargets) -> Result<(), LauncherError> {
     Ok(())
 }
 
-/// 失败或被取消时回滚这次安装产生的文件
+/// 成功时移除预留标记，失败或取消时仅清理包含本次标记的实例目录。
+/// 清理失败记录警告，调用方仍收到原始安装结果。
 pub(super) async fn finalize_install<T>(
     targets: &InstallTargets,
     result: Result<T, LauncherError>,
@@ -290,7 +288,7 @@ pub(super) async fn finalize_install<T>(
         info!("安装失败或被取消，清理已创建的文件...");
 
         if targets.marker.is_file() {
-            // 整个实例目录（可能含 GB 级整合包内容）的删除耗时不可控，不能占着 async worker
+            // 大型整合包可能包含大量文件，递归删除交由阻塞线程池执行。
             let instance_dir = targets.instance_dir.clone();
             match tokio::task::spawn_blocking(move || fs::remove_dir_all(&instance_dir)).await {
                 Ok(Ok(())) => info!("已清理实例目录: {}", targets.instance_dir.display()),
@@ -350,7 +348,7 @@ pub(super) fn place_cf_resource_packs(
     Ok(())
 }
 
-/// overrides 与 client-overrides 都是要原样铺到实例内容目录的
+/// 将覆盖文件复制到实例内容目录，保留包内的相对路径。
 fn copy_overrides(
     extract_dir: &Path,
     content_root: &Path,

@@ -1,11 +1,7 @@
 <script setup lang="ts">
+/** 浏览 Modrinth 与 CurseForge 光影包，安装后可按用户选择更新游戏的光影配置。 */
 import CatalogSearch from '../CatalogSearch.vue';
 import { useInstalledProjects } from '../../composables/useInstalledProjects';
-/**
- * 光影包浏览与安装对话框
- * 只按当前实例的 MC 版本搜索；Modrinth 上光影包挂在 iris / optifine 两个 loader 下，
- * 后端把这两个条件按「任一命中」处理。装好后默认顺手启用，省一次点击。
- */
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { shaderPackApi } from '../../services';
@@ -39,13 +35,12 @@ const page = ref(1);
 const totalHits = ref(0);
 const installing = ref<string | null>(null);
 const { installed: installedSlugs, markInstalled } = useInstalledProjects('shaderpacks', props);
-// 装完直接写进游戏配置，否则玩家还得回面板再点一次「启用」
 const activateAfterInstall = ref(true);
 const PAGE_SIZE = 10;
 
 const totalPages = computed(() => Math.ceil(totalHits.value / PAGE_SIZE));
 
-// 翻页与提交搜索可能并发，旧响应后到会覆盖新结果，按发起顺序丢弃过期响应
+// 翻页和搜索可能并发，仅最近一次请求可以更新列表和加载状态。
 let searchSeq = 0;
 
 async function search() {
@@ -115,6 +110,7 @@ watch(
 
 async function install(pack: ModrinthModpack) {
   if (installing.value) return;
+  // 固定提交时的实例和启用选项，避免下载期间的界面变化影响后续配置写入。
   const instance = props.instanceName;
   const key = packKey(pack.slug);
   const activate = activateAfterInstall.value;
@@ -137,7 +133,7 @@ async function install(pack: ModrinthModpack) {
           }),
         );
       } catch (e) {
-        // 包已经装好，只是没能写进游戏配置，别把整个安装判成失败
+        // 安装已完成，启用失败只影响游戏配置，仍保留已安装状态。
         logError('Failed to enable shader pack after install', e, 'ShaderPackBrowserDialog');
         notificationStore.warning(t('shaderPackBrowser.installedNotActivated'), getErrorMessage(e));
       }

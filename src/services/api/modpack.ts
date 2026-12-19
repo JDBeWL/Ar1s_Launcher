@@ -55,13 +55,12 @@ export const modpackApi = {
     return withGameDirInfoInvalidation(() => invokeLong('install_modrinth_modpack', { options, operationId }));
   },
 
-  /** 读取本地 .mrpack 的清单，安装页据此展示包信息 */
+  /** 从本地 `.mrpack` 或 CurseForge ZIP 读取清单并生成安装预览。 */
   async previewLocalModpack(filePath: string): Promise<LocalModpackPreview> {
     return invokeLong<LocalModpackPreview>('preview_local_modpack', { filePath });
   },
 
-  /** 从本地压缩包安装（.mrpack 与 CurseForge zip 自动识别），压缩包不会被移动或删除；
-   * 返回值是 CurseForge 受限文件的手动下载清单，Modrinth 格式恒为空 */
+  /** 保留源压缩包，返回仍需手动下载的文件。Modrinth 格式返回空数组。 */
   async installLocalModpack(
     options: { filePath: string; instanceName: string },
     operationId = crypto.randomUUID(),
@@ -76,7 +75,7 @@ export const modpackApi = {
 
   /** 把实例打包成 Modrinth 格式的 .mrpack；目标路径由原生保存对话框选定 */
   async exportModpack(instanceName: string, options: ModpackExportOptions): Promise<ModpackExportResult> {
-    // options 走 serde camelCase，其余命令参数按 Tauri 的 snake_case->camelCase 约定
+    // 嵌套的 `options` 字段由 Rust 结构体的 Serde 命名规则决定。
     return invokeLong<ModpackExportResult>('export_modpack', { instanceName, options });
   },
 

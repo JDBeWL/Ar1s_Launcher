@@ -1,9 +1,7 @@
-//! 单个文件下载
+//! 单文件下载、完整性校验与备用源切换。
 //!
-//! 写 .part 临时文件按 Range 续传，边写边算 sha1（写完不再整盘重读），
-//! 校验失败或源不可用时按 `fallback_urls` 依次换源。
-//!
-//! 竞速（主备源同时发，先回的胜出）与分段（大文件切几段各用一条连接）都只在体积值得时才启用
+//! 单连接下载按字节顺序计算摘要，分段下载在合并后校验整个文件。
+//! 已存在的目标文件在新内容通过校验前保留。
 
 use crate::errors::LauncherError;
 use crate::models::DownloadJob;
@@ -15,31 +13,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
 
-/// 写盘缓冲
-///
-/// `tokio::fs::File` 每次写都是一次阻塞池派发，而 reqwest 的 chunk 只有 8–16 KB：
-/// 100 MB 文件就是上万次往返，攒到 256 KB 再落盘
+/// 合并网络数据块后再写盘，减少 `tokio::fs` 向阻塞线程池派发写请求的次数。
 const WRITE_BUFFER_BYTES: usize = 256 * 1024;
 
-/// 两个源各发一次请求做竞速的起跳体积
-/// 再小就不值：几千个资源文件每个多一次请求，换来的延迟收益抵不过翻倍的请求量
+/// 仅对达到此大小的文件并发请求主备源，控制小文件的额外请求量。
 const RACE_MIN_BYTES: u64 = 2 * 1024 * 1024;
 
-/// 分段下载的起跳体积
+/// 允许分段下载的最小文件大小。
 const MULTIPART_MIN_BYTES: u64 = 8 * 1024 * 1024;
 
-/// 单个文件最多切几段
+/// 单个文件的分段数上限。
 const MULTIPART_MAX_SEGMENTS: usize = 4;
 
-/// 全进程额外分段连接的总预算
-///
-/// `download_threads` 限的是同时在下的文件数，不是连接数：一条大文件切 4 段就是 4 条连接，
-/// 不设总量上限 16 线程能开出 64 条，容易被服务端限速甚至拒绝。借到几段用几段，借不到退回单连接
+/// 文件并发数无法限制分段产生的额外连接，因此在进程内单独限制这些连接。
 const MULTIPART_BUDGET: usize = 24;
 
 static MULTIPART_PERMITS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MULTIPART_BUDGET)));
 
+/// 从 `url` 开始尝试候选源，目标文件通过校验时直接复用。
+///
+/// `bytes_downloaded` 包含复用的字节，`bytes_since_last` 仅统计网络传输量。
+/// 取消会终止当前尝试并跳过备用源。
 pub async fn download_file(
     http: &reqwest::Client,
     job: &DownloadJob,
@@ -62,7 +57,7 @@ pub async fn download_file(
     .await
 }
 
-/// 单连接下载：取消后 .part 保留，Java 包用它保证续传
+/// 禁用分段下载，仍允许主备源竞速。仅在提供预期哈希且文件大小已知时尝试断点续传。
 pub async fn download_file_single(
     http: &reqwest::Client,
     job: &DownloadJob,
@@ -158,7 +153,7 @@ async fn download_file_inner(
     Err(LauncherError::Custom("没有可用的下载地址".to_string()))
 }
 
-/// 校验会有整文件读盘，扔到阻塞线程池，别占着 async worker
+/// 校验可能需要读取整个文件，在阻塞线程池执行。
 async fn verify_existing(job: &DownloadJob) -> Result<bool, LauncherError> {
     let job = job.clone();
     tokio::task::spawn_blocking(move || {
@@ -169,8 +164,7 @@ async fn verify_existing(job: &DownloadJob) -> Result<bool, LauncherError> {
 }
 
 fn should_try_fallback(e: &LauncherError) -> bool {
-    // HTTP 状态错误带在 reqwest::Error 里：超时、连接失败、404/403/429 与 5xx
-    // 都值得换源；请求本身写错（400 之类）换源也救不回来。
+    // 连接故障或镜像端的限流、缺失等错误可以换源重试，参数错误通常在各源间一致。
     if let LauncherError::Http(err) = e {
         if err.is_timeout() || err.is_connect() {
             return true;
@@ -207,8 +201,7 @@ async fn download_with_resume(
     bytes_since_last: &Arc<AtomicU64>,
     allow_multipart: bool,
 ) -> Result<(), LauncherError> {
-    // 小于阈值的文件直接写目标路径：省掉一次 .part + rename 的元数据往返，
-    // 也少触发一遍杀毒扫描；这类文件重下代价本来就低，不需要续传
+    // 只有目标尚不存在的小文件才允许直写，避免下载失败时破坏已有文件。
     let direct = is_small_file(job) && !job.path.try_exists()?;
 
     let tmp_path = if direct {
@@ -220,7 +213,7 @@ async fn download_with_resume(
     };
 
     let existing_size = if direct || job.hash.is_none() {
-        // 直写模式下目标文件就是写一半的产物，不能当续传依据
+        // 缺少预期哈希时无法验证已有前缀与新响应是否属于同一文件，必须从头下载。
         forget_prefix(&tmp_path);
         0
     } else {
@@ -256,7 +249,7 @@ async fn download_with_resume(
         forget_prefix(&tmp_path);
     }
 
-    // 不做 HEAD 预检，直接发 Range；返回 200（不支持 Range）由 download_chunk_with_resume 兜底
+    // 直接通过 Range 响应判断是否支持续传，省去额外的 HEAD 请求。
     let resume_from = if !direct && existing_size > 0 && job.size > 0 && existing_size < job.size {
         debug!("Resuming download from byte {}: {}", existing_size, url);
         Some(existing_size)
@@ -278,9 +271,7 @@ async fn download_with_resume(
     .await
 }
 
-/// 按体积与续传状态挑下载策略
-///
-/// 续传必须单连接（分段要求整段重来）；全新的大文件优先分段，被服务端拒绝时退回单连接
+/// 仅对有预期哈希且无需续传的大文件尝试分段。服务端不支持时回退到单连接。
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_download(
     client: &reqwest::Client,
@@ -338,10 +329,7 @@ struct OpenedStream {
     url: String,
 }
 
-/// 主源与备源竞速拿到第一条可用连接
-///
-/// 镜像抽风时单连接要等满读超时（60s）才切源，这期间整个文件毫无进度；两源同时发，先回者胜出。
-/// 只在主源上启用：调用方主动传进来的 fallback 说明主源已经失败过，再试它只是白费一次请求
+/// 请求主源时可与首个备用源竞速，使用最先建立的可用流。轮换至备用源后单独请求。
 async fn open_stream(
     client: &reqwest::Client,
     job: &DownloadJob,
@@ -383,7 +371,7 @@ async fn race_streams(
     while let Some(joined) = tasks.join_next().await {
         match joined {
             Ok(Ok(stream)) => {
-                // 剩下的那个任务随 JoinSet 一起 abort，不会继续占着连接
+                // 丢弃 JoinSet 时会中止尚未完成的请求。
                 debug!("竞速胜出的源: {}", stream.url);
                 return Ok(stream);
             }
@@ -426,7 +414,7 @@ async fn send_stream_request(
         });
     }
 
-    // 服务端不认 Range 会返回 200 和整个文件：续传点作废，从头写
+    // 服务端忽略 Range 时会返回完整响应，原有前缀不能重复计入文件。
     let resume = match resume_from {
         Some(_) if status == reqwest::StatusCode::OK => {
             debug!("Server returned 200 instead of 206, restarting download");
@@ -447,15 +435,14 @@ async fn send_stream_request(
     })
 }
 
-/// 小文件走直写：不值得为断点续传付两次元数据操作与一次重命名
+/// 允许新文件直接写入目标路径的大小上限，大小未知时仍使用临时文件。
 const DIRECT_WRITE_LIMIT: u64 = 1024 * 1024;
 
 pub(crate) fn is_small_file(job: &DownloadJob) -> bool {
     job.size > 0 && job.size <= DIRECT_WRITE_LIMIT
 }
 
-/// 保持 `<文件名>.part` 的形式：`with_extension` 会把 `a.jar` 变成 `a.part`，
-/// 同目录下两个 jar 会撞名
+/// 在原文件名后追加 `.part`，避免 `a.jar` 和 `a.zip` 同时映射到 `a.part`。
 pub(crate) fn part_path(final_path: &Path) -> PathBuf {
     let mut name = final_path
         .file_name()
@@ -465,8 +452,7 @@ pub(crate) fn part_path(final_path: &Path) -> PathBuf {
     final_path.with_file_name(name)
 }
 
-/// 老版本用 `with_extension("part")`，升级前中断的下载要把旧临时文件认领过来，
-/// 否则一个下到一半的大 jar 会从头再下一遍
+/// 兼容旧版用 `.part` 替换原扩展名的临时文件，使升级前中断的下载仍可续传。
 fn adopt_legacy_part(final_path: &Path, part: &Path) {
     if part.exists() {
         return;
@@ -493,7 +479,6 @@ async fn download_chunk_with_resume(
     bytes_since_last: &Arc<AtomicU64>,
     resume_from: Option<u64>,
 ) -> Result<(), LauncherError> {
-    // 小文件直写目标文件，没有 .part 中转
     let direct = resume_from.is_none() && is_small_file(job) && !job.path.try_exists()?;
     let tmp_path = if direct {
         job.path.clone()
@@ -515,9 +500,9 @@ async fn download_chunk_with_resume(
             url: stream_url,
         } = open_stream(client, job, url, resume_from).await?;
 
-        // 服务端不认 Range 时从头写，之前那半截作废
+        // 若服务端返回完整文件，写入位置和前缀哈希都需要重置。
         if resume.is_none() && resume_from.is_some() {
-            // 先刷掉缓冲再丢弃：里面可能还有上一次请求写进去的字节
+            // 截断文件前先清空写缓冲，防止旧数据在截断后写回。
             let _ = file.flush().await;
             drop(file);
             let raw = tokio::fs::OpenOptions::new()
@@ -540,7 +525,6 @@ async fn download_chunk_with_resume(
                 return Err(LauncherError::Cancelled);
             }
             file.write_all(&chunk).await?;
-            // 顺手进哈希：省掉写完之后再把整个文件读一遍
             hasher.update(&chunk);
             let len = chunk.len() as u64;
             bytes_downloaded.fetch_add(len, Ordering::Relaxed);
@@ -548,13 +532,12 @@ async fn download_chunk_with_resume(
             bytes_added_this_attempt += len;
         }
 
-        // 必须先把缓冲刷进文件，verify_downloaded 会去 stat / 重读它
+        // 校验需要读取磁盘上的实际长度和归档内容，先提交缓冲区中的数据。
         file.flush().await?;
         drop(file);
 
         let actual_hash = verify_downloaded(&tmp_path, job, hasher).await?;
 
-        // 直写模式下 tmp_path 就是目标文件，不需要再搬一次
         if !direct {
             finalize_download(&tmp_path, &job.path).await?;
         }
@@ -567,9 +550,9 @@ async fn download_chunk_with_resume(
     .await;
 
     if result.is_err() {
+        // 失败尝试的字节从完成量中扣除，传输速率仍计入实际接收的数据。
         bytes_downloaded.fetch_sub(bytes_added_this_attempt, Ordering::Relaxed);
-        // 直写模式下 tmp_path 就是最终文件：取消或断连留下的截断/空文件会被启动时的
-        // 存在性检查直接加进 classpath，必须随手删掉（小文件重下代价本来就低，无需续传）
+        // 直写失败会在目标路径留下不完整文件，需移除以免后续存在性检查误判。
         if direct {
             let _ = tokio::fs::remove_file(&tmp_path).await;
             forget_prefix(&tmp_path);
@@ -579,10 +562,8 @@ async fn download_chunk_with_resume(
     result
 }
 
-/// 向全局预算借分段连接，借不到就少借
-///
-/// 返回 (实际段数, 许可)；段数 < 2 时返回 None，让调用方直接走单连接。
-/// 许可必须由调用方持有到下载结束，提前 drop 会让别的文件以为自己还能再借
+/// 按可用许可返回实际分段数和许可集合，无法分段时返回 `None`。
+/// 调用方须持有许可至分段下载结束，以维持进程级连接上限。
 fn acquire_multipart_permits(size: u64) -> Option<(usize, Vec<tokio::sync::OwnedSemaphorePermit>)> {
     let wanted = multipart_segments(size);
     if wanted < 2 {
@@ -600,9 +581,7 @@ fn acquire_multipart_permits(size: u64) -> Option<(usize, Vec<tokio::sync::Owned
     (permits.len() >= 2).then_some((permits.len(), permits))
 }
 
-/// 按体积决定想切几段
-///
-/// 每段至少要几 MB 才划算：段太多则每段都要独立的请求往返与落盘偏移，小段反而比顺序写慢
+/// 根据文件大小限制分段数，避免过小的分段增加请求与随机写入开销。
 fn multipart_segments(size: u64) -> usize {
     const MIN_SEGMENT_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -610,7 +589,7 @@ fn multipart_segments(size: u64) -> usize {
     by_size.clamp(1, MULTIPART_MAX_SEGMENTS)
 }
 
-/// 把文件切成互不重叠的字节区间
+/// 返回首尾均包含的字节区间，与 HTTP Range 的边界约定一致。
 fn segment_ranges(size: u64, segments: usize) -> Vec<(u64, u64)> {
     let segments = segments.max(1) as u64;
     let mut ranges = Vec::with_capacity(segments as usize);
@@ -626,10 +605,8 @@ fn segment_ranges(size: u64, segments: usize) -> Vec<(u64, u64)> {
     ranges
 }
 
-/// 分段下载：各段并发拉到同一个 .part 的不同偏移，全部落地后再统一校验
-///
-/// 返回 `Ok(false)` 表示服务端不认 Range（回了 200 或没有 Content-Range），
-/// 此时不能继续分段，交给调用方退回单连接
+/// 将各段并发写入临时文件的不同位置，全部完成后统一校验。
+/// 返回 `Ok(false)` 表示服务器未按分段请求返回部分内容，调用方应改用单连接。
 #[allow(clippy::too_many_arguments)]
 async fn download_multipart(
     client: &reqwest::Client,
@@ -681,7 +658,7 @@ async fn download_multipart(
             Ok(Ok(())) => {}
             Ok(Err(SegmentError::RangeUnsupported)) => {
                 unsupported = true;
-                // 有一段不支持就全都不成立，别让其余段继续白跑
+                // 任一分段不受支持都需要重新下载整个文件。
                 tasks.abort_all();
             }
             Ok(Err(SegmentError::Fatal(e))) => {
@@ -710,8 +687,7 @@ async fn download_multipart(
         return Err(e);
     }
 
-    // 分段模式下哈希是各段分别算的，拼不回一条完整的 sha1 流，只能整文件重读一遍。
-    // 这份开销换 4 倍并发是划算的：读盘 ~1GB/s，而瓶颈通常在网络上
+    // 分段可能乱序写入，且预分配后的文件长度无法证明内容完整，需按文件顺序校验摘要。
     let verify_path = tmp_path.clone();
     let hash = job.hash.clone();
     let size = job.size;
@@ -732,9 +708,10 @@ async fn download_multipart(
 
     finalize_download(&tmp_path, &job.path).await?;
     forget_prefix(&tmp_path);
-    // 内容哈希由 verify_file 自己写进缓存（它已经整文件读过一遍算过了），这里只补期望值
+    // 校验使用临时路径，重命名后需为最终路径登记指纹。
     remember_fingerprint(&job.path, job.hash.as_deref(), None);
 
+    // 成功发布后保留本次进度。其他退出路径由最后一个持有者回滚计数。
     attempt.added.store(0, Ordering::Relaxed);
     Ok(true)
 }
@@ -795,7 +772,7 @@ async fn download_segment(
 
     let status = response.status();
     if status != reqwest::StatusCode::PARTIAL_CONTENT {
-        // 200 说明服务端把 Range 忽略了；其余状态码是真错误，保留状态码供换源判断
+        // 仅 206 表示分段成功。其他成功响应触发单连接回退，失败响应保留状态码供换源判断。
         return Err(if status.is_success() {
             SegmentError::RangeUnsupported
         } else {
@@ -811,7 +788,7 @@ async fn download_segment(
         .open(&path)
         .await?;
     raw.seek(std::io::SeekFrom::Start(start)).await?;
-    // 每段也是逐 chunk 写，同样要攒批；段之间不共享文件句柄，缓冲各算各的
+    // 各段独立持有文件句柄和写缓冲，避免共享写入偏移。
     let mut file = BufWriter::with_capacity(WRITE_BUFFER_BYTES, raw);
 
     let expected = end - start + 1;
@@ -820,7 +797,6 @@ async fn download_segment(
 
     while let Some(chunk) = response.chunk().await? {
         if !state.load(Ordering::Acquire) || global_cancel.load(Ordering::Acquire) {
-            // 取消时也要把已收到的部分刷出去，否则这段等于白下
             let _ = file.flush().await;
             return Err(SegmentError::Fatal(LauncherError::Cancelled));
         }
@@ -834,7 +810,7 @@ async fn download_segment(
 
     file.flush().await?;
 
-    // 段内长度对不上说明连接中途断了，缺的那截会被当成功写进去
+    // 预分配文件始终具有目标长度，因此每段都要单独确认接收的字节数。
     if written != expected {
         return Err(SegmentError::Fatal(LauncherError::Custom(format!(
             "分段 {}..{} 长度不符: 期望 {} 字节，实收 {}",
@@ -845,9 +821,8 @@ async fn download_segment(
     Ok(())
 }
 
-/// 校验刚下完的数据：大小 + 哈希，失败删掉 .part 让下次从头来
-///
-/// 返回这次算出的内容哈希（没有期望哈希可算时为 None），供调用方写进指纹缓存
+/// 校验下载长度和预期 SHA-1，未提供预期摘要的归档还需通过 ZIP 检查。
+/// 成功时返回计算出的内容摘要，供指纹缓存使用。
 async fn verify_downloaded(
     tmp_path: &Path,
     job: &DownloadJob,
@@ -937,11 +912,8 @@ async fn open_sink(
     }
 }
 
-/// 把 `.part` 前 `bytes` 个字节重新喂进哈希
-///
-/// 只有真正中断过的文件才会走这里，读盘量等于上次已下载的量；不补算的话续传完成后的 sha1 必然对不上。
-/// 重试会把这里重复跑很多遍，所以先查进程内缓存：命中要求「文件长度没变过」，
-/// 长度一变说明中途又写了新数据，只能重算
+/// 续传前恢复已下载前缀对应的哈希状态，确保最终摘要覆盖整个文件。
+/// 仅当路径和前缀长度均匹配时复用进程内缓存。
 async fn hash_prefix(path: &Path, bytes: u64) -> Result<FileHasher, LauncherError> {
     if let Some(hasher) = cached_prefix(path, bytes) {
         debug!(
@@ -978,20 +950,17 @@ async fn hash_prefix(path: &Path, bytes: u64) -> Result<FileHasher, LauncherErro
     Ok(hasher)
 }
 
-/// 续传前缀哈希的进程内缓存：路径 -> (已算长度, 该长度处的哈希器状态)
-///
-/// 只用来省重试时的重读，丢了不影响正确性；键里带上文件长度，防止 .part 又写了数据后仍命中旧状态
+/// 缓存重试所需的前缀长度及哈希状态，减少重复读取同一临时文件的开销。
 static PREFIX_CACHE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, FileHasher)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-/// 缓存条目上限：同时下载的文件数不会太多，超了就整体丢弃，维护 LRU 不划算
+/// 超过容量后整体清空，后续请求可从临时文件重新计算。
 const PREFIX_CACHE_MAX: usize = 64;
 
 fn cached_prefix(path: &Path, bytes: u64) -> Option<FileHasher> {
     let cache = PREFIX_CACHE.lock().ok()?;
     let (cached_len, hasher) = cache.get(path)?;
-    // 长度必须完全一致：短了状态不够用，长了说明这份状态已经过期
     (*cached_len == bytes).then(|| hasher.clone())
 }
 
@@ -1128,7 +1097,7 @@ mod tests {
     fn test_small_files_take_the_direct_write_path() {
         assert!(is_small_file(&job(DIRECT_WRITE_LIMIT)));
         assert!(is_small_file(&job(1)));
-        // 大小未知（0）时不敢省续传，仍然走 .part
+        // 大小为 0 表示未知，不能按小文件处理。
         assert!(!is_small_file(&job(0)));
         assert!(!is_small_file(&job(DIRECT_WRITE_LIMIT + 1)));
     }
@@ -1139,7 +1108,7 @@ mod tests {
             part_path(Path::new("/x/assets/ab/abcdef")),
             Path::new("/x/assets/ab/abcdef.part")
         );
-        // 同一目录下的两个 jar 不能算出同一个临时文件
+        // 不同文件名的下载任务应保留各自的临时文件。
         assert_ne!(
             part_path(Path::new("/x/a.jar")),
             part_path(Path::new("/x/b.jar"))
@@ -1171,14 +1140,12 @@ mod tests {
         let data: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &data).unwrap();
 
-        // 首次：没有缓存，真读一遍
         let first = hash_prefix(&path, 2048).await.unwrap();
         assert_eq!(
             first.finish_hex(),
             crate::utils::file_utils::sha1_hex(&data[..2048])
         );
 
-        // 第二次：应当命中缓存，结果一致
         let second = hash_prefix(&path, 2048).await.unwrap();
         assert_eq!(
             second.finish_hex(),
@@ -1509,10 +1476,7 @@ mod tests {
         );
     }
 
-    /// 主源拖着不回、备源正常时，竞速应当直接采用备源，而不是等主源超时
-    ///
-    /// 取 2 MiB..8 MiB 之间：这个区间够大值得竞速，又还没到分段的起跳线，
-    /// 走的正是 `open_stream` 的竞速分支
+    /// 使用介于竞速与分段阈值之间的文件，单独验证主源阻塞时备用源可先完成。
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_slow_primary_loses_the_race_to_the_fallback() {
         use std::sync::atomic::{AtomicBool, AtomicU64};

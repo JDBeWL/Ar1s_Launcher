@@ -68,7 +68,7 @@ async function startMicrosoftLogin() {
     } catch (err) {
       authCodeWaiting.value = false;
       const msg = getErrorMessage(err);
-      // 用户主动拒绝授权不算错误，按稳定错误码静默，不弹错误
+      // 取消和拒绝授权均结束当前登录流程，无需显示失败提示。
       const code = getErrorCode(err);
       if (code !== 'cancelled' && code !== 'auth_denied') {
         loginError.value = msg;
@@ -105,7 +105,7 @@ async function startDeviceCodeLogin() {
     } catch (err) {
       loginDialog.value = false;
       const msg = getErrorMessage(err);
-      // 同上：用户拒绝授权、设备码过期都不该再弹一次错误
+      // 设备码过期后需要重新发起授权，和主动取消一样关闭本次对话框。
       const code = getErrorCode(err);
       if (code !== 'cancelled' && code !== 'auth_denied' && code !== 'auth_expired') {
         loginError.value = msg;

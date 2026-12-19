@@ -105,7 +105,7 @@ pub fn detect_java_version(java_path: &str) -> Option<u32> {
 /// 没有已知上限时的哨兵值
 pub const NO_UPPER_BOUND: u32 = 99;
 
-/// 实例的 Java 判据：读版本 JSON 声明 + mods 实测，不再靠版本表猜
+/// 根据实例版本元数据和本地文件生成 Java 兼容性分析结果。
 pub fn profile_for(version_id: &str, game_dir: &Path) -> java_requirement::InstanceProfile {
     java_requirement::analyze(version_id, game_dir)
 }
@@ -139,7 +139,7 @@ pub(crate) fn preflight_arch(
         .map_or(JavaArch::Unknown, |probe| probe.arch))
 }
 
-/// 一个真正可用的 Java：路径、大版本、位数
+/// 通过探测得到的本机 JVM 候选及其选择依据。
 #[derive(Debug, Clone)]
 pub struct JavaCandidate {
     pub path: String,
@@ -160,10 +160,8 @@ pub struct JavaMatchResult {
     pub warning: Option<String>,
 }
 
-/// 候选 = 配置指定 + 手动添加的路径 + 全盘扫描结果
-///
-/// 探测要起进程，一次启动会问好几轮，所以这里并行探测，且命中探测缓存时几乎零成本。
-/// javapath 这类转发器会被换回真实安装，同一个 JVM 不会既以转发器、又以真身出现两遍
+/// 合并配置路径、手动添加项和自动扫描结果，并行探测可用的 JVM。
+/// 将 `javapath` 等转发路径解析到实际安装位置后去重。
 pub fn collect_candidates(config: &GameConfig) -> Vec<JavaCandidate> {
     let mut inputs: Vec<(String, bool)> = Vec::new();
     let mut seen_exe: HashSet<String> = HashSet::new();
@@ -235,7 +233,8 @@ pub fn collect_candidates(config: &GameConfig) -> Vec<JavaCandidate> {
         .collect()
 }
 
-/// 只在兼容范围内选择，优先避免 32 位堆限制和预览版本。
+/// 从兼容范围内选择 JVM，没有可用候选时返回 `None`。
+/// 优先规避 32 位堆限制和预览版，再比较与目标版本的距离。距离相同时优先较低版本。
 pub fn choose_java(req: &JavaRequirement, candidates: &[JavaCandidate]) -> Option<JavaMatchResult> {
     let target = req.target;
     let chosen = candidates
@@ -323,17 +322,17 @@ pub fn choose_java(req: &JavaRequirement, candidates: &[JavaCandidate]) -> Optio
     })
 }
 
-/// 判据不过时该怎么做
+/// 当前 JVM 不在实例兼容范围内时的启动决策。
 #[derive(Debug)]
 pub enum JavaGate {
-    /// 用户确认过要照用当前这份，报告只为留日志
+    /// 用户已确认继续使用当前 JVM，保留诊断信息供日志记录。
     KeepCurrent(String),
     SwitchTo(JavaMatchResult),
-    /// 一个能用的都没有，附带诊断报告
+    /// 没有兼容的候选，返回拒绝启动的诊断依据。
     Refuse(String),
 }
 
-/// 当前 Java 不满足判据时的处置：用户的选择优先于自动匹配
+/// `force` 表示用户已确认本次使用当前 JVM，否则尝试切换到兼容候选。
 pub fn resolve_gate(
     profile: &java_requirement::InstanceProfile,
     current: (&str, u32),
@@ -403,7 +402,6 @@ mod tests {
         }
     }
 
-    /// 用户选了「仍用当前 Java」时，后端不许再替他换一份
     #[test]
     fn test_user_forced_java_wins_over_auto_match() {
         // 1.13.2-Forge：上限 8，本次用的是 25，本机还确实有一份 8
@@ -496,8 +494,7 @@ mod tests {
         assert!(chosen.warning.is_none());
     }
 
-    /// 21 没装、只有 17/25 时，声明值只能退让；两边距离相同，取低版本的 17
-    /// 而不是更激进、更容易撞上加载器兼容问题的 25
+    /// 候选到目标的距离相同时，在兼容范围内优先选择较低版本。
     #[test]
     fn test_missing_declared_target_prefers_the_closer_lower_java() {
         let candidates = vec![

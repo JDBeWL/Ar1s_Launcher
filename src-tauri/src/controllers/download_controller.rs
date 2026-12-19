@@ -1,6 +1,6 @@
-//! 下载 command 模块
+//! 版本清单与下载命令。
 //!
-//! 版本清单与版本下载的 invoke 入口，取消按操作隔离
+//! 按调用来源管理取消请求，进度事件另带操作 ID，供前端过滤上一次请求的延迟事件。
 
 use crate::errors::LauncherError;
 use crate::models::VersionManifest;
@@ -37,6 +37,7 @@ pub async fn download_version(
     let (flag, listener) = match owner.unwrap_or_default() {
         DownloadOwner::Queue => {
             let flag = QUEUE.start()?;
+            // 兼容队列的取消事件。捕获本次任务的弱引用，避免旧监听器取消后续任务。
             let weak = std::sync::Arc::downgrade(&flag);
             let id = window.listen("cancel-download", move |_| {
                 if let Some(flag) = weak.upgrade() {
@@ -68,12 +69,14 @@ pub async fn download_version(
     result
 }
 
+/// 向指定来源的当前任务发送取消信号，默认作用于下载队列。返回成功不代表任务已退出。
 #[tauri::command]
 pub async fn cancel_download(owner: Option<DownloadOwner>) -> Result<(), LauncherError> {
     match owner.unwrap_or_default() {
         DownloadOwner::Queue => QUEUE.cancel(),
         DownloadOwner::Pack => PACK.cancel(),
         DownloadOwner::Background => REPAIR.cancel(),
+        // 创建实例时的版本下载未注册独立取消入口。
         DownloadOwner::Creation => {}
     }
     Ok(())

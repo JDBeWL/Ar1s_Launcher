@@ -25,6 +25,7 @@ export const modApi = {
     });
   },
 
+  /** 默认补齐必需依赖，主模组和依赖的安装结果由同一列表返回。 */
   async installModrinthMod(
     instanceName: string,
     projectId: string,
@@ -39,11 +40,15 @@ export const modApi = {
     });
   },
 
-  /** 用本地 jar 的 sha1 反查更新，已是最新的文件不会返回 */
+  /** 按文件摘要查询兼容版本。`matched` 包含已是最新的文件，`updates` 仅列出可更新项。 */
   async checkModUpdates(instanceName: string): Promise<UpdateReport<ModUpdate>> {
     return dedupedInvoke<UpdateReport<ModUpdate>>('check_modrinth_mod_updates', { instanceName });
   },
 
+  /**
+   * `expectedSha1` 来自更新检查，用于避免覆盖检查后发生的本地修改。
+   * 同一批次传入相同的 `batchId`，以便连续更新复用更新前的存档备份。
+   */
   async updateMod(
     instanceName: string,
     fileName: string,

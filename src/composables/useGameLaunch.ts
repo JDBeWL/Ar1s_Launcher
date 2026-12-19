@@ -1,6 +1,6 @@
 /**
  * 游戏启动流程
- * 唯一启动入口：登录态与 Java 兼容性前置校验，文件缺失可触发修复，最终交给 launch_instance
+ * 协调账户检查、Java 选择和文件修复，准备就绪后请求后端启动实例。
  */
 import { open } from '@tauri-apps/plugin-dialog';
 import { useInstanceWrites } from '../stores/instanceWrites';
@@ -23,7 +23,7 @@ interface JavaResolveResult {
   forceJavaMismatch?: boolean;
 }
 
-// 预检、修复和派生进程可以跨页面，进度订阅随应用保留，登录跳转仍由本次入口决定。
+// 启动任务跨页面共享，登录跳转由发起启动的页面决定。
 const useLaunchStore = defineStore('gameLaunch', () => {
   const activeInstance = ref<string | null>(null);
   const repairTarget = ref<string | null>(null);
@@ -117,7 +117,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
   async function resolveJava(instanceName: string, result: JavaCompatibilityResult | null): Promise<JavaResolveResult> {
     if (!result) return { shouldLaunch: true };
 
-    // 能自动换到兼容 Java 的话交给后端换，不用打扰用户；换不到就必须让人确认
+    // 开启自动匹配且存在推荐路径时，由后端在启动时选择 JVM。
     if (result.compatible || (result.autoMatchEnabled && result.recommendedJavaPath)) {
       return { shouldLaunch: true };
     }
@@ -126,7 +126,6 @@ const useLaunchStore = defineStore('gameLaunch', () => {
       result.currentJavaVersion != null ? `Java ${result.currentJavaVersion}` : translate('launch.javaUnknown');
     const requiredVer = `Java ${result.requiredJavaVersion}`;
 
-    // 推荐项也是退而求其次时，把原因一起说清楚，用户才知道该不该去补一份
     const note = result.recommendedJavaWarning ? `\n\n${result.recommendedJavaWarning}` : '';
 
     const content = result.hardBlock
@@ -172,7 +171,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
       variant: 'outlined',
     });
 
-    // 用户已经确认这份 Java 能跑时，一次写进实例设置，后续不再反复弹窗
+    // 只有可识别且未触发硬性限制的 JVM 才能保存为实例默认值。
     if (!result.hardBlock && result.currentJavaPath && result.currentJavaVersion != null) {
       options.push({
         id: 'fixed',
@@ -182,8 +181,6 @@ const useLaunchStore = defineStore('gameLaunch', () => {
       });
     }
 
-    // 能走到这个弹窗就说明当前 Java 不满足判据，选“继续”必须把 force 传下去：
-    // 否则后端会自己挑一份更合适的，用户的选择等于没生效
     if (result.currentJavaVersion != null)
       options.push({
         id: 'continue',
@@ -202,6 +199,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
       'warning',
     );
 
+    // “继续”仅对本次启动生效，需阻止后端自动替换用户选定的 JVM。
     if (selected === 'continue') {
       return { shouldLaunch: true, forceJavaMismatch: true };
     }
@@ -217,7 +215,6 @@ const useLaunchStore = defineStore('gameLaunch', () => {
           translate('launch.javaFixedTitle'),
           translate('launch.javaFixedHint', { name: instanceName }),
         );
-        // 实例设置已保存，后续启动不会再被闸门替换；本次仍带上 force 确保立即生效
         return { shouldLaunch: true, forceJavaMismatch: true };
       } catch (err) {
         logError('Failed to fix Java for instance', err, 'useGameLaunch');
@@ -265,7 +262,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     };
 
     try {
-      // 订阅失败也要走 finally，否则 isRepairing 会一直卡在任务中
+      // 订阅也可能失败，需与下载共用 finally 清理修复状态。
       await repairEventSub.subscribe();
       if (cancelling.value) return false;
       const mirror = settingsStore.downloadMirror || undefined;
@@ -356,6 +353,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
       !(await notificationStore.confirm(translate('launch.again'), translate('launch.confirmAgain', { name })))
     )
       return false;
+    // 后端预检从磁盘读取实例设置，必须等面板中防抖保存的修改写入后再继续。
     if (!(await writes.flush(name))) return false;
     if (authStore.authType === 'offline' && !(await authStore.waitForUsername()))
       throw new Error(translate('launch.nameSaveFailed'));
@@ -371,6 +369,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     return true;
   }
 
+  /** 返回 true 表示启动命令执行成功。游戏是否进入运行状态由进程事件确认。 */
   async function launchInstance(instanceName: string, onLoginRequired?: (name: string) => void): Promise<boolean> {
     if (loading.value) return false;
     if (!instanceName) {
@@ -394,7 +393,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
 
       if (!(await prepare(instanceName))) return false;
       const compatibility = await checkJava(instanceName);
-      // 有可选 JVM 时先确定本次选择，避免要求用户修复不会使用的架构。
+      // 原生库取决于 JVM 架构，已确定的 Java 路径要同时用于文件校验和修复。
       let javaResolve = compatibility?.recommendedJavaPath ? await resolveJava(instanceName, compatibility) : undefined;
       if (javaResolve && !javaResolve.shouldLaunch) return false;
       const path = javaResolve?.overrideJavaPath;
@@ -421,10 +420,7 @@ const useLaunchStore = defineStore('gameLaunch', () => {
     }
   }
 
-  /**
-   * 崩溃诊断里换过 Java 之后的重启入口：跳过兼容性前置校验，
-   * 用户刚在诊断弹窗里看过原因并做了选择，再弹一次是重复
-   */
+  /** 崩溃诊断中已选定 JVM，重启时跳过重复选择，仍按该 JVM 校验实例文件。 */
   async function relaunchWithJava(instanceName: string, javaPath: string): Promise<boolean> {
     if (loading.value) return false;
     try {

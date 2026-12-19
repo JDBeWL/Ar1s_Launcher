@@ -1,7 +1,6 @@
-//! 按清单并发补文件（不叫 download，避免和 `crate::services::download` 撞名）
+//! 整合包清单文件的并发下载。
 //!
-//! 复用 `download::download_file` 的断点续传；大文件先发，小文件后发，避免最后卡在几十个
-//! 几 KB 的配置上
+//! 按文件大小调度下载，分别跟踪每个文件的状态并汇总失败项。
 
 use super::progress::spawn_file_progress_reporter;
 use super::progress::{
@@ -23,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::Emitter;
 
-/// 并发下载整合包文件，复用 download_file 的断点续传
 impl ModpackInstaller {
     pub(super) async fn download_modpack_files(
         &self,
@@ -91,18 +89,18 @@ impl ModpackInstaller {
             let bytes_since_last = bytes_since_last.clone();
             let client = client.clone();
             let semaphore = semaphore.clone();
-            // Modrinth 每个文件给多个镜像：第一个当主源、第二个当备源
+            // 清单可为同一文件提供多个地址，当前选取前两个作为主源和备用源。
             let job = DownloadJob {
                 url: file.downloads.first().cloned().unwrap_or_default(),
                 fallback_urls: file.downloads.get(1).cloned().into_iter().collect(),
                 path: instance_dir.join(&file.path),
                 size: file.file_size.unwrap_or(0),
-                // index.json 允许 sha1 为空串，为空时不校验，否则好文件会被判坏
+                // 空字符串表示没有预期摘要，下载器仍执行适用的大小和归档检查。
                 hash: (!file.hashes.sha1.is_empty()).then(|| file.hashes.sha1.clone()),
             };
 
             let handle = tokio::spawn(async move {
-                // 许可在任务内部获取，理由同 batch.rs 的分段池：在派发循环里 await 会卡住整个循环
+                // 在任务内等待许可，避免阻塞其余文件的调度。
                 let Ok(_permit) = semaphore.acquire_owned().await else {
                     state.status.store(FILE_PENDING, Ordering::Release);
                     return;
@@ -113,7 +111,6 @@ impl ModpackInstaller {
                 }
                 state.status.store(FILE_DOWNLOADING, Ordering::Release);
 
-                // 重试时 .part 已经落了半截，download_file 会带 Range 续传而不是从头再下
                 let mut last_error: Option<LauncherError> = None;
                 for attempt in 0..3 {
                     if is_cancelled() {
@@ -152,7 +149,7 @@ impl ModpackInstaller {
                 if let Some(e) = last_error {
                     error!("无法下载文件 {}: {}", file_path, e);
                     state.status.store(FILE_FAILED, Ordering::Release);
-                    // 某个任务持锁 panic 时不级联引爆其余下载任务
+                    // 保留中毒锁中的失败记录，避免单个任务异常中断错误汇总。
                     failed
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())

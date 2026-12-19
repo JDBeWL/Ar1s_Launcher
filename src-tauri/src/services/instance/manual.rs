@@ -1,10 +1,15 @@
-//! 只在用户点击复查时更新待办。已核实的文件以后被更新或移除也不自动恢复。
+//! CurseForge 手动下载待办复查。
+//!
+//! 仅在显式复查时移除已核实的条目。之后更新或删除文件不会重新生成待办。
+
 use super::{acquire_instance_lock, get_dirs};
 use crate::errors::LauncherError;
 use crate::services::{config, curseforge::CfManualFile};
 use crate::utils::file_utils;
 use std::{collections::HashMap, fs, path::Path};
 
+/// 在实例锁内核验并保存剩余待办，返回仍未通过校验的条目。
+/// 平台未提供文件名时，`file_names` 使用下载页 URL 映射到用户指定的本地文件名。
 pub async fn check_manual_downloads(
     name: String,
     file_names: HashMap<String, String>,
@@ -35,7 +40,7 @@ fn check_pending(
     let count = files.len();
     let mut pending = Vec::new();
     for file in files {
-        // 只有平台没提供文件名时才接受用户补充的文件名，且只能检查实例内的单个文件。
+        // 平台提供的真实文件名优先，只有占位标识可以由用户补充。
         let name = if file.name.starts_with("projectID ") && file.name.contains(" / fileID ") {
             file_names.get(&file.url).map(String::as_str).unwrap_or("")
         } else {
@@ -48,6 +53,7 @@ fn check_pending(
             continue;
         }
         let hash = (!file.sha1.is_empty()).then_some(file.sha1.as_str());
+        // CurseForge 清单未区分资源包和模组，ZIP 也可能已被放入 resourcepacks。
         let verified = file_utils::verify_file(&dir.join("mods").join(name), hash, file.size)?
             || (name.to_ascii_lowercase().ends_with(".zip")
                 && file_utils::verify_file(

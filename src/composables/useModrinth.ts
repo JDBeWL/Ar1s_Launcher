@@ -1,8 +1,6 @@
 /**
- * 整合包搜索
- * 搜索词按回车提交，版本、加载器、分类、排序切换时立即重查并回到第一页；
- * source 切换数据源：Modrinth 官方 API 或 CurseForge（麦块开放 API 中转），
- * 传 getter 保持响应式——平台切换后搜索与分类选项都要跟着换
+ * Modrinth 与 CurseForge 整合包搜索
+ * 根据当前数据源提供筛选项，按请求顺序丢弃过期响应。
  */
 import { ref, computed, toValue, watch } from 'vue';
 import type { MaybeRefOrGetter } from 'vue';
@@ -54,8 +52,7 @@ export function useModrinth(
 
   const gameVersions = ref<string[]>([]);
   const loaders = ['fabric', 'forge', 'quilt', 'neoforge'];
-  // value 是 Modrinth 的英文分类 id，title 只用于界面展示
-  // 只能用 project_type=modpack 的那一组分类，模组分类（decoration、worldgen 之类）拿去筛整合包查不出东西
+  // Modrinth 按项目类型划分分类，筛选值须使用整合包的分类标识。
   const modrinthCategoryOptions = computed(() => [
     { title: translate('modpackBrowser.categories.adventure'), value: 'adventure' },
     { title: translate('modpackBrowser.categories.challenging'), value: 'challenging' },
@@ -69,8 +66,7 @@ export function useModrinth(
     { title: translate('modpackBrowser.categories.technology'), value: 'technology' },
   ]);
 
-  // CF 与 Modrinth 的分类 slug 完全不同（Modrinth 的 technology 在 CF 叫 tech），
-  // 选项列表按源切换；CF 的从麦块 API 的 categories 端点拉取，懒加载一次
+  // 两个平台的分类标识不通用，CurseForge 分类在首次查询时加载。
   const cfCategoryOptions = ref<{ title: string; value: string }[]>([]);
 
   const categoryOptions = computed(() =>
@@ -120,7 +116,7 @@ export function useModrinth(
     }
   }
 
-  // 筛选立即搜索与搜索词防抖搜索可并发，慢的旧响应后到会覆盖新结果
+  // 筛选变化和手动提交可能并发，只有最近一次请求可以更新结果。
   let modpackSearchSeq = 0;
   const cfPartialResults = ref(false);
 
@@ -175,7 +171,6 @@ export function useModrinth(
     searchFailed.value = false;
 
     if (sourceRef.value === 'curseforge') {
-      // 分类选项懒加载：不阻塞搜索，拉回来后下拉框自然更新
       void ensureCfCategories();
     }
 

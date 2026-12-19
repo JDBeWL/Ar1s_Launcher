@@ -1,14 +1,6 @@
 //! Forge / NeoForge 安装
 //!
-//! 新版本走官方 installer jar（跑 processors），老版本走手工拼库 + 改版本 JSON。
-//! 拆开的几块互相只通过 `libraries_dir` / 版本号这类数据打交道：
-//! - [`mirror`]：下载镜像与候选 URL 排序
-//! - [`versions`]：版本目录识别与版本号比较
-//! - [`java`]：安装器/processor 需要哪个 Java
-//! - [`fetch`]：带重试、校验与镜像回退的库下载
-//! - [`official`]：跑官方 installer 进程
-//! - [`legacy`] / [`modern`]：两条手工安装路径
-//! - [`processors`]：新版 Forge 的 processor 执行器
+//! 根据安装包结构选择适用的安装流程，准备共享依赖库并生成实例的版本描述。
 
 mod fetch;
 mod java;

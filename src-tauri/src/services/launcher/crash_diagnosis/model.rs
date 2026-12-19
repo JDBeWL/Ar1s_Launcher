@@ -7,7 +7,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Confidence {
-    /// 日志里有直接点名的原文
+    /// 日志直接指明故障原因。
     High,
     /// 特征命中但因果需要推断
     Medium,
@@ -52,9 +52,9 @@ pub struct Evidence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FindingRole {
-    /// 直接导致这次起不来的那条
+    /// 诊断判定的直接原因。
     Root,
-    /// 被根因带出来的下游报错
+    /// 可能由其他故障引发的后续错误。
     Symptom,
 }
 
@@ -76,9 +76,9 @@ pub struct Finding {
     pub summary: String,
     pub conclusion: String,
     pub confidence: Confidence,
-    /// 「问题模组」/「问题类」这类人话标签，由每条规则自己给
+    /// `culprits` 中对象的类别标签，例如“问题模组”或“问题类”。
     pub culprit_label: &'static str,
-    /// 能定位到 mods 目录里的哪个 jar / 哪个类
+    /// 可从证据中定位的 JAR 文件名或类名。
     pub culprits: Vec<String>,
     pub evidence: Vec<Evidence>,
     pub suggestion: String,
@@ -96,7 +96,7 @@ pub struct ContextLine {
 pub struct SuggestedJava {
     pub path: String,
     pub version: u32,
-    /// true 表示低于判据下限；只在 Java 太新导致的崩溃里给，仅作尝试
+    /// 该候选低于实例要求的最低版本，仅供排查当前 Java 过新导致的故障。
     pub below_requirement: bool,
 }
 
@@ -113,9 +113,9 @@ pub struct CrashDiagnosis {
     pub raw_output: String,
     /// 复制按钮用的纯文本，与弹窗同源
     pub report_text: String,
-    /// 实例 id：弹窗里的“换 Java 重试”要拿它直接重启
+    /// 发生崩溃的实例标识，供前端重试启动时使用。
     pub instance: String,
-    /// 判据允许、且不是本次用过的那份 Java；有它才给得出重试按钮
+    /// 供重试使用的其他 JVM，是否低于兼容下限由 `below_requirement` 标明。
     pub suggested_java: Option<SuggestedJava>,
 }
 
@@ -134,6 +134,6 @@ pub struct LaunchContext {
     pub used_java_version: Option<u32>,
     pub memory_mb: u32,
     pub mod_files: Vec<String>,
-    /// 进程起来到退出之间跑了多久，用来分清「秒崩」和「玩几分钟才崩」
+    /// 从进程启动到退出的秒数，用于区分启动阶段和运行期间的崩溃。
     pub runtime_secs: Option<u64>,
 }

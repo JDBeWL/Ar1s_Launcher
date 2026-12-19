@@ -14,9 +14,9 @@ use std::path::Path;
 pub const INDEX_FILE: &str = "modrinth.index.json";
 pub const OVERRIDES_DIR: &str = "overrides";
 pub const CLIENT_OVERRIDES_DIR: &str = "client-overrides";
-/// 目前只有 formatVersion 1，别的值宁可拒绝也不要瞎猜字段含义
+/// 按 `formatVersion` 校验索引结构，拒绝无法解释的版本。
 pub const SUPPORTED_FORMAT_VERSION: u32 = 1;
-/// index 本身不可能有这么大，超过就是恶意包
+/// 限制解压后的索引大小，控制读取外部压缩包时的内存占用。
 const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,8 +180,7 @@ pub fn read_index_from_archive(path: &Path) -> Result<ModrinthIndex, LauncherErr
     }
 
     let mut text = String::new();
-    // 上面的上限依赖 zip 头声明的 size，可以造假；按实际解压出的字节流再限一次，
-    // 恶意包把索引炸到几百 MB 时最多读 MAX_INDEX_BYTES 就截断
+    // ZIP 头中的声明长度可能与实际内容不符，因此同时限制解压流的读取量。
     entry.take(MAX_INDEX_BYTES).read_to_string(&mut text)?;
     let index: ModrinthIndex =
         serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| {

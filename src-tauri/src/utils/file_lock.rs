@@ -1,8 +1,7 @@
 //! 跨进程文件锁
 //!
-//! 锁文件由内核在最后一个持有者释放时删除，进程被强杀也不留垃圾。
-//! Windows：`FILE_FLAG_DELETE_ON_CLOSE` 加共享模式做互斥（独占 `share_mode(0)`，共享 READ|DELETE）。
-//! Unix：`flock`，加锁后必须确认路径仍指向同一个 inode，否则说明别人删了重建，要重来；释放时先 unlink 再关闭。
+//! Windows 通过文件共享模式互斥，最后一个句柄关闭时由系统删除锁文件。
+//! Unix 使用文件锁并核对设备号与 inode，释放后尝试清理文件。文件存在本身不能证明锁被占用。
 
 use crate::errors::LauncherError;
 use std::fs::File;
@@ -11,26 +10,22 @@ use std::time::{Duration, Instant};
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
+/// 持有期间保护临界区，离开作用域时释放锁。共享锁可并存，排他锁与其他持有者互斥。
 #[derive(Debug)]
 pub struct FileLock {
-    /// Windows 下只靠持有句柄维持锁（句柄关闭即删文件），Unix 下还要显式解锁
     #[cfg_attr(windows, allow(dead_code))]
     file: File,
-    /// Unix 下释放时要 unlink，Windows 靠内核删除，不需要路径
+    /// Unix 需要在解锁后按路径重新打开文件，判断是否可以清理。
     #[cfg(unix)]
     path: std::path::PathBuf,
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        // Windows 由 DELETE_ON_CLOSE 负责，这里什么都不用做
         #[cfg(unix)]
         {
-            // 先解锁，再判断能不能删。
-            //
-            // 共享锁允许多个持有者，第一个释放时直接 remove_file 会让其余持有者锁在一个已删除的
-            // inode 上，新来的排他锁就能在新建的空文件上成功——互斥失效，正在跑的游戏被当成"没人在跑"。
-            // 所以解锁后抢一次排他锁：抢得到才删，抢不到原样留着，等最后一个持有者释放
+            // 共享持有者可能仍在使用同一个 inode。直接删除路径会让后续请求锁定新文件，绕过互斥。
+            // 先释放当前锁，仅在重新获得排他锁后尝试删除路径。
             let _ = self.file.unlock();
 
             if let Ok(file) = std::fs::OpenOptions::new()
@@ -39,7 +34,6 @@ impl Drop for FileLock {
                 .open(&self.path)
                 && file.try_lock().is_ok()
             {
-                // 仍持有排他锁时删除：删除与重建之间不会有人插队
                 let _ = std::fs::remove_file(&self.path);
                 let _ = file.unlock();
             }
@@ -59,8 +53,6 @@ fn open_error(path: &Path, err: std::io::Error) -> LauncherError {
     LauncherError::Custom(format!("打开锁文件 {} 失败: {}", path.display(), err))
 }
 
-// ---------------------------------------------------------------- Windows
-
 #[cfg(windows)]
 mod platform {
     use std::fs::{File, OpenOptions};
@@ -78,7 +70,7 @@ mod platform {
     const ERROR_ACCESS_DENIED: i32 = 5;
     const ERROR_SHARING_VIOLATION: i32 = 32;
 
-    /// 共享模式冲突就是"别人正持有"，当作可重试的忙
+    /// 共享模式冲突和访问被拒绝均按暂时占用处理，交由上层限时重试。
     pub fn is_busy(err: &io::Error) -> bool {
         matches!(
             err.raw_os_error(),
@@ -125,8 +117,6 @@ mod platform {
     }
 }
 
-// ------------------------------------------------------------------- Unix
-
 #[cfg(unix)]
 mod platform {
     use std::fs::{File, OpenOptions};
@@ -150,9 +140,7 @@ mod platform {
         open_exclusive(path)
     }
 
-    /// 加锁成功后确认路径仍指向我们锁住的那个 inode。
-    /// 不匹配说明别人在我们打开与加锁之间删掉重建了文件，必须重来，
-    /// 否则会锁着一个已经没人引用的旧 inode，互斥就失效了
+    /// 确认路径仍指向已加锁的文件。打开和加锁之间路径可能被重建，此时必须重新获取锁。
     pub fn still_owns_path(file: &File, path: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
 
@@ -162,8 +150,6 @@ mod platform {
         opened.dev() == current.dev() && opened.ino() == current.ino()
     }
 }
-
-// ------------------------------------------------------------------- 通用
 
 fn try_open(path: &Path, shared: bool) -> Result<Option<File>, LauncherError> {
     let result = if shared {
@@ -261,12 +247,12 @@ async fn acquire_async_with(
     }
 }
 
-/// 同步获取排他锁；配置写入这类短临界区用它
+/// 同步获取排他锁。超时返回 `LauncherError::Busy`，零超时仍会尝试一次。
 pub fn acquire(path: &Path, timeout: Duration) -> Result<FileLock, LauncherError> {
     acquire_with(path, timeout, false)
 }
 
-/// 异步获取排他锁；下载、token 刷新这类可能等较久的场景用它，避免阻塞 worker
+/// 异步等待排他锁，重试间隔内让出执行线程。超过等待期限时返回 `LauncherError::Busy`。
 pub async fn acquire_async(path: &Path, timeout: Duration) -> Result<FileLock, LauncherError> {
     acquire_async_with(path, timeout, false).await
 }
@@ -284,17 +270,15 @@ pub fn acquire_shared(path: &Path, timeout: Duration) -> Result<FileLock, Launch
     acquire_with(path, timeout, true)
 }
 
-/// 只用于旧版本遗留或异常中断留下的空壳。判断依据是"能否独占获取"：
-/// 抢得到就说明确实没人持有，随即 drop 让内核删除；抢不到说明正被使用，必须原样保留。
+/// 尝试通过短暂获取排他锁来清理残留文件。
 ///
-/// 返回 true 表示文件已被清掉（或本来就不存在）
+/// 路径不存在或成功取得并释放锁时返回 `true`。清理属于尽力操作，不保证返回时路径仍为空。
 pub fn remove_if_unused(path: &Path) -> bool {
     if !path.exists() {
         return true;
     }
     match acquire(path, Duration::from_millis(20)) {
         Ok(lock) => {
-            // 显式 drop 触发内核删除（Windows）或 unlink（Unix）
             drop(lock);
             true
         }
@@ -324,9 +308,7 @@ mod tests {
     use super::{acquire, acquire_async, acquire_shared};
     use std::time::Duration;
 
-    /// 多个共享持有者可以共存，且任何一个释放都不能删掉别人的锁文件
-    ///
-    /// 这条只在 Linux CI 上有意义：Windows 靠 DELETE_ON_CLOSE 天然成立
+    /// 释放一个共享锁后，其余持有者仍应阻止新的排他锁。
     #[test]
     fn test_multiple_shared_locks_can_coexist() {
         let dir = tempfile::TempDir::new().unwrap();

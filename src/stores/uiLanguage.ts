@@ -1,8 +1,6 @@
 /**
  * 界面语言状态
- *
- * 语言以配置文件里的 uiLanguage 为准，localStorage 只当首屏缓存；
- * 切语言时同时更新 i18n、<html lang>、localStorage 与配置。
+ * 从启动器配置恢复界面语言，并保存用户的语言选择。
  */
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
@@ -15,7 +13,7 @@ export const UI_LANGUAGE_CONFIG_KEY = 'uiLanguage';
 
 export interface UiLanguageOption {
   value: UiLocale;
-  /** 用各自语言书写，切到别的语言时这一项也不会变成看不懂的文字 */
+  /** 使用语言自称，便于用户在切换语言后识别该选项。 */
   nativeName: string;
 }
 
@@ -36,7 +34,6 @@ export const useUiLanguageStore = defineStore('uiLanguage', () => {
     setLocale(next);
   }
 
-  /** 首屏：先用缓存/系统语言，再以配置文件为准 */
   async function load() {
     try {
       const stored = await configApi.loadConfigKey(UI_LANGUAGE_CONFIG_KEY);
@@ -45,13 +42,14 @@ export const useUiLanguageStore = defineStore('uiLanguage', () => {
         apply(normalized);
         return;
       }
-      // 配置里没有：沿用首屏推断值，顺手落盘，免得每次启动都重新猜
+      // 配置缺失或无效时保存首屏选择，避免下次启动随系统语言改变。
       await configApi.saveConfigKey(UI_LANGUAGE_CONFIG_KEY, current.value);
     } catch (err) {
       logError('Failed to load UI language', err, 'UiLanguageStore');
     }
   }
 
+  /** 立即应用语言选择。配置写入失败时保留当前会话的显示语言。 */
   async function setLanguage(next: UiLocale) {
     if (next === current.value) return;
     apply(next);

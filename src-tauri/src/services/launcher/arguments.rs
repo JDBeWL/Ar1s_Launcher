@@ -177,9 +177,8 @@ pub fn build_arguments(
     (jvm_args, game_args_vec)
 }
 
-/// 旧 Forge 的 F3 是 `<实例>/<brand>/<versionType>`，版本行保留实例名，启动器标签交给 `--versionType`；
-/// 新 F3 和 Fabric 不显示 versionType，用 `实例名 - 启动器版本` 放进 `--version`。
-/// 不要改 `${version_name}`：Forge 的 `ignoreList` 还要用它拼基础 jar 名
+/// 根据调试界面的显示规则调整 `--version`。旧版 Forge 通过 `--versionType` 显示启动器信息。
+/// 保留 `${version_name}` 的原始语义，Forge 的 `ignoreList` 使用它拼接基础 JAR 名。
 fn apply_launcher_branding(
     game_args: &mut [String],
     instance_name: &str,
@@ -397,8 +396,7 @@ mod tests {
         GameConfig::default()
     }
 
-    /// 关闭版本隔离后 `--gameDir` 必须是根目录。
-    /// 这一项要是和模组管理用的目录不一致，就会出现"列表里有模组、游戏里没有"
+    /// `--gameDir` 与模组管理必须使用相同的隔离规则。
     #[test]
     fn test_game_directory_follows_isolation_setting() {
         let json = serde_json::json!({
@@ -606,7 +604,7 @@ mod tests {
         );
     }
 
-    /// 每个占位符都必须换掉，漏一个就把 ${...} 字面量原样喂给 JVM
+    /// 未解析的占位符会作为字面量传给 JVM。
     #[test]
     fn test_all_mojang_placeholders_get_resolved() {
         let json = serde_json::json!({

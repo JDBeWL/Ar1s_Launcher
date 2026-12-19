@@ -1,9 +1,6 @@
 /**
  * 多语言入口
- *
- * 语言按「界面语言」单独保存，与游戏内语言（config 里的 language）互不影响。
- * 首屏先用 localStorage 里的值，App.vue 挂载后再用配置文件里的值覆盖，
- * 避免启动瞬间闪一下默认语言。
+ * 界面语言与游戏语言独立。首屏使用本地缓存或系统语言，配置加载后由语言状态同步。
  */
 import { createI18n } from 'vue-i18n';
 import zhCN from './locales/zh-CN';
@@ -23,10 +20,9 @@ export function isSupportedLocale(value: unknown): value is UiLocale {
   return typeof value === 'string' && SUPPORTED_SET.has(value);
 }
 
-/** 把 zh / zh-hans / en-US / zh_CN 之类的值收敛到我们支持的两种 */
+/** 将区域、文字变体及下划线形式的语言标记映射到受支持的界面语言。 */
 export function normalizeLocale(value: string | null | undefined): UiLocale | null {
   if (!value) return null;
-  // 下划线写法（zh_CN）也常见，先统一成 BCP 47 的连字符形式再判断
   const lower = value.trim().toLowerCase().replace(/_/g, '-');
   if (lower === 'zh' || lower === 'zh-cn' || lower === 'zh-hans' || lower.startsWith('zh-')) return 'zh-CN';
   if (lower === 'en' || lower === 'en-us' || lower.startsWith('en-')) return 'en-US';
@@ -59,30 +55,22 @@ export function detectLocale(): UiLocale {
 export const i18n = createI18n({
   legacy: false,
   globalInjection: true,
-  // 刻意收成 string：locale 的联合类型会让 Vuetify 的 vue-i18n 适配器对不上签名，
-  // 合法值由 normalizeLocale / setLocale 把关
+  // Vuetify 的翻译适配器需要 string 类型，支持的语言范围由 normalizeLocale 和 setLocale 约束。
   locale: detectLocale() as string,
   fallbackLocale: DEFAULT_LOCALE,
   messages: {
     'zh-CN': zhCN,
     'en-US': enUS,
   },
-  // 开发时缺键要看得见，生产环境不刷屏
   missingWarn: import.meta.env.DEV,
   fallbackWarn: false,
 });
 
-/** 当前界面语言 */
 export function currentLocale(): UiLocale {
   return normalizeLocale(i18n.global.locale.value) ?? DEFAULT_LOCALE;
 }
 
-/**
- * 切换界面语言
- *
- * 同步 <html lang>，让浏览器与屏幕阅读器拿到正确的语言；
- * 持久化交给调用方（App.vue 写配置、GeneralSettings 立即写）。
- */
+/** 同步翻译、文档语言和首屏缓存。写入启动器配置由 `useUiLanguageStore` 负责。 */
 export function setLocale(locale: UiLocale): void {
   i18n.global.locale.value = locale;
   if (typeof document !== 'undefined') {
@@ -99,12 +87,7 @@ interface ComposerLike {
   t: (key: string, named?: Record<string, unknown>, plural?: number) => string;
 }
 
-/**
- * 在组件外（store、composable、工具函数）取翻译
- *
- * 组件里一律用模板的 `$t` 或 `useI18n()`；这里给没有 setup 上下文的地方用，
- * 读的是全局 composer，所以同样会跟随语言切换。
- */
+/** 供组件上下文之外的调用方使用，每次调用时读取全局翻译器的当前语言。 */
 export function translate(key: string, named?: Record<string, unknown>, plural?: number): string {
   const composer = i18n.global as unknown as ComposerLike;
   if (plural !== undefined) {

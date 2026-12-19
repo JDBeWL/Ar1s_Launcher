@@ -94,13 +94,13 @@ export const useNotificationStore = defineStore('notification', () => {
     dialogVisible.value = false;
   }
 
+  /** 同一时间只展示一个确认框。新请求会让上一个尚未答复的请求以 `false` 结束。 */
   function confirm(
     title: string,
     content: string,
     type: NotificationType = 'warning',
     isDestructive = false,
   ): Promise<boolean> {
-    // resolver 只有一个槽位，前一个没答的必须先按"取消"结算，否则它的 await 永远挂着
     confirmResolve?.(false);
 
     confirmTitle.value = title;
@@ -122,6 +122,7 @@ export const useNotificationStore = defineStore('notification', () => {
     }
   }
 
+  /** 返回选项 ID。用户取消或弹窗被下一次选择请求替换时返回 `null`。 */
   function choice(
     title: string,
     content: string,

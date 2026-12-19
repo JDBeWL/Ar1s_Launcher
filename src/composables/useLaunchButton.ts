@@ -1,3 +1,4 @@
+/** 启动按钮根据当前任务和实例已有进程区分等待、首次启动与再次启动。 */
 import { useGameProcesses } from '../stores/gameProcesses';
 import { useI18n } from 'vue-i18n';
 

@@ -10,6 +10,7 @@ export const versionApi = {
     return withCache(CacheKeys.VERSIONS, () => dedupedInvoke<VersionManifest>('get_versions'));
   },
 
+  /** `owner` 决定取消操作的作用范围，`operationId` 用于从进度事件中识别本次下载。 */
   async downloadVersion(
     versionId: string,
     mirror?: string,
@@ -17,7 +18,6 @@ export const versionApi = {
     operationId = crypto.randomUUID(),
     javaPath?: string,
   ): Promise<void> {
-    // 下载不去重，每次都是新请求
     return withGameDirInfoInvalidation(() =>
       invokeLong('download_version', { versionId, mirror, owner, operationId, javaPath }),
     );
@@ -27,6 +27,7 @@ export const versionApi = {
     return invokeCommand('cancel_download', { owner });
   },
 
+  /** 按指定 JVM 的架构校验所需文件。返回空数组表示无需修复。 */
   async validateVersionFiles(versionId: string, javaPath?: string): Promise<string[]> {
     return dedupedInvokeLong<string[]>('validate_version_files', { versionId, javaPath });
   },

@@ -11,7 +11,6 @@ export function useVersionManager() {
   const installedVersions = ref<string[]>([]);
   const loading = ref(false);
   const gameDir = ref('');
-  // 避免重复注册窗口监听
   let focusListening = false;
 
   const eventSub = useEventSubscription<string>('game-dir-changed', (event) => {
@@ -43,13 +42,13 @@ export function useVersionManager() {
   }
 
   async function initListeners() {
-    // 订阅失败只记日志：让调用方 onMounted 正常走完，别把页面卡在骨架屏
+    // 订阅失败不影响初次加载和窗口聚焦时的刷新。
     try {
       await eventSub.subscribe();
     } catch (err) {
       logError('Failed to subscribe game-dir-changed', err, 'useVersionManager');
     }
-    // 另一个实例可能刚创建/删除了版本；切回窗口时重新扫一遍目录
+    // 其他启动器进程可能修改版本目录，窗口重新获得焦点后更新列表。
     if (!focusListening) {
       window.addEventListener('focus', loadGameDir);
       focusListening = true;
@@ -64,7 +63,7 @@ export function useVersionManager() {
     }
   }
 
-  // 卸载时必须移除监听：在首页与下载页之间来回切会不断叠加 focus 监听，每次切回窗口触发多次 IPC
+  // 窗口监听独立于组件生命周期，卸载时移除可避免重复触发 IPC。
   onScopeDispose(cleanup);
 
   return {

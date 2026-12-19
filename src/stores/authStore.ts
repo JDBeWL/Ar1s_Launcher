@@ -65,6 +65,7 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const status: AuthStatus = await userApi.getAuthStatus();
       if (request !== statusRequest) return false;
+      // 查询期间可能发生完整的一轮编辑和保存，需同时核对保存任务和未提交标记。
       if (
         status.authType === 'offline' &&
         status.username !== undefined &&
@@ -74,7 +75,6 @@ export const useAuthStore = defineStore('auth', () => {
       )
         username.value = status.username ?? '';
       authType.value = status.authType;
-      // 后端已经按认证类型过滤过，离线模式下拿到的一定是 null
       msSkinUrl.value = status.skinUrl || '';
       if (status.authType === 'microsoft' && status.loggedIn) {
         msLoggedIn.value = true;
@@ -82,8 +82,7 @@ export const useAuthStore = defineStore('auth', () => {
         msUuid.value = status.uuid || '';
         msExpiresAt.value = status.expiresAt || null;
       } else {
-        // 另一实例登出或 token 失效时后端会报告未登录，本地状态要跟着回滚，
-        // 否则界面继续显示已登录，启动时才在令牌上失败
+        // 另一启动器进程可能已登出，此处同步清除本地的 Microsoft 身份。
         msLoggedIn.value = false;
         msUsername.value = '';
         msUuid.value = '';
@@ -120,8 +119,9 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  // 快速离开账户页时，首页应读取最后一次输入保存后的值。
+  // 离线昵称按输入顺序保存，切换页面或启动游戏时可以等待最后一次写入。
   let usernameSave = Promise.resolve(true);
+  /** 保存失败或仍有未提交的编辑时返回 false，防止使用旧昵称启动。 */
   function waitForUsername() {
     return usernameSave.then((ok) => ok && !dirty);
   }

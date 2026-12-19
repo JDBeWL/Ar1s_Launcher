@@ -1,6 +1,6 @@
 //! 实例级设置文件
 //!
-//! 字段为 None 表示跟随全局；损坏或越界的文件按默认值处理，不阻塞启动。
+//! 读取时对缺失、格式错误或数值越界的配置使用默认值。其他读取错误仍返回给调用方。
 
 use std::fs;
 use std::io::Write;
@@ -24,6 +24,7 @@ pub fn load(instance_name: &str) -> Result<InstanceSettings, LauncherError> {
     read_from_instance_dir(&dir)
 }
 
+/// 规范化并校验完整设置后替换实例配置文件。校验失败时保留原文件。
 pub fn save(instance_name: &str, settings: InstanceSettings) -> Result<(), LauncherError> {
     let settings = settings.normalized();
     settings.validate()?;

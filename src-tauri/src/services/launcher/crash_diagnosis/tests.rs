@@ -635,8 +635,7 @@ fn ctx_quilt_26_3() -> LaunchContext {
     }
 }
 
-/// Quilt 0.20.0-beta.9 自带 ASM 9.5，读不了 Java 25 的类。
-/// 此时“换 Java”是句废话——本次就是 25，该换的是加载器。
+/// 当前 JVM 已是 Java 25，无法读取字节码的是 Quilt 内置的 ASM，因此应提示升级加载器。
 #[test]
 fn test_loader_too_old_advice_is_to_upgrade_loader_not_java() {
     let log = "\

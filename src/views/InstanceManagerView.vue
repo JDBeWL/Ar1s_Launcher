@@ -99,7 +99,7 @@ async function loadInstances() {
   if (refreshing.value) return;
 
   refreshing.value = true;
-  // 只有列表为空时才铺骨架屏；有旧数据时静默刷新，避免每次进来都闪一下
+  // 存在缓存时保留可见列表，避免后台刷新重置页面的加载状态。
   if (instances.value.length === 0) {
     loading.value = true;
   }
@@ -208,7 +208,7 @@ watch(viewMode, (v) => localStorage.setItem('instanceViewMode', v));
 watch(sortBy, (v) => localStorage.setItem('instanceSortBy', v));
 
 function handleWindowFocus() {
-  // 刚拉过就不再拉：切回窗口时列表原地更新，不整页重排
+  // 文件选择器等短暂的焦点切换可能连续触发刷新，复用刚加载的结果。
   if (Date.now() - lastLoadedAt < 2000) return;
   void loadInstances();
 }

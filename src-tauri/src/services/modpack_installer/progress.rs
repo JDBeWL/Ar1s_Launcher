@@ -1,6 +1,6 @@
 //! 进度采样与上报
 //!
-//! 下载线程只更新原子量，真正的快照与 emit 走 250ms 节流，避免上千个文件把事件队列打满
+//! 下载任务更新原子计数器，独立任务定期汇总快照，控制前端事件频率。
 
 use crate::services::modpack_format::ModrinthIndexFile;
 use std::sync::Arc;
@@ -24,11 +24,13 @@ pub struct ModpackActiveFile {
 
 #[derive(Clone, serde::Serialize)]
 pub struct ModpackFilesProgress {
+    /// 仅包含正在传输的文件，已完成和等待中的文件只计入汇总。
     pub files: Vec<ModpackActiveFile>,
     pub completed_files: usize,
     pub total_files: usize,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
+    /// 按两次采样的字节增量计算的合计速率，单位为 B/s。
     pub speed: f64,
 }
 
@@ -89,7 +91,7 @@ pub(super) fn snapshot_files(states: &[Arc<ModpackFileState>], speed: f64) -> Mo
 
 pub(super) fn dispatch_order(files: &[ModrinthIndexFile]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..files.len()).collect();
-    // 大文件先占并发槽，避免最后只剩几个大文件把安装拖住
+    // 先调度大文件，使其下载时间与其他文件的传输重叠。
     order.sort_by_key(|&index| std::cmp::Reverse(files[index].file_size.unwrap_or(0)));
     order
 }

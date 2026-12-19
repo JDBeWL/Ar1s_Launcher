@@ -1,3 +1,7 @@
+/**
+ * 实例摘要与搜索
+ * 列表展示和搜索共用本地化版本标签，多个关键词须全部匹配。
+ */
 import { useI18n } from 'vue-i18n';
 import type { GameInstance } from '../types/events';
 export function useInstanceInfo() {

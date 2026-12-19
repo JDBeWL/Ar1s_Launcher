@@ -1,3 +1,7 @@
+/**
+ * 游戏进程状态
+ * 同一实例可以启动多次，按 PID 记录进程，退出时只移除对应记录。
+ */
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 export interface GameProcess {

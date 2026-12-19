@@ -1,9 +1,7 @@
 //! 崩溃日志特征诊断
 //!
-//! 判据只来自三处：日志原文特征、实例版本 JSON 的声明、本次实际用于启动的 Java；一条都没命中就如实说未识别。
-//!
-//! 规则本身在 [`rules`]（一张按优先级排好的表），这里只做三件事：跑表、把下游报错降级成表象、
-//! 拼装给人看的上下文与纯文本报告。
+//! 综合进程输出、JVM 错误日志、游戏崩溃报告和启动环境，区分根因与关联症状，
+//! 为前端弹窗和纯文本报告生成一致的诊断结果。
 
 mod model;
 mod rules;
@@ -14,11 +12,10 @@ pub use model::*;
 use rules::{ParsedCrashReport, RuleInput, collect_findings, rule_java_above_declared};
 use text::{context_lines, excerpt_window, plain_text, raw_window};
 
-/// 测试用它校验原文截断的边界
 #[cfg(test)]
 pub(crate) use text::RAW_OUTPUT_MAX_LINES;
 
-/// 表象的统一文案：不再让人去动其实没坏的模组
+/// 将可能由工具链故障引发的下游错误标为症状，避免对同一根因给出冲突的修复建议。
 fn as_symptom(mut finding: Finding) -> Finding {
     if matches!(
         finding.kind,
@@ -76,6 +73,7 @@ fn broken_loader_precedes_mixin() {
     assert!(d.headline.contains("加载器"));
 }
 
+/// 在没有游戏崩溃报告时，仅根据启动上下文、进程输出和可选的 JVM 错误日志诊断。
 pub fn diagnose(
     exit_code: Option<i32>,
     lines: &[String],
@@ -85,6 +83,8 @@ pub fn diagnose(
     diagnose_with_crash_report(exit_code, lines, ctx, hs_err, None)
 }
 
+/// 生成本次运行的诊断。未识别出已知特征时仍保留可供排查的原始证据。
+/// 标题优先采用首条根因摘要，缺少根因时才回退到第一条发现。
 pub fn diagnose_with_crash_report(
     exit_code: Option<i32>,
     lines: &[String],
@@ -105,12 +105,11 @@ pub fn diagnose_with_crash_report(
     let mut findings = outcome.findings;
     let recognized = outcome.recognized;
 
-    // 工具链读不了本次 JDK 的 class 时，mixin 和缺类都只是下游表象；
-    // 根因已经点名 Java，就不再补一条「Java 高于声明」的重复推断
+    // 工具链无法读取字节码时，后续的 Mixin 或缺类错误可能是连锁反应。
     let toolchain_root = findings
         .iter()
         .any(|f| f.kind == FindingKind::ClassReaderTooOld);
-    // 已经点名过 Java（模块访问被拒）就不再补一条更弱的同义推断
+    // 已有直接指向 Java 版本的证据时，跳过基于版本声明的较弱推断。
     let java_already_named = findings.iter().any(|f| f.kind == FindingKind::JavaVersion);
     if toolchain_root {
         findings = findings.into_iter().map(as_symptom).collect();

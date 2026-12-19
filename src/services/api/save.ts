@@ -16,6 +16,10 @@ export const saveApi = {
     return invokeLong<SaveBackupInfo>('backup_save', { instanceName, world });
   },
 
+  /**
+   * 将备份恢复到同名世界。`expectedIsolation` 是用户确认时的目标隔离模式。
+   * `allowTransfer` 允许来源未知或跨隔离模式恢复，目标模式发生变化时仍需重新确认。
+   */
   async restore(
     instanceName: string,
     world: string,
@@ -30,6 +34,7 @@ export const saveApi = {
     await invokeLong('delete_save_backup', { instanceName, world, fileName });
   },
 
+  /** 支持部分成功。`imported` 为实际导入的目录名，`skipped` 为未导入的来源路径。 */
   async importSaves(instanceName: string, sourcePaths: string[]): Promise<SaveImportSummary> {
     return invokeLong<SaveImportSummary>('import_saves', { instanceName, sourcePaths });
   },

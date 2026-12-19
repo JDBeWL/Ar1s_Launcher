@@ -1,7 +1,6 @@
 //! 安装计划
 //!
-//! 三种来源（Modrinth 在线、CurseForge 在线、本地压缩包）最终都收敛成一份 `ModpackPlan`，
-//! 路径计算统一由 `build_targets` 负责，后面的阶段不再关心数据是怎么来的
+//! 将不同来源的清单转换为统一安装计划，并根据实例名和隔离设置确定目标路径。
 
 use super::local::{read_archive_index, read_archive_manifest, trimmed_or};
 use super::progress::progress_emitter;
@@ -40,7 +39,7 @@ pub(super) struct ModpackPlan {
     pub(super) loaders: Vec<String>,
     pub(super) index: ModrinthIndex,
     pub(super) archive_path: PathBuf,
-    /// 在线安装下载到 temp 的包可以删；用户自己的本地文件绝不能删
+    /// 只有在线下载的临时包可在安装结束后删除，本地导入必须保留源文件。
     pub(super) remove_archive_after: bool,
 }
 
@@ -48,8 +47,7 @@ pub(super) fn build_targets(
     config: &crate::models::GameConfig,
     instance_name: &str,
 ) -> Result<InstallTargets, LauncherError> {
-    // 关掉隔离后整合包会直接覆盖所有实例共用的 mods / config / saves，
-    // 失败时又没法区分哪些文件是这次写的，回滚会误删别人的内容：只能拒绝
+    // 共享目录无法区分本次安装写入的文件和已有数据，按实例回滚要求开启版本隔离。
     if !config.version_isolation {
         return Err(LauncherError::Custom(
             "版本隔离已关闭：整合包会写入所有实例共用的 mods / config / saves，安装失败也无法回滚。请先在设置中开启版本隔离再安装整合包。"

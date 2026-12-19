@@ -149,7 +149,7 @@ async function copyDialogContent() {
   margin: 0;
 }
 
-/* 诊断报告是多行的，默认会被 HTML 折叠成一坨 */
+/* 保留诊断报告的换行，便于区分多行错误上下文。 */
 .choice-content {
   white-space: pre-line;
   max-height: 40vh;

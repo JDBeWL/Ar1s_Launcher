@@ -1,6 +1,6 @@
 /**
- * 版本下载状态存储
- * 订阅 download-progress 维护进度与错误，取消失败时回退成 emit 事件
+ * 版本下载队列
+ * 串行执行版本下载，失败时保留当前任务，等待用户重试或跳过。
  */
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
@@ -33,6 +33,7 @@ export const useDownloadStore = defineStore('download', () => {
   const isDownloading = computed(() => downloadProgress.value.status === 'downloading');
   const cancelling = ref(false);
   const downloadError = ref<string | null>(null);
+  // 实例创建、整合包安装和修复也会写入游戏目录。外部任务全部结束后再启动下一项。
   const external = new Set<string>();
   let currentId = crypto.randomUUID();
   const percentage = computed(() => {
@@ -96,7 +97,7 @@ export const useDownloadStore = defineStore('download', () => {
         logError('Download failed', err, 'DownloadStore');
         downloadError.value = getErrorMessage(err) || translate('downloadStatus.unknownError');
         downloadProgress.value.status = 'error';
-        // 暂停队列，保留出错的版本和镜像，等待用户重试或跳过。
+        // 保留 current 阻止新的入队操作绕过失败任务。
         return;
       }
     } finally {
@@ -123,6 +124,7 @@ export const useDownloadStore = defineStore('download', () => {
   }
   async function cancelDownload() {
     if (!isDownloading.value || cancelling.value) return;
+    // 取消请求返回时队列可能已经推进，旧请求的失败不能触发对下一项的取消。
     const job = current.value;
     cancelling.value = true;
     try {

@@ -1,10 +1,5 @@
 <script setup lang="ts">
-/**
- * 主题色选择器
- *
- * 预设展示主色、次色容器和第三色容器；色块固定取浅色 tone 40，
- * 深色模式的浅色调主色偏粉白，十颗摆一起分不出色相。
- */
+/** 主题预设使用浅色方案的主色及次要容器色预览，使明暗模式下的色样保持一致。 */
 import { computed, useId } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { buildTheme } from '../../theme/md3';

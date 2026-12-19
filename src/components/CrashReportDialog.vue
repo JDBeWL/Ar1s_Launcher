@@ -20,7 +20,7 @@ const findings = computed(() => diagnosis.value?.findings ?? []);
 const context = computed(() => diagnosis.value?.context ?? []);
 const excerpt = computed(() => diagnosis.value?.excerpt ?? []);
 
-/** 这个弹窗也会接住运行期崩溃，标题不能一律写“启动失败” */
+// 弹窗同时处理启动和运行期间的崩溃，标题按诊断结果区分。
 const title = computed(() => {
   if (diagnosis.value?.recognized) return t('crash.titleRecognized');
   const hasJavaHint = findings.value.some((finding) => finding.kind === 'javaVersion');
@@ -33,7 +33,7 @@ function roleLabel(role: CrashFinding['role']) {
   return role === 'root' ? t('crash.roleRoot') : t('crash.roleSymptom');
 }
 
-/** 表象压成中性灰，避免和真正的根因抢注意力 */
+// 仅对根因按置信度着色，关联症状统一使用中性色。
 function alertColor(finding: CrashFinding) {
   if (finding.role === 'symptom') return 'grey';
   return finding.confidence === 'high' ? 'error' : 'warning';
@@ -49,7 +49,7 @@ async function copyReport() {
   }
 }
 
-/** 诊断里点名了 Java，且本机确有一份能用的：直接用它重启，别让人自己去设置页翻 */
+/** 对发生崩溃的实例临时使用诊断提供的 Java 路径，不改写实例默认设置。 */
 async function relaunch() {
   const current = diagnosis.value;
   if (!current?.suggestedJava || launchBusy.value) return;

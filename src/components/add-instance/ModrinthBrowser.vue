@@ -57,9 +57,7 @@ function onSearchEnter(event: KeyboardEvent) {
   void submitModpackSearch();
 }
 
-// 搜索框里是 CurseForge 链接或纯数字 ID 时，给出绕过搜索库的直接安装入口。
-// minekuai 的项目库收录不全（新包搜不到但 versions 端点有数据），
-// 解析出数字 ID 后照常进版本列表与安装流程
+// 搜索索引可能晚于版本列表更新，允许通过 CurseForge 链接或项目 ID 直接选择版本。
 const directRefInput = computed(() => {
   if (source.value !== 'curseforge') return null;
   const text = modpackSearchQuery.value?.trim();
@@ -78,6 +76,7 @@ async function installFromDirectRef() {
   try {
     const input = directRefInput.value;
     const resolved = await curseforgeApi.resolveModpackRef(input);
+    // 解析期间输入或路由可能已变更，过期结果不能触发页面跳转。
     if (input !== directRefInput.value || router.currentRoute.value.path !== '/add-instance') return;
     await openInstall(resolved.projectId, resolved.title);
   } catch (error) {
@@ -88,10 +87,7 @@ async function installFromDirectRef() {
   }
 }
 
-// 两个数据源的搜索参数语义一致，切源重新搜一轮；
-// 分类 slug 两套 taxonomy 互不相通（Modrinth 的 technology 在 CF 叫 tech），
-// 切源时清掉旧分类，否则残留值会把结果过滤成 0；
-// follows 是 Modrinth 独有排序，一并重置。筛选联动可能额外触发一次搜索，序号守卫会丢弃过期响应
+// 两个平台的分类标识不兼容，且 CurseForge 不支持按收藏数排序。切换时清除不适用的筛选条件。
 watch(
   () => source.value,
   () => {

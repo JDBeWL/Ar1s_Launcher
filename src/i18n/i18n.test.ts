@@ -24,12 +24,7 @@ function flatten(tree: Tree, prefix = ''): Map<string, string> {
 const zhKeys = flatten(zhCN as Tree);
 const enKeys = flatten(enUS as Tree);
 
-/**
- * 源码文本按需读入
- *
- * 用 Vite 的 `?raw` 而不是 node:fs：前端工程没装 @types/node，
- * 走打包器的资源导入既能过类型检查，也能在浏览器环境里跑。
- */
+// 以纯文本读取源码，提取静态翻译键时无需执行组件的初始化逻辑。
 const sourceFiles = import.meta.glob<string>(['../**/*.{vue,ts}', '!../i18n/**'], {
   query: '?raw',
   import: 'default',
@@ -39,7 +34,7 @@ const sourceFiles = import.meta.glob<string>(['../**/*.{vue,ts}', '!../i18n/**']
 function keysUsedInSource(patterns: RegExp[]): Set<string> {
   const used = new Set<string>();
   for (const [file, source] of Object.entries(sourceFiles)) {
-    // 测试文件里的中文是断言用的字面量，不是界面文案
+    // 测试断言不属于生产界面的翻译引用。
     if (file.endsWith('.test.ts')) continue;
     for (const pattern of patterns) {
       for (const match of source.matchAll(pattern)) {

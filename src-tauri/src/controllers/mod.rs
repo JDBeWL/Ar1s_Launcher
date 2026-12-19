@@ -1,6 +1,6 @@
-//! Tauri command 模块集合
+//! Tauri 命令层。
 //!
-//! 前端 invoke 的后端入口，只做参数接收与 services 层转发
+//! 接收前端请求，协调窗口事件、命令状态及服务调用，并通过统一错误类型返回失败原因。
 
 use crate::errors::LauncherError;
 

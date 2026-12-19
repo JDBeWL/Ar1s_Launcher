@@ -1,6 +1,6 @@
-//! 整合包 command 模块
+//! 整合包命令。
 //!
-//! Modrinth 搜索、版本列表、在线安装与取消，以及本地 .mrpack 的预览、导入与实例导出
+//! 提供 Modrinth 在线安装、两种本地包格式的预览与导入，以及实例导出和安装取消入口。
 
 use crate::errors::LauncherError;
 use crate::models::modpack::*;
@@ -57,7 +57,7 @@ pub async fn install_modrinth_modpack(
     .await
 }
 
-/// 读取本地 .mrpack 的清单，安装页在用户选完文件后先展示这些信息
+/// 根据本地压缩包内的清单生成预览，支持 Modrinth 和 CurseForge 格式。
 #[tauri::command]
 pub async fn preview_local_modpack(
     file_path: String,
@@ -67,6 +67,7 @@ pub async fn preview_local_modpack(
         .await
 }
 
+/// 导入成功后返回尚需手动下载的文件，前端据此决定是否进入补齐流程。
 #[tauri::command]
 pub async fn install_local_modpack(
     operation_id: Option<String>,

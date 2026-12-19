@@ -1,6 +1,6 @@
 /**
  * 诊断包导出
- * 用原生保存对话框选目标；后端只收日志、崩溃报告、版本 JSON 和模组文件名
+ * 通过原生对话框选择 ZIP 保存路径，由后端收集诊断数据并对配置快照脱敏。
  */
 import { ref } from 'vue';
 import { save } from '@tauri-apps/plugin-dialog';

@@ -1,9 +1,6 @@
 <script setup lang="ts">
+/** 实例详情页依据路由中的实例名同步摘要和各管理面板。 */
 import { useLaunchButton } from '../composables/useLaunchButton';
-/**
- * 实例详情页
- * 从实例列表进入，按标签组织这个实例的模组、游戏设置、资源包与光影
- */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -57,16 +54,14 @@ watch(tab, (value) => {
 });
 const instanceName = computed(() => String(route.params.name ?? ''));
 
-// 列表页已经拉过一次，先用缓存把头部画出来，再静默刷新，避免整页转圈闪一下
+// 先显示列表缓存中的实例摘要，后台刷新时保留已挂载的面板。
 const cachedInstance = getInstanceListCache().find((item) => item.name === instanceName.value) ?? null;
 const instance = ref<GameInstance | null>(cachedInstance);
 const loading = ref(cachedInstance === null);
 const error = ref('');
 const exportDialog = ref(false);
 
-/**
- * silent 用于模组操作后的刷新：不切加载态，避免把整个页面（连同模组面板的更新列表）重建一遍
- */
+/** `silent` 刷新保留子面板，防止重新挂载时丢失模组更新结果。 */
 async function loadInstance(silent = false) {
   if (!silent) {
     loading.value = true;

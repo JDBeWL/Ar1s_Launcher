@@ -1,3 +1,8 @@
+//! 托管 Temurin 运行时。
+//!
+//! 合并 Adoptium 发行目录与本地探测结果。安装前校验压缩包摘要，
+//! 在临时目录验证 Java 主版本后再移入托管目录。
+
 use crate::errors::LauncherError;
 use crate::models::{
     DownloadJob, JavaDownloadOption, JavaDownloadPhase, JavaDownloadProgress, ManagedJavaState,
@@ -146,6 +151,7 @@ fn part_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// 仅解压路径位于目标目录内的条目，遇到符号链接或越界路径时终止安装。
 fn extract_archive(zip_path: &Path, destination: &Path) -> Result<(), LauncherError> {
     let file = fs::File::open(zip_path)?;
     let mut archive = ZipArchive::new(file)
@@ -246,6 +252,7 @@ fn install_archive_in(
     result
 }
 
+/// 解析后的目标必须是托管根目录下同名的直接子目录，避免通过目录链接删除其他文件。
 pub(crate) fn managed_dir_for_delete_at(
     root: &Path,
     feature: u32,
@@ -290,7 +297,7 @@ fn normalized_path(path: &Path) -> String {
     stripped.replace('\\', "/").to_lowercase()
 }
 
-/// 尽量 canonicalize，取不到真实路径就把最近的已存在祖先展开、余下部分原样拼回去
+/// 删除运行时后仍需匹配配置中的旧路径。仅解析现存的祖先目录，保留已删除的路径后缀。
 fn canonicalize_prefix(path: &Path) -> PathBuf {
     if let Ok(real) = path.canonicalize() {
         return real;
@@ -417,6 +424,7 @@ async fn fetch_catalog() -> Result<Vec<JavaPackage>, LauncherError> {
     Ok(packages)
 }
 
+/// 目录过期后尝试刷新。请求失败时可复用旧目录，首次加载失败则向调用方返回错误。
 async fn load_catalog() -> Result<Vec<JavaPackage>, LauncherError> {
     {
         let cache = lock_catalog();
@@ -447,6 +455,7 @@ async fn load_catalog() -> Result<Vec<JavaPackage>, LauncherError> {
 pub(crate) const DOWNLOAD_SUPPORTED: bool =
     cfg!(all(target_os = "windows", target_arch = "x86_64"));
 
+/// 返回可下载的 Java 版本及本地安装状态。未支持自动安装的平台返回空列表。
 pub async fn options() -> Result<Vec<JavaDownloadOption>, LauncherError> {
     if !DOWNLOAD_SUPPORTED {
         return Ok(Vec::new());
@@ -477,6 +486,7 @@ pub async fn options() -> Result<Vec<JavaDownloadOption>, LauncherError> {
     .map_err(|error| LauncherError::Custom(format!("Java 状态检查任务异常终止: {error}")))
 }
 
+/// 返回当前进程的下载快照，供重新打开设置页时恢复进度。任务结束后返回 `None`。
 pub fn current_progress() -> Option<JavaDownloadProgress> {
     let active = lock_active().clone()?;
     let progress = active
@@ -523,6 +533,7 @@ fn finish_download(active: &ActiveDownload) {
     }
 }
 
+/// 请求取消当前传输。进入校验和解压阶段后，取消标记不会中断安装。
 pub fn cancel() {
     if let Some(active) = lock_active().as_ref() {
         active.cancel.store(true, Ordering::Release);
@@ -610,7 +621,7 @@ async fn run_download(
     let downloads = downloads_dir();
     fs::create_dir_all(&downloads)?;
 
-    // 压缩包落地 + 解压是同一块盘，解压后通常是压缩包的 2.5 倍左右，按 3 倍预检
+    // 下载包与解压目录同时占用空间，按压缩包大小的三倍估算本次需求。
     crate::utils::disk_space::ensure_free_space(&downloads, package.size.saturating_mul(3))?;
 
     let zip_path = downloads.join(format!("temurin-{}.zip", package.feature));
@@ -643,6 +654,7 @@ async fn run_download(
         &since_last,
     )
     .await;
+    // 等待最后一次采样结束，避免迟到的下载事件覆盖解压或失败状态。
     active.running.store(false, Ordering::Release);
     let _ = ticker.await;
     result?;
@@ -653,6 +665,7 @@ async fn run_download(
 
     publish_phase(app, active, JavaDownloadPhase::Extracting, 100, None);
 
+    // 通用下载器使用 SHA-1，Adoptium 提供 SHA-256。执行包内 Java 前单独核对发行摘要。
     let zip_for_hash = zip_path.clone();
     let actual = tokio::task::spawn_blocking(move || sha256_file(&zip_for_hash))
         .await
@@ -680,6 +693,12 @@ async fn run_download(
     Ok(())
 }
 
+/// 下载并安装指定主版本的运行时，成功后使本机 Java 探测缓存失效。
+///
+/// # Errors
+///
+/// 平台或版本不受支持、目标目录已存在、进程内已有下载任务时拒绝安装。
+/// 传输被取消时返回 `LauncherError::Cancelled`，校验或解压失败时返回对应错误。
 pub async fn download(app: AppHandle, feature: u32) -> Result<(), LauncherError> {
     if !DOWNLOAD_SUPPORTED {
         return Err(LauncherError::Custom(
@@ -717,6 +736,9 @@ pub async fn download(app: AppHandle, feature: u32) -> Result<(), LauncherError>
     result
 }
 
+/// 删除指定的托管运行时，并尝试清理全局配置中指向该目录的路径。
+///
+/// 存在下载任务或目标目录校验失败时拒绝删除。目录删除后，配置清理失败仅记录警告。
 pub async fn delete(feature: u32) -> Result<(), LauncherError> {
     if lock_active().is_some() {
         return Err(LauncherError::Custom(

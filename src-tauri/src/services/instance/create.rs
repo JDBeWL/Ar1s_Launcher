@@ -1,4 +1,4 @@
-//! 创建实例：按版本 JSON 落盘、下载依赖、同步加载器
+//! 创建原版或带加载器的实例，区分默认原版目录和独立命名的实例。
 
 use super::{acquire_instance_lock, get_dirs};
 use crate::errors::LauncherError;
@@ -21,6 +21,10 @@ struct InstallProgress {
     indeterminate: bool,
 }
 
+/// 准备基础核心和实例文件，按需安装加载器。
+///
+/// 加载器实例不能与基础版本同名。加载器安装失败时清理新建实例目录，
+/// 仅加载器依赖补齐失败时保留实例并记录警告，后续启动前仍需校验文件。
 pub async fn create_instance(
     new_instance_name: String,
     base_version_id: String,
@@ -68,8 +72,7 @@ pub async fn create_instance(
 
     send_progress(5, "检查基础版本...", false);
 
-    // 基础版本目录存在不代表文件齐全；每次先保证 JSON + client jar，
-    // 原版库/assets 交给创建完成后的自动补齐
+    // 先核实版本 JSON 和客户端 JAR，完整的原版库与资源由创建后的校验流程补齐。
     send_progress(10, "准备基础版本核心...", true);
     let config = config::load_config()?;
     if vanilla_default {
@@ -128,7 +131,7 @@ pub async fn create_instance(
             return Err(e);
         }
 
-        // 装完就得能直接启动：Fabric/Quilt 只写了一份 profile，库文件只能在这里补
+        // Fabric 和 Quilt 的安装步骤提供版本描述，仍需单独获取其中声明的依赖库。
         send_progress(65, "补全加载器文件...", true);
         match fs::read_to_string(&new_json_path)
             .ok()

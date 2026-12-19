@@ -1,7 +1,6 @@
 //! 批量下载调度
 //!
-//! 按配置线程数限并发，按校验指纹跳过未变的文件，
-//! 退避重试并响应取消
+//! 先校验本地文件，再按文件大小分配并发额度。批次进度与取消状态按任务隔离。
 
 use super::file::download_file;
 use super::http::get_http_client;
@@ -23,6 +22,8 @@ fn progress_context() -> (String, String) {
     PROGRESS.with(Clone::clone)
 }
 
+/// 为当前异步操作绑定进度标识，缺省时生成新的 ID。
+/// 通过守卫在作用域退出时发送结束事件，使前端在失败或取消后也能恢复排队下载。
 pub(crate) async fn with_progress<T>(
     window: &Window,
     owner: &str,
@@ -73,13 +74,14 @@ async fn concurrent_progress_scopes_do_not_leak() {
     assert!(PROGRESS.try_with(Clone::clone).is_err());
 }
 
-// 每个取消入口只持有当前任务的弱引用，旧任务退出后取消状态随之失效。
+/// 取消入口只保存弱引用，任务结束后无需重置共享标记。
 #[derive(Default)]
 pub(crate) struct CancelSlot(std::sync::Mutex<std::sync::Weak<AtomicBool>>);
 impl CancelSlot {
     pub(crate) const fn new() -> Self {
         Self(std::sync::Mutex::new(std::sync::Weak::new()))
     }
+    /// 返回新任务持有的取消标记。上一任务的强引用尚未释放时返回 `LauncherError::Busy`。
     pub(crate) fn start(&self) -> Result<Arc<AtomicBool>, LauncherError> {
         let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if current.upgrade().is_some() {
@@ -163,7 +165,7 @@ async fn run_batch(
     check_cancelled(&global_cancel)?;
     let expected = jobs.len() as u64;
     let config = load_config()?;
-    // 旧配置或手改配置可能是 0 或超过上限；Semaphore::new(0) 会让所有任务永久等许可
+    // 兼容越界的旧配置。零许可的信号量会使所有下载任务永久等待。
     let threads = (config.download_threads as usize).clamp(
         crate::services::config::MIN_DOWNLOAD_THREADS as usize,
         crate::services::config::MAX_DOWNLOAD_THREADS as usize,
@@ -175,8 +177,7 @@ async fn run_batch(
     let state_dir = lock_dir.join("download_state");
     let state_file = state_dir.join(manifest_name(&jobs, staging));
 
-    // 共享 assets/libraries 的目标路径是全局的，按版本加锁挡不住两个版本写同一个 .part；
-    // 同一游戏目录同一时间只允许一个下载任务
+    // 不同版本共享资源和依赖库，按游戏目录加锁才能避免同时写入同一个 `.part` 文件。
     let _download_lock = crate::utils::file_lock::acquire_async(
         &lock_dir.join("download.lock"),
         std::time::Duration::from_secs(2),
@@ -195,7 +196,6 @@ async fn run_batch(
     let state = Arc::new(AtomicBool::new(true));
     let error_occurred = Arc::new(tokio::sync::Mutex::new(None::<String>));
 
-    // 已在盘上的文件先单独核一遍，不占下载槽位
     let verified = preverify_existing(&filtered_jobs, &state, &global_cancel).await;
 
     if !state.load(Ordering::Acquire) || global_cancel.load(Ordering::Acquire) {
@@ -210,12 +210,11 @@ async fn run_batch(
     };
 
     crate::utils::disk_space::ensure_space_for_download(game_dir, &filtered_jobs)?;
-    // 预校验这一轮算出来的指纹必须落盘，下次才能跳过读盘
+    // 即使全部文件都已存在，也要保存本轮计算的指纹。
     crate::utils::file_utils::flush_verify_cache();
 
     if filtered_jobs.is_empty() {
         let _ = std::fs::remove_file(&state_file);
-        // 全都已经在盘上且校验通过，没有要下的
         check_cancelled(&global_cancel)?;
         emit_completed_progress(window, total_size, total_size);
         return Ok(());
@@ -248,7 +247,7 @@ async fn run_batch(
         saver_done.clone(),
     );
 
-    // 大文件单独限流：几个几百 MB 的 jar 会长期占住槽位，小文件只能干等；分成两个池子
+    // 为小文件保留并发额度，避免大文件占满全部下载槽位。
     let large_slots = (threads / 4).max(1).min(threads);
     let small_slots = threads.saturating_sub(large_slots).max(1);
     let large_semaphore = Arc::new(tokio::sync::Semaphore::new(large_slots));
@@ -260,8 +259,7 @@ async fn run_batch(
             break;
         }
 
-        // 许可在任务内部获取：在这里 await 的话，大文件池满了会卡住整个派发循环，
-        // 后面的小文件连排队的机会都没有
+        // 在任务内等待许可，避免大文件的并发上限阻塞后续小文件的调度。
         let semaphore = if is_large_file(&job) {
             large_semaphore.clone()
         } else {
@@ -297,8 +295,7 @@ async fn run_batch(
     let reporter_result = reporter_handle.await;
     let saver_result = state_saver_handle.await;
 
-    // 序列化在锁内完成，落盘放到锁外 + 阻塞线程：`fs::write` 可能卡在磁盘上，
-    // 攥着 tokio 锁写文件会把所有等着 mark_completed 的下载任务一起拖住
+    // 持锁生成一致的状态快照，释放锁后再由阻塞线程写入磁盘。
     let pending_json = {
         let mut state = download_state.lock().await;
         if state.dirty {
@@ -312,7 +309,6 @@ async fn run_batch(
         }
     };
     if let Some(json) = pending_json {
-        // 后面「全部成功则删掉状态文件」还要用，这里给闭包一份自己的
         let write_target = state_file.clone();
         if let Err(e) =
             tokio::task::spawn_blocking(move || std::fs::write(&write_target, json)).await
@@ -324,7 +320,6 @@ async fn run_batch(
     reporter_result?;
     saver_result?;
 
-    // 这一轮校验过的文件指纹落盘，下次安装同一版本可跳过整盘哈希
     crate::utils::file_utils::flush_verify_cache();
 
     if global_cancel.load(Ordering::Acquire) {
@@ -404,7 +399,7 @@ fn ensure_complete(
     Ok(())
 }
 
-/// 大文件先派发，尾部由大量小文件收尾，避免最后几个大文件把并发槽拖住
+/// 优先调度大文件，使其传输时间与后续小文件的下载重叠。
 fn order_jobs_for_dispatch(jobs: &mut [DownloadJob]) {
     jobs.sort_by_key(|job| std::cmp::Reverse(job.size));
 }
@@ -474,10 +469,8 @@ fn filter_verified(
     (verified.len() as u64, bytes)
 }
 
-/// 预校验：把已在盘上的文件先核一遍，通过的从待下载列表里拿掉
-///
-/// 不占下载槽位——几百个资源文件里若有大半已存在，混在下载里等于用槽位做纯读盘。
-/// 核不过的留在列表里交给 `download_file` 重下，那种情况会多算一遍哈希，但损坏文件本来就是少数
+/// 并行校验现有文件，仅将未通过校验的任务保留在下载列表中。
+/// 预检使用独立的阻塞线程任务，不占用网络下载许可。
 async fn preverify_existing(
     jobs: &[DownloadJob],
     state: &Arc<AtomicBool>,
@@ -494,13 +487,12 @@ async fn preverify_existing(
         return std::collections::HashSet::new();
     }
 
-    // 只用来读盘算哈希，与下载槽位无关；并行度过高反而互相抢 IO
+    // 限制并行哈希任务数，避免大量并发读盘造成 I/O 争用。
     let workers = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(4)
         .clamp(1, 4);
 
-    // 分片大小按并行度切，但同时只保留 workers 个哈希任务在跑
     let mut chunks = candidates
         .chunks(candidates.len().div_ceil(workers).max(1))
         .map(|chunk| chunk.to_vec());
@@ -542,7 +534,7 @@ async fn preverify_existing(
     verified
 }
 
-/// 超过阈值的算大文件，单独用一个较小的池子限流
+/// 达到此阈值的文件使用独立的并发额度。
 const LARGE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 fn is_large_file(job: &DownloadJob) -> bool {
@@ -556,6 +548,7 @@ fn spawn_progress_reporter(
     window: Window,
     total_size: u64,
 ) -> tauri::async_runtime::JoinHandle<()> {
+    // 新建的异步任务不继承任务局部变量，需在派生前复制进度标识。
     let (owner, operation_id) = progress_context();
     let report_interval = Duration::from_millis(200);
 
@@ -613,7 +606,7 @@ fn spawn_state_saver(
                 break;
             }
 
-            // 同上：锁内只序列化，落盘在锁外
+            // 持锁期间只生成快照，避免磁盘延迟阻塞其他任务更新状态。
             let pending_json = {
                 let mut state = download_state.lock().await;
                 if state.dirty {
@@ -670,8 +663,6 @@ fn spawn_download_task(
                 break;
             }
 
-            // 许可逐次重试各自申请：以前在循环外拿一次，一个持续失败的文件会
-            // 连着槽位睡满 1+2+4+8=15 秒退避，小文件池很容易被几个坏文件整个占死
             let permit = match semaphore.clone().acquire_owned().await {
                 Ok(permit) => permit,
                 Err(_) => break,
@@ -681,8 +672,7 @@ fn spawn_download_task(
                 break;
             }
 
-            // 每次重试从候选链的下一个源开始：首个源持续坏掉时不会每次都先等它超时，
-            // download_file 内部还会继续尝试其余备用地址
+            // 每次重试轮换首选源，避免重复等待同一个不可用的镜像。
             let current_url = job.url_for_attempt(retry);
 
             let attempt_str = if retry == 0 {
@@ -702,7 +692,7 @@ fn spawn_download_task(
                 &bytes_since_last,
             )
             .await;
-            // 先还槽位再决定要不要退避，退避期间不再占着并发名额
+            // 在退避前归还许可，让其他文件在等待期间继续下载。
             drop(permit);
 
             match result {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 版本号单一来源工具
- * 以 package.json 为准，把 Cargo.toml、tauri.conf.json 与 README badge 同步成它；不带 --write 时只检查。
+ * 以 `package.json` 为版本来源，检查 Rust、Tauri 和两份 README 中的版本号。
+ * 仅在指定 `--write` 时修改文件。
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -15,10 +15,7 @@ const CARGO_TOML = path.join(root, 'src-tauri', 'Cargo.toml');
 const TAURI_CONF = path.join(root, 'src-tauri', 'tauri.conf.json');
 const READMES = [path.join(root, 'README.md'), path.join(root, 'README.zh-CN.md')];
 
-/**
- * Cargo.toml 里只认 [package] 段下的 version：依赖段和 target 段里也有 `version = "…"`，
- * 取第一个会读到依赖的版本号
- */
+/** 只读取 `[package]` 下的 `version`，忽略依赖版本和 `rust-version`。未找到时返回 null。 */
 export function readCargoVersion(text) {
   let inPackage = false;
   for (const line of text.split(/\r?\n/)) {
@@ -52,7 +49,7 @@ export function rewriteCargoVersion(text, version) {
     .join('\n');
 }
 
-/** README 的 badge：![Version](https://img.shields.io/badge/version-0.8.5-blue) */
+/** 读取 README 中的版本徽章，未匹配时返回 null。 */
 export function readReadmeBadge(text) {
   const match = text.match(/img\.shields\.io\/badge\/version-([0-9A-Za-z.\-+]+)-/);
   return match ? match[1] : null;
@@ -62,9 +59,7 @@ export function rewriteReadmeBadge(text, version) {
   return text.replace(/(img\.shields\.io\/badge\/version-)[0-9A-Za-z.\-+]+(-)/, `$1${version}$2`);
 }
 
-/**
- * 只替换第一个 "version" 的值：JSON.parse + stringify 往返会重排键顺序、丢掉缩进，diff 会变得没法看
- */
+/** 假定应用版本是首个 `version` 字段。局部替换可保留配置文件的其余格式。 */
 export function rewriteTauriVersion(text, version) {
   return text.replace(/("version"\s*:\s*")[^"]*(")/, `$1${version}$2`);
 }
@@ -127,7 +122,7 @@ function main() {
   process.exit(1);
 }
 
-// 被测试 import 时不要执行主流程
+// 作为模块导入时只提供解析和改写函数，避免触发文件操作或退出进程。
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main();
 }

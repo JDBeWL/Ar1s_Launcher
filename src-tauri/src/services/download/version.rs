@@ -1,8 +1,7 @@
 //! 版本资源整合与下载
 //!
-//! 跟随 inheritsFrom 递归补基础版本，汇总成下载任务并按镜像改写地址。
-//! 元数据（清单 / 版本 JSON）按「所选源 → 其他国内镜像 → 官方」依次尝试，
-//! 每个文件的下载任务也带上整条镜像链，单源失败时由下载器直接换源。
+//! 解析版本继承关系并下载客户端、依赖库和资源。元数据按来源优先级分批并发请求，
+//! 文件下载优先使用成功返回元数据的源。
 
 use super::batch::{check_cancelled, download_batch};
 use super::http::get_http_client;
@@ -49,6 +48,7 @@ enum VersionDownloadScope {
     Core,
 }
 
+/// 根据本次启动选定的 JVM 架构准备版本文件，确保修复和启动选择相同的原生库。
 pub async fn process_and_download_version(
     java_path: Option<String>,
     version_id: String,
@@ -93,7 +93,7 @@ pub async fn ensure_version_core(
     .await
 }
 
-/// 新实例的原版核心只写入 .ar1s。创建、整合包安装和修复均已持有实例锁。
+/// 在 `.ar1s` 中准备共享的原版核心并返回版本元数据，不额外创建可见实例。
 pub async fn ensure_shared_core(
     root: &Path,
     mc: &str,
@@ -357,6 +357,8 @@ async fn verified_client(core: DownloadJob) -> Result<bool, LauncherError> {
 }
 
 /// 新安装与已有目录补 JSON 共用提交前校验。取消或核心缺失时绝不发布版本。
+/// 校验客户端并确认任务未取消后才发布版本描述。
+/// 新目录整体重命名，已有目录仅补入缺失的 JSON，避免覆盖其他进程创建的版本。
 async fn publish_version(
     staging: Option<tempfile::TempDir>,
     target: &Path,
@@ -400,10 +402,7 @@ fn stage_version(target: &Path) -> std::io::Result<Option<tempfile::TempDir>> {
         .map(Some)
 }
 
-/// 从所选源取版本清单与版本 JSON
-///
-/// 同一批源并发竞速，全部失败后再跑下一批；返回值带上真正成功的源，
-/// 文件下载优先走这个源，而不是继续从已经失败的源开始。
+/// 同一批下载源并发请求，全部失败后再尝试下一批。返回解析结果、原始文本和实际命中的源。
 async fn fetch_version_json(
     client: &reqwest::Client,
     version_id: &str,
@@ -447,7 +446,6 @@ async fn race_version_sources(
     while let Some(joined) = tasks.join_next().await {
         match joined {
             Ok((_url, candidate, Ok((json, text)))) => {
-                // 剩下的请求随 JoinSet 一起 abort，不再占连接
                 tasks.abort_all();
                 return Some((json, text, candidate));
             }

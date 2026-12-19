@@ -1,10 +1,7 @@
 //! 文件校验指纹缓存
 //!
-//! `verify_file` 要把整个文件读一遍算 sha1，一个完整安装光校验就是 1.5 GB 的读盘。
-//! 文件内容变没变，用「长度 + 修改时间」就足以判定：指纹没动过，上次的校验结论依然成立。
-//!
-//! 进程内是 HashMap，落盘到游戏目录的 `.ar1s/verify_cache.json`；条目只增不删，
-//! 到上限整体丢弃重建——维护 LRU 的代价比偶尔全量重算一遍还高
+//! 按路径记录长度、修改时间和校验摘要，减少重复启动时的全文件读取。
+//! 相同长度和修改时间只能作为缓存复用条件，无法识别保留这两项元数据的内容修改。
 
 use log::{debug, warn};
 use serde::{Deserialize, Serialize};
@@ -19,15 +16,13 @@ const MAX_ENTRIES: usize = 20_000;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     len: u64,
-    /// 修改时间（自 UNIX_EPOCH 起的纳秒数，u64 够用到 2554 年）；取不到时为 None
+    /// 自 Unix 纪元起的修改时间，单位为纳秒。不可用时为 `None`。
     #[serde(default)]
     modified: Option<u64>,
-    /// 校验通过时对应的期望哈希，None 表示那次只校验过大小
+    /// 通过校验时的预期摘要，未提供预期值时可沿用同一指纹的历史记录。
     #[serde(default)]
     hash: Option<String>,
-    /// 上次真正算出来的内容哈希
-    ///
-    /// 同一个文件换一个期望哈希来校验时也能直接比对结论；升级后新增的字段，旧缓存读成 None 按「不知道」处理
+    /// 实际计算的内容摘要。旧缓存缺少此字段时，按未知处理。
     #[serde(default)]
     actual: Option<String>,
 }
@@ -79,9 +74,8 @@ pub fn init(game_dir: &Path) {
     cache.dirty = false;
 }
 
-/// 指纹与期望哈希都和上次校验通过时一致，就不必再读文件
-///
-/// 优先看上次真正算出的内容哈希：内容没变，换个期望值来问结论照样成立
+/// 指纹一致时优先比较实际摘要，缺失时回退到上次校验通过的预期摘要。
+/// 此次未指定预期值时，仅匹配同样没有预期摘要的条目。
 pub fn matches(path: &Path, meta: &std::fs::Metadata, expected_hash: Option<&str>) -> bool {
     let cache = read_lock();
     let Some(entry) = cache.entries.get(path) else {
@@ -102,9 +96,7 @@ pub fn matches(path: &Path, meta: &std::fs::Metadata, expected_hash: Option<&str
     }
 }
 
-/// 取「这个路径上次校验通过时用的哈希」，指纹必须和当前文件一致
-///
-/// 文件在两次启动之间没被动过就直接沿用结论，连读盘都省；指纹对不上返回 None，调用方重算
+/// 仅返回指纹匹配且实际计算过的摘要。只有预期值或指纹已变化时返回 `None`。
 pub fn known_hash(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
     let cached = read_lock().entries.get(path).cloned()?;
     (cached.len == meta.len() && cached.modified == modified_nanos(meta))
@@ -112,10 +104,8 @@ pub fn known_hash(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
         .flatten()
 }
 
-/// 校验通过后记一笔；同一路径再次调用会覆盖旧指纹
-///
-/// `actual_hash` 是这次真正算出来的内容哈希，只校验大小时传 None——
-/// 那种情况下不能顺手把之前记下的结论抹掉，也不能凭大小断言内容
+/// 记录通过校验的文件。`expected_hash` 来自清单，`actual_hash` 来自文件内容。
+/// 本次未提供的摘要仅可从相同指纹的旧条目继承。
 pub fn remember(
     path: &Path,
     meta: &std::fs::Metadata,
@@ -157,16 +147,14 @@ pub fn remember(
     cache.dirty = true;
 }
 
-/// 把内存里的指纹写回磁盘；没有变化或没绑定目录时直接返回
-///
-/// 序列化在读锁下进行：只需要 `&`，并发读不受影响，也不必先把整表克隆一份挡住在场的校验线程
+/// 将已变更的缓存写回绑定目录。持读锁序列化，释放锁后再执行磁盘写入。
 pub fn flush() {
     let path = {
         let mut cache = write_lock();
         if !cache.dirty {
             return;
         }
-        // 先清 dirty：序列化期间若有新的 remember，它会重新置位，下次 flush 再写一遍
+        // 先清除标记，保证快照生成后的新修改会触发下一次写入。
         cache.dirty = false;
         let Some(path) = cache.path.clone() else {
             return;
@@ -183,7 +171,7 @@ pub fn flush() {
             Ok(text) => (text, count),
             Err(error) => {
                 warn!("序列化校验缓存失败: {}", error);
-                // 没写成，把 dirty 放回去，下次还有机会
+                // 序列化失败时保留待写状态以便重试。
                 write_lock().dirty = true;
                 return;
             }

@@ -14,12 +14,14 @@ use tauri::Window;
 
 #[derive(serde::Serialize, Default)]
 pub struct DeletionInfo {
+    /// 由目录路径及其文件系统身份生成，删除时用于核对用户确认的目标。
     pub target: String,
     pub worlds: usize,
     pub backups: usize,
     pub bytes: u64,
 }
 
+/// 读取删除确认信息。调用方须将返回的 `target` 原样传给 `delete_instance`。
 pub fn get_deletion_info(name: &str) -> Result<DeletionInfo, LauncherError> {
     let versions = Path::new(&config::reload_config_from_disk()?.game_dir).join("versions");
     deletion_info_in(&file_utils::instance_dir(&versions, name)?)
@@ -77,6 +79,12 @@ pub(super) fn deletion_info_in(dir: &Path) -> Result<DeletionInfo, LauncherError
     Ok(info)
 }
 
+/// 删除已确认的实例目录，包括目录内的存档和备份。共享内容目录不在删除范围内。
+///
+/// # Errors
+///
+/// 无法独占实例、仍被其他版本引用、游戏目录或目标标识已改变时拒绝删除。
+/// 递归删除过程中发生 I/O 错误时，已删除的内容不会回滚。
 pub async fn delete_instance(instance_name: String, target: String) -> Result<(), LauncherError> {
     let (game_dir, versions_dir) = get_dirs()?;
     let _instance_lock = acquire_instance_lock(&game_dir).await?;
@@ -99,8 +107,8 @@ pub async fn delete_instance(instance_name: String, target: String) -> Result<()
             other => other,
         })?;
 
-    // 整个实例目录可能上 GB，删除会长时间占住线程，不能放在 async worker 上
     ensure_unreferenced(&versions_dir, &instance_name)?;
+    // 等待锁和用户确认期间可能切换游戏目录，或在原路径创建了另一个同名实例。
     let current = config::reload_config_from_disk()?;
     if Path::new(&current.game_dir) != game_dir || deletion_target(&instance_dir)? != target {
         return Err(LauncherError::Custom(
@@ -120,6 +128,7 @@ pub async fn delete_instance(instance_name: String, target: String) -> Result<()
     Ok(())
 }
 
+/// 在持有实例目录锁和原实例运行锁期间重命名实例。已有目标目录不会被覆盖。
 pub async fn rename_instance(old_name: String, new_name: String) -> Result<(), LauncherError> {
     validate_new_instance_name(&new_name)?;
 
@@ -281,6 +290,7 @@ pub async fn open_instance_folder(instance_name: String) -> Result<(), LauncherE
     Ok(())
 }
 
+/// 根据磁盘中的实例设置启动游戏。`override_java_path` 和 `force_java_mismatch` 仅作用于本次启动。
 pub async fn launch_instance(
     instance_name: String,
     override_java_path: Option<String>,
@@ -326,10 +336,7 @@ pub async fn launch_instance(
         );
     }
 
-    // lastPlayed 已由 launcher::launch_minecraft 更新，此处不重复
-
-    // Microsoft token 的读取与刷新统一由 launcher 在认证锁内完成，
-    // 这里只告诉它用哪种登录方式，避免两个入口各自轮换 refresh_token
+    // 统一由启动流程在认证锁内读取并刷新 Microsoft 凭据，避免并发轮换同一刷新令牌。
     let auth_type = match config.auth_type {
         crate::models::AuthType::Microsoft => Some("microsoft".to_string()),
         crate::models::AuthType::Offline => None,

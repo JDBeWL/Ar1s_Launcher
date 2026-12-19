@@ -1,3 +1,7 @@
+/**
+ * Material Design 3 主题色生成
+ * 按种子色和配色方案推导明暗主题，在 sRGB 色域内调整彩度并保留目标色调。
+ */
 import { contrastWCAG21, HCT, Lab_D65, sRGB } from 'colorjs.io/fn';
 
 export type ThemeTokens = Record<string, string>;
@@ -10,7 +14,7 @@ export interface ThemePalette {
 export interface ThemePreset {
   /** 存储在 themePalette 的预设名 */
   id: string;
-  /** 种子色：既决定色相，也决定整体饱和度（灰种子出灰配色） */
+  /** 用于推导色相和彩度的种子色。中性灰种子生成灰阶配色。 */
   seed: string;
 }
 
@@ -145,6 +149,7 @@ function createRoles(
   const [hue, chroma] = HCT.from(sRGB, rgb);
   const gray = rgb[0] === rgb[1] && rgb[1] === rgb[2];
   const intensity = Number.isFinite(saturation) ? Math.max(0, Math.min(200, saturation)) / 100 : 1;
+  // 低彩度种子按比例减弱各角色的彩度，达到阈值后保留方案预设的比例。
   const scale = gray ? 0 : Math.min(1, (chroma ?? 0) / 36) * intensity;
   function role([targetChroma, offset]: readonly [number, number]) {
     return (tone: number) => toneHex(((hue ?? 0) + offset + 360) % 360, targetChroma * scale, tone);

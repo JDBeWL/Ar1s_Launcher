@@ -73,7 +73,7 @@ export function useInstanceCreation() {
       .map(({ title }) => title),
   );
 
-  // 过滤与排序拆成两个 computed，让排序不依赖 versions 原始数组
+  // 单独缓存筛选结果，切换排序方式时无需重新筛选。
   const filteredVersionsUnsorted = computed(() => {
     return versions.value.filter((version) => {
       const typeMatch = versionTypeFilter.value === 'all' || version.type === versionTypeFilter.value;
@@ -148,14 +148,13 @@ export function useInstanceCreation() {
     }
   }
 
-  // 快速切换 MC 版本/加载器时旧请求后到会覆盖新列表，还会把选中项设成旧版本的第一条，
-  // 之后点创建就把旧加载器版本号随新版本一起提交了；按发起顺序丢弃过期响应
+  // 只有最近一次查询可以更新候选列表和默认选项，避免提交与当前游戏版本不匹配的加载器。
   let modLoaderVersionsSeq = 0;
 
   async function fetchModLoaderVersions() {
     loaderVersionsFailed.value = false;
     if (!selectedVersion.value || !selectedModLoaderType.value || selectedModLoaderType.value === 'None') {
-      // 提前返回也要作废在途请求，否则它后到会把刚清空的状态又填回去
+      // 切回原版也要使尚未返回的加载器请求失效。
       ++modLoaderVersionsSeq;
       loadingModLoaderVersions.value = false;
       modLoaderVersions.value = [];
@@ -226,6 +225,7 @@ export function useInstanceCreation() {
   );
   const nameAvailable = ref(false);
   let nameSeq = 0;
+  /** `undefined` 表示校验结果已过期，只有 `false` 需要提示校验失败。 */
   async function validateInstanceName(name: string): Promise<boolean | undefined> {
     const seq = ++nameSeq;
     if (!name) {
@@ -324,7 +324,6 @@ export function useInstanceCreation() {
     const isValid = await validateInstanceName(finalInstanceName);
     if (!isValid) {
       installing.value = false;
-      // 输入已经改变，旧请求作废，不能把它当作当前输入的校验错误。
       if (isValid === undefined) return false;
       notificationStore.warning(
         translate('customInstall.nameInvalid'),
@@ -340,7 +339,7 @@ export function useInstanceCreation() {
     progressText.value = translate('customInstall.preparingInstall');
 
     try {
-      // 订阅失败也要走 catch/finally，别把 installing 和进度层一直卡住
+      // 将订阅纳入安装的异常处理，确保订阅失败时也能恢复表单状态。
       await installProgressSub.subscribe();
 
       const loader: LoaderPayload | undefined =

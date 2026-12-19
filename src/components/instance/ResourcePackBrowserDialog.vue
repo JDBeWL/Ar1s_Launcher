@@ -1,10 +1,7 @@
 <script setup lang="ts">
+/** 按实例游戏版本搜索并安装 Modrinth 资源包。安装后仍需在资源包面板启用。 */
 import CatalogSearch from '../CatalogSearch.vue';
 import { useInstalledProjects } from '../../composables/useInstalledProjects';
-/**
- * 资源包浏览与安装对话框
- * 只按当前实例的 MC 版本搜索；资源包没有加载器维度，装好后仍要在面板里手动启用
- */
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { resourcePackApi } from '../../services';
@@ -40,7 +37,7 @@ const PAGE_SIZE = 10;
 
 const totalPages = computed(() => Math.ceil(totalHits.value / PAGE_SIZE));
 
-// 翻页与提交搜索可能并发，旧响应后到会覆盖新结果，按发起顺序丢弃过期响应
+// 翻页和搜索可能并发，仅最近一次请求可以更新列表和加载状态。
 let searchSeq = 0;
 
 async function search() {

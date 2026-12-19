@@ -1,8 +1,7 @@
 //! 模组安装与更新
 //!
-//! 按实例的 Minecraft 版本与加载器在 Modrinth 上搜索、安装、检查更新。
-//! 安装时按 `required` 依赖做广度优先补齐；更新时用文件 sha1 反查归属项目，
-//! 这样即使玩家改过文件名也能认出是哪个模组。
+//! 按实例的游戏版本和加载器筛选 Modrinth 与 CurseForge 文件。
+//! Modrinth 安装可选补齐必需依赖，更新检查通过 SHA-1 识别已重命名的模组。
 
 mod files;
 mod plan;
@@ -165,10 +164,8 @@ impl ModInstaller {
         )
     }
 
-    /// 安装一个 CurseForge 模组文件到实例 mods 目录
-    ///
-    /// file_id 缺省时按实例版本过滤后的第一个文件；CF 文件不带依赖解析信息，
-    /// 依赖补齐只对 Modrinth 来源生效
+    /// 安装指定的 CurseForge 文件。省略 `file_id` 时选择首个兼容文件。
+    /// 此路径只安装所选模组，即使通过 SHA-1 找到 Modrinth 下载源也不解析其依赖。
     pub async fn install_cf_mod(
         &self,
         instance_name: String,

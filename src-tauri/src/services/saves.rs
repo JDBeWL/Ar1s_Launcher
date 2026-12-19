@@ -1,6 +1,7 @@
 //! 存档扫描、备份、恢复与导入
 //!
-//! 备份固定放实例目录 `.ar1s/save-backups`；自动备份保留份数由全局配置控制。
+//! 存档目录随版本隔离设置变化，备份始终保存在实例内的 `.ar1s/save-backups`。
+//! 写入或替换世界前需独占对应的存档目录。
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -480,6 +481,7 @@ fn read_backup_manifest(path: &Path) -> Option<BackupManifest> {
     serde_json::from_str(&text).ok()
 }
 
+/// 仅轮换同一世界、相同隔离来源和相同类型的非手动备份，保留本次新建的快照。
 fn prune_auto_backups(
     world_backups: &Path,
     retention: u32,
@@ -511,6 +513,7 @@ fn prune_auto_backups(
         }
     }
 
+    // 设备时间可能回拨，优先保护刚创建的备份，再按时间排序。
     automatic.sort_by_key(|entry| std::cmp::Reverse((entry.0, entry.1)));
     for (_, _, path) in automatic.into_iter().skip(retention) {
         let _ = fs::remove_file(path);
@@ -539,6 +542,7 @@ pub fn delete_backup(
     Ok(())
 }
 
+/// 切换隔离设置会改变恢复目标。允许跨目录恢复也不能跳过对用户已确认目标的核对。
 fn restore_allowed(
     source: Option<bool>,
     current: bool,
@@ -558,6 +562,15 @@ fn restore_requires_matching_destination_and_explicit_transfer() {
     }
 }
 
+/// 将指定备份恢复到同名世界。来源未知或与当前隔离模式不同时需要 `allow_transfer`。
+///
+/// 先在临时目录解压并检查 `level.dat`。替换前为完整的旧世界创建快照，
+/// 缺少 `level.dat` 的旧目录则单独保留，供用户手动恢复。
+///
+/// # Errors
+///
+/// 目标隔离模式与 `expected_isolation` 不符、备份无效或存档被占用时拒绝恢复。
+/// 新目录替换失败时尝试还原旧目录，若还原也失败，错误信息包含保留路径。
 pub async fn restore_backup(
     expected_isolation: bool,
     allow_transfer: bool,
@@ -624,7 +637,7 @@ fn restore_world(
     backup_path: &Path,
     retention: u32,
 ) -> Result<(), LauncherError> {
-    // 先完整解压。恢复前的快照也计入保留份数，提前清理可能删掉用户刚选的源文件。
+    // 先验证备份内容，避免无效的恢复请求产生额外快照或改变原存档。
     fs::create_dir_all(saves_dir)?;
     let temp = tempfile::Builder::new()
         .prefix(".restore-")
@@ -743,6 +756,8 @@ pub(crate) fn extract_world_zip(zip_path: &Path, target_dir: &Path) -> Result<()
     Ok(())
 }
 
+/// 批量导入世界目录或 ZIP，重名时分配新目录名。
+/// 返回已导入的目录名和跳过的源路径，个别来源失败不会撤销其他已成功的导入。
 pub async fn import_saves(
     instance_name: &str,
     source_paths: &[String],
@@ -984,6 +999,8 @@ fn sanitize_world_folder(name: &str) -> String {
     }
 }
 
+/// 启用自动备份时，在更新文件前备份当前存档。备份失败会返回错误以中止更新。
+/// 相同批次的连续调用可复用最近一次成功的备份，前提是存档和备份目录均未变化。
 pub async fn auto_backup_before_update(
     instance_name: &str,
     batch_id: Option<String>,

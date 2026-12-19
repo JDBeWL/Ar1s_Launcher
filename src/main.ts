@@ -1,5 +1,4 @@
-// 必须最先导入：vuetify/styles 的 @layer 声明靠导入先后建立层序，组件样式先注入会颠倒成 components < core.reset
-// 层序颠倒后 reset 的 button { font: inherit } 会盖掉按钮的字号与字重
+// 先载入 Vuetify 的样式层声明，避免重置样式覆盖组件的字号和字重。
 import vuetify from './plugins/vuetify';
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
@@ -8,7 +7,7 @@ import router from './router';
 import { i18n } from './i18n';
 import { installGlobalErrorHandlers } from './utils/globalErrors';
 
-// 字体全部自托管，@font-face 与度量覆盖见 style.css；别导入 @fontsource 的 CSS 入口，那组同名规则没有度量覆盖会互相干扰
+// 全局字体由 style.css 统一声明，使用随应用分发的本地字体子集。
 import './style.css';
 
 document.title = 'Ar1s Launcher';

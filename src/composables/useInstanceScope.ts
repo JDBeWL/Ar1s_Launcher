@@ -12,7 +12,7 @@ export interface InstanceTask {
 export function useInstanceScope(getName: () => string) {
   let token = 0;
 
-  // sync 刷新：A→B→A 这种同一 tick 内来回切换也要让旧任务立刻失效
+  // 同一轮更新中从 A 切换到 B 再回到 A 时，原任务也必须失效，因此同步递增标识。
   watch(
     getName,
     () => {
@@ -25,6 +25,7 @@ export function useInstanceScope(getName: () => string) {
     return { instanceName: getName(), token };
   }
 
+  /** 仅判断任务是否仍属于当前实例。异步返回后、回填状态或继续写入前需重新检查。 */
   function isCurrent(task: InstanceTask): boolean {
     return task.token === token && task.instanceName === getName();
   }

@@ -1,6 +1,6 @@
 //! 实例级覆盖解析
 //!
-//! 本次启动临时选的 Java 优先于实例设置，实例设置优先于全局。
+//! 临时 Java 路径优先于实例固定路径。两者均未指定时保留 `None`，由启动流程决定是否自动匹配。
 
 use crate::models::{GameConfig, JvmAdvancedOptions, LaunchOptions};
 
@@ -13,6 +13,8 @@ pub struct EffectiveLaunchOverrides {
     pub window_height: Option<u32>,
 }
 
+/// 合并本次启动的覆盖值，不修改持久化设置。
+/// 窗口尺寸逐项回退到启动参数和全局配置，实例 JVM 附加参数则整体替换全局值。
 pub fn resolve_overrides(config: &GameConfig, options: &LaunchOptions) -> EffectiveLaunchOverrides {
     let settings = options.instance_settings.as_ref();
 

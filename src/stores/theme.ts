@@ -1,3 +1,7 @@
+/**
+ * 界面主题状态
+ * 从本地缓存恢复首屏配色，异步加载并保存偏好，按需跟随系统外观与壁纸。
+ */
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import { configApi } from '../services';

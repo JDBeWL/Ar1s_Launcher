@@ -1,6 +1,6 @@
 /**
- * 前端内存缓存模块
- * 基于 Map 的 TTL 缓存，超限淘汰最旧条目，提供 withCache 读穿与按前缀删除
+ * 前端内存缓存
+ * 条目按写入时间过期，容量不足时按最近使用顺序淘汰。
  */
 import { logDebug } from '../utils/logger';
 
@@ -10,7 +10,7 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-/** 未命中哨兵；用符号而非 null，才能区分「缓存了 null」和「没缓存」 */
+/** `null` 和 `undefined` 都可以是有效的缓存结果，只有此标记表示未命中。 */
 export const CACHE_MISS = Symbol('CACHE_MISS');
 
 class MemoryCache {
@@ -18,10 +18,7 @@ class MemoryCache {
   private defaultTTL = 5 * 60 * 1000;
   private maxSize = 200;
 
-  /**
-   * 淘汰最久未使用的一条。Map 按插入顺序迭代，而命中时总是先 delete 再 set（见 get/set），
-   * 所以「第一个 key」就是最久未用的那条，不必 O(n) 扫全表找最小 timestamp
-   */
+  /** 读取和写入均将键移到 Map 尾部，因此首项是最久未使用的条目。 */
   private evictOldest(): void {
     const oldestKey = this.cache.keys().next();
     if (!oldestKey.done) {
@@ -49,13 +46,13 @@ class MemoryCache {
     return entry.data as T;
   }
 
-  /** 未传 ttl 时默认 5 分钟 */
+  /** `ttl` 以毫秒为单位，从本次写入开始计算，读取不会延长有效期。 */
   set<T>(key: string, data: T, ttl?: number): void {
     if (this.cache.size >= this.maxSize) {
       this.evictOldest();
     }
     const now = Date.now();
-    // 先删再插：覆盖已有 key 时也要把它挪到末尾，否则插入顺序不等于使用顺序
+    // Map.set 覆盖已有键时会保留原位置。
     this.cache.delete(key);
     this.cache.set(key, {
       data,
@@ -111,6 +108,7 @@ export const CacheKeys = {
   CONFIG: 'config',
 } as const;
 
+/** 只缓存成功返回的结果。并发未命中时各自调用 `fetcher`，需要合并请求时由 `fetcher` 处理。 */
 export async function withCache<T>(key: string, fetcher: () => Promise<T>, ttl?: number): Promise<T> {
   const cached = cache.get<T>(key);
   if (cached !== CACHE_MISS) {

@@ -1,7 +1,6 @@
 //! CurseForge 整合包（zip + manifest.json）格式
 //!
-//! 只负责结构解析与「CF 清单 → Modrinth 同构清单」的字段换算；
-//! 文件下载条目由 curseforge 服务在线解析，overrides 复用 mrpack 的解压逻辑
+//! 将清单中的加载器和文件引用转换为统一安装计划所需的字段，文件下载地址由在线服务解析。
 
 use crate::errors::LauncherError;
 use crate::services::modpack_format::ModrinthDependencies;
@@ -11,9 +10,9 @@ use std::io::Read;
 use std::path::Path;
 
 pub const CF_MANIFEST_FILE: &str = "manifest.json";
-/// 目前只有 manifestVersion 1，别的值宁可拒绝也不要瞎猜字段含义
+/// 仅支持已知的 `manifestVersion`，避免按错误的字段语义解析新版清单。
 pub const CF_SUPPORTED_MANIFEST_VERSION: u32 = 1;
-/// manifest 本身不可能有这么大，超过就是恶意包
+/// 限制解压后的清单大小，控制读取外部压缩包时的内存占用。
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,7 +159,7 @@ impl CfManifest {
             .map(|loader| loader.id.trim())
     }
 
-    /// CF 的 modLoaders[primary] → Modrinth dependencies，安装流水线只认后者
+    /// 将主加载器与游戏版本转换为安装计划共用的依赖结构。
     pub fn to_dependencies(&self) -> ModrinthDependencies {
         let mut deps = ModrinthDependencies {
             minecraft: self.minecraft.version.trim().to_string(),
@@ -180,7 +179,7 @@ impl CfManifest {
         deps
     }
 
-    /// manifest files 里客户端需要的条目；required=false 是可选文件，装了也无害但尊重作者意图跳过
+    /// 仅返回清单中标记为必需的文件引用，可选项不参与自动安装。
     pub fn client_file_refs(&self) -> Vec<crate::services::curseforge::CfManifestRef> {
         self.files
             .iter()

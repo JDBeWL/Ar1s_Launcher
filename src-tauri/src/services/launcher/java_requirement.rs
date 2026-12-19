@@ -1,7 +1,7 @@
-//! Java 需求判定模块
+//! 实例的 Java 目标版本与兼容范围。
 //!
-//! 下限取 Mojang 版本 JSON 声明的 javaVersion（读不到时按 MC 版本号推断），mods 目录实测抬高下限；
-//! 只有 LaunchWrapper 时代的老 Forge 另设硬上限（等于声明值），其余加载器不设上限
+//! 目标版本来自游戏声明或版本推断。客户端和模组的字节码采样决定最低版本，
+//! 部分 Forge 版本还受类加载器兼容上限约束。
 
 use super::java::JavaCandidate;
 use serde_json::Value;
@@ -49,16 +49,14 @@ impl LoaderKind {
         }
     }
 
-    /// 上限只给旧版 Forge：它的声明值就是实际能用的最高 JDK，不是最低要求。
-    /// modlauncher 之后的 Forge（1.13+）能往上走，NeoForge 没有历史包袱；具体上限见 `loader_ceiling`
+    /// 使用 LaunchWrapper 的 Forge 将声明版本同时作为兼容上限。
     fn caps_at_declared(self) -> bool {
         matches!(self, LoaderKind::ForgeLegacy)
     }
 }
 
-/// 加载器自身的兼容上限：高于这条线确定起不来，不是「不推荐」。
-/// 1.13~1.15 的 modlauncher 仍依赖被 Java 9+ 模块系统切断的反射，实测只能在 8 上跑；
-/// 1.16 的官方范围是 8 与 11；17 以后没有「确定不兼容」的组合，不设上限
+/// 按加载器和游戏版本确定硬性上限。早期 ModLauncher 依赖较新 JDK 限制的反射访问。
+/// `None` 表示本规则不设上限，不代表所有更新版本都已验证。
 fn loader_ceiling(loader: LoaderKind, declared: u32, mc: Option<(u32, u32)>) -> Option<u32> {
     if loader.caps_at_declared() {
         return Some(declared);
@@ -73,7 +71,7 @@ fn loader_ceiling(loader: LoaderKind, declared: u32, mc: Option<(u32, u32)>) -> 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JavaRequirement {
-    /// Mojang 声明的大版本；自动匹配优先命中它
+    /// 优先匹配的 Java 主版本，依次采用版本声明、游戏版本推断值或默认值。
     pub target: u32,
     /// 可能被 mods 的 class 版本抬高
     pub min: u32,
@@ -301,8 +299,7 @@ fn profile_from_versions(versions: &[u32]) -> JarJavaProfile {
         .expect("versions 非空");
     let sampled = versions.len();
 
-    // 单个高版本类可能来自可选分支或误打包（例如 watervision 只有 1/23 个类是 21），
-    // 不能因此把整个实例的下限抬上去；样本太少时宁可保守取最高
+    // 孤立的高版本类可能只在可选分支使用。样本过少时无法可靠排除异常值，保留最高版本。
     let floor = if sampled <= 3 {
         highest
     } else {
@@ -523,8 +520,10 @@ pub fn build_requirement_with_fallback(
     build_requirement_with_measurements(declared, inferred, None, loader, mc, mods)
 }
 
-/// `client_java` 是实际客户端 jar 的 class 版本实测值；有它时下限跟实测走，
-/// 声明值只作为优先目标，避免 JSON 写 21、实际只需要 17 时被迫上 25
+/// 结合版本声明与字节码采样计算 Java 兼容范围。
+///
+/// 客户端实测值优先用于确定下限，声明值仍用于候选排序。
+/// `mods` 须按所需 Java 主版本降序排列，首项用于提高实例下限。
 pub fn build_requirement_with_measurements(
     declared: Option<u32>,
     inferred: Option<u32>,
@@ -598,7 +597,7 @@ pub fn build_requirement_with_measurements(
         min = highest.java;
     }
 
-    // 孤立高版本类不计入下限，但要在报告里留痕，否则用户会疑惑“明明有 21 的类为什么用 17”
+    // 在报告中说明被排除的高版本样本，便于解释观测最高值与实际下限之间的差异。
     if let Some(outlier) = mods
         .iter()
         .filter(|probe| probe.highest > probe.java)
@@ -711,7 +710,7 @@ pub(super) fn analyze_profile(
 
     let (declared, base_version_id) = resolve_declaration(game_dir, version_id);
     let inferred = infer_java_for_version(&base_version_id);
-    // 兼容上限按这一代加载器算：1.13 的 Forge 换到 Java 25 是必崩，不是“不推荐”
+    // Forge 的兼容上限按基础游戏版本确定，不能使用自定义的实例名推断。
     let mc = crate::utils::minecraft::parse_mc_version(&base_version_id);
 
     let (mod_files, mods) = if loader == LoaderKind::Vanilla

@@ -1,6 +1,6 @@
 //! 版本 JSON 加载和合并逻辑
 //!
-//! 沿 inheritsFrom 逐级合并父版本，libraries 与 arguments 去重、子版本优先
+//! 沿 `inheritsFrom` 合并父版本。子版本可覆盖库和单值参数，可重复参数按完整参数组保留。
 
 use crate::errors::LauncherError;
 use crate::utils::file_utils;
@@ -264,7 +264,7 @@ fn merge_jvm_arguments(
     }
 }
 
-/// 把参数数组切成「不可拆的组」：`--add-opens` 这类开关和它后面的值是一体的
+/// 将选项与独立的参数值归为一组，避免合并时拆散 `--add-opens` 等参数。
 fn group_arguments(items: &[serde_json::Value]) -> Vec<Vec<serde_json::Value>> {
     let mut groups: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut index = 0;
@@ -296,8 +296,8 @@ fn group_arguments(items: &[serde_json::Value]) -> Vec<Vec<serde_json::Value>> {
     groups
 }
 
-/// 按「组」去重合并：按单个 token 去重会把父版本的 `--add-exports` 开关删掉、只剩裸值，
-/// JVM 于是把裸值当主类，直接 ClassNotFoundException 退出（NeoForge 26.x 秒退就是这个）
+/// 子版本覆盖同名的单值选项和系统属性，可重复选项只移除父版本中完全相同的组。
+/// 若只按选项名去重，`--add-exports` 的值可能失去前导选项并被 JVM 误作主类。
 fn merge_arg_groups(
     parent: &[serde_json::Value],
     child: &[serde_json::Value],

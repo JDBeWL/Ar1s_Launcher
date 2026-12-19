@@ -1,5 +1,5 @@
 /**
- * CurseForge 数据源（麦块开放 API 中转，响应与 Modrinth 命令同构）
+ * CurseForge 接口将搜索结果和版本信息映射为前端共用的 Modrinth 类型。
  */
 import { CacheKeys, withCache } from '../cache';
 import type {
@@ -34,7 +34,7 @@ export const curseforgeApi = {
     });
   },
 
-  /** fileId 缺省时按实例版本挑最新文件；CF 文件不带依赖信息，不补依赖 */
+  /** 省略 `fileId` 时按实例选择兼容文件。此接口不自动安装依赖。 */
   async installMod(instanceName: string, projectId: string, fileId?: string): Promise<ModInstallResult> {
     return invokeLong<ModInstallResult>('install_curseforge_mod', {
       instanceName,
@@ -76,12 +76,12 @@ export const curseforgeApi = {
     );
   },
 
-  /** 把链接/slug/数字 ID 解析成项目引用；搜索库未收录的新包也能装 */
+  /** 支持链接、项目别名和数字 ID，供未被搜索索引收录的项目直接进入版本选择。 */
   async resolveModpackRef(input: string): Promise<CfProjectRef> {
     return dedupedInvoke<CfProjectRef>('resolve_curseforge_modpack', { input });
   },
 
-  /** 返回需手动下载的受限文件清单，安装本体成功时为空数组 */
+  /** 安装成功后返回仍需手动下载的文件。空数组表示没有待办，安装失败会拒绝 Promise。 */
   async installModpack(
     options: {
       modpack_id: string;

@@ -1,14 +1,7 @@
-//! 整合包安装模块
+//! Modrinth 与 CurseForge 整合包安装。
 //!
-//! 下载 Modrinth 整合包或直接读取本地 .mrpack，按 modrinth.index.json 并发补下模组与依赖加载器，
-//! 失败或取消时回滚实例。在线安装与本地导入共用同一条流水线，区别只在压缩包与展示信息从哪来。
-//!
-//! 拆成几个阶段，互相之间只通过 `ModpackPlan` / `InstallTargets` 传递数据：
-//! - [`progress`]：进度采样与节流上报
-//! - [`plan`]：把在线/本地/CF 三种来源统一成一份待安装计划
-//! - [`files`]：按清单并发补文件
-//! - [`install`]：解压、覆盖、装游戏与加载器、失败回滚
-//! - [`local`]：本地压缩包识别与名称规整
+//! 在线安装和本地导入共用实例预留、文件下载及失败清理逻辑。安装要求开启版本隔离，
+//! 目标实例必须尚不存在。CurseForge 无法自动获取的文件会随实例保存为手动下载待办。
 
 mod files;
 mod install;
@@ -108,7 +101,7 @@ impl ModpackInstaller {
         }
     }
 
-    /// 在线安装：从 Modrinth 拉项目信息与版本，下载 .mrpack 后走统一流水线
+    /// 下载 Modrinth 整合包并安装为新实例，安装尝试结束后清理下载的临时包。
     pub async fn install_modrinth_modpack(
         &self,
         options: ModpackInstallOptions,
@@ -140,8 +133,8 @@ impl ModpackInstaller {
         finalize_install(&targets, result).await
     }
 
-    /// CurseForge 在线安装：解析出的直链文件走统一流水线，
-    /// 受限文件拿不到直链，返回清单让前端引导用户手动下载
+    /// 安装 CurseForge 整合包，成功后返回仍需手动下载的文件。
+    /// 返回非空列表时实例已创建，前端可据此引导用户补齐文件。
     pub async fn install_curseforge_modpack(
         &self,
         options: ModpackInstallOptions,
@@ -180,7 +173,7 @@ impl ModpackInstaller {
         finalize_install(&targets, result).await
     }
 
-    /// 本地导入：自动识别 .mrpack 与 CurseForge zip，其余流程与在线安装一致
+    /// 导入本地 `.mrpack` 或 CurseForge ZIP，保留源文件。仅 CurseForge 格式可能返回手动下载待办。
     pub async fn install_local_modpack(
         &self,
         options: LocalModpackInstallOptions,
@@ -251,7 +244,7 @@ impl ModpackInstaller {
         finalize_install(&targets, result).await
     }
 
-    /// 只读预览本地包，供安装页在真正落盘前展示信息；.mrpack 与 CF zip 都认
+    /// 只读解析本地整合包清单，生成预览信息和建议实例名，不创建实例。
     pub async fn preview_local_modpack(
         &self,
         file_path: String,

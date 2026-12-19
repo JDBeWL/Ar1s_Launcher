@@ -1,3 +1,4 @@
+/** 壁纸取色将缩放后的图像像素转换为可用于主题预览的候选种子色。 */
 import { HCT, sRGB } from 'colorjs.io/fn';
 
 const SAMPLE_SIZE = 64;

@@ -1,7 +1,6 @@
-//! 本地压缩包
+//! 本地整合包识别。
 //!
-//! 只认 .mrpack 与 CurseForge zip 两种格式：先按文件名/大小筛，再打开 zip 看清单文件，
-//! 不做启发式猜测——猜错会把用户的整合包解成垃圾
+//! 先检查文件类型与大小，再根据 ZIP 内的清单区分 Modrinth 和 CurseForge 格式。
 
 use super::MAX_MODPACK_ARCHIVE_BYTES;
 use crate::errors::LauncherError;

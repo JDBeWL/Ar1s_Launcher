@@ -11,15 +11,13 @@ const host = process.env.TAURI_DEV_HOST;
 const pkgVersion = JSON.parse(readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')).version;
 
 /**
- * 裁掉 `@mdi/font` 里用不到的图标规则。
- *
- * Vuetify 组件内部有一整套默认图标（下拉箭头、复选框、分页按钮），那些名字
- * 只存在于 `vuetify/lib/iconsets/mdi`，只扫本项目 `src/` 会把它们全裁掉，表现就是按钮图标空白。
+ * 根据项目和 Vuetify 实际引用的图标生成 MDI 样式和字体子集。
+ * 组件的默认图标可能仅出现在依赖包中，因此也需扫描 Vuetify 别名和组件源码。
  */
 function mdiUsedIconsOnly(): Plugin {
   let allowed: Set<string> | null = null;
 
-  /** 从 Vuetify 的 mdi 图标集里取全部别名值（'mdi-chevron-down' 这种） */
+  /** 合并图标集中的别名与组件内直接引用的图标名。 */
   function collectVuetifyIcons(): Set<string> {
     const names = new Set<string>();
     const libRoot = path.resolve(import.meta.dirname, 'node_modules/vuetify/lib');
@@ -33,7 +31,6 @@ function mdiUsedIconsOnly(): Plugin {
       }
     }
 
-    // 2. 组件里硬编码的图标字符串（排除 iconsets，避免重复扫）
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
@@ -52,7 +49,6 @@ function mdiUsedIconsOnly(): Plugin {
     return names;
   }
 
-  /** 本项目源码里用到的图标 */
   function collectProjectIcons(): Set<string> {
     const names = new Set<string>();
     const srcRoot = path.resolve(import.meta.dirname, 'src');
@@ -82,7 +78,7 @@ function mdiUsedIconsOnly(): Plugin {
     enforce: 'pre',
     async transform(code, id) {
       if (!id.includes('materialdesignicons.css')) return null;
-      // 只处理源文件（带 @font-face 的那种大文件），已经压缩过的产物不再动
+      // 仅处理同时包含字体声明和图标规则的样式表。
       if (!code.includes('@font-face') || !code.includes('::before')) return null;
 
       if (allowed === null) {
@@ -98,13 +94,13 @@ function mdiUsedIconsOnly(): Plugin {
       const before = (code.match(/\.mdi-[a-z0-9-]+::before\s*\{\s*content/g) ?? []).length;
       const after = (kept.match(/\.mdi-[a-z0-9-]+::before\s*\{\s*content/g) ?? []).length;
 
-      // 自检：一条都没裁掉，说明规则格式变了，保留原样并告警
+      // 未找到可裁剪规则时保留原始 CSS，便于检查上游样式格式是否发生变化。
       if (before > 0 && after === before) {
         this.warn('MDI 图标规则未匹配到任何可裁剪项，保持原样');
         return null;
       }
 
-      // 用保留下来的 CSS 码点生成字体，包含 Vuetify 内置别名。解析不完整时保留原字体。
+      // 每条保留的图标规则都应能解析出对应码点，缺失时回退到完整字体。
       const glyphs = Array.from(kept.matchAll(/content\s*:\s*["']\\([0-9a-f]{1,6})["']/gi), (match) =>
         String.fromCodePoint(parseInt(match[1], 16)),
       );
@@ -149,7 +145,7 @@ export default defineConfig(async () => ({
     environment: 'node',
     include: ['src/**/*.{test,spec}.{ts,tsx}', 'scripts/**/*.test.mjs'],
     setupFiles: ['./src/test/setup.ts'],
-    // Vuetify 的组件入口自带 .css 导入，交给 Vite 处理而不是让 Node 直接加载
+    // Vuetify 组件入口导入了 CSS，需要由 Vite 转换后再交给测试环境加载。
     server: {
       deps: {
         inline: ['vuetify'],
@@ -184,7 +180,7 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // src-tauri 由 Rust 侧编译，不能让 Vite watch 它
+      // Rust 源码由 Tauri 构建，排除其变更以避免前端重复刷新。
       ignored: ['**/src-tauri/**'],
     },
   },

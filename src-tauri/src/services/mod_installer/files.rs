@@ -234,6 +234,7 @@ fn check_mod_ids(mods_dir: &Path, pending: &[DownloadJob]) -> Result<(), Launche
     Ok(())
 }
 
+/// 提交前统一检查模组 ID。中途发生文件冲突时仅回滚本次已发布的文件，保留原有内容。
 fn commit(mods_dir: &Path, pending: &[DownloadJob]) -> Result<(), LauncherError> {
     check_mod_ids(mods_dir, pending)?;
     fs::create_dir_all(mods_dir)?;

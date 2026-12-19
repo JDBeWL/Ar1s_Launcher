@@ -1,9 +1,5 @@
 <script setup lang="ts">
-/**
- * 实例详情页的光影包面板
- * 选中哪个包由游戏自己的配置决定（iris.properties / optionsshaders.txt），
- * 所以这里只改配置、不挪文件；同一时间只有一个包是启用的。
- */
+/** 光影包面板从游戏配置读取所选文件。Iris 和 Oculus 的启用开关与所选文件相互独立。 */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -77,7 +73,6 @@ const updateMap = computed(() => {
 
 const updatableCount = computed(() => updates.value.length);
 
-/** 配置里选中的包已经不在磁盘上：游戏会退回无光影，得在界面上说清楚 */
 const selectedPack = computed(() => {
   const name = selectedName.value?.toLowerCase();
   if (!name) return null;
@@ -85,11 +80,11 @@ const selectedPack = computed(() => {
   return packs.value.find((pack) => pack.fileName.toLowerCase() === name) ?? null;
 });
 
+// 选中的文件可能已被外部删除，保留配置中的名称以便提示用户。
 const missingSelection = computed(() => (selectedName.value && !selectedPack.value ? selectedName.value : null));
 
 const invalidCount = computed(() => packs.value.filter((pack) => !pack.valid).length);
 
-/** 表头优先显示包名而不是文件名；包不在磁盘上时退回配置里记的原值 */
 const selectedDisplayName = computed(() => selectedPack.value?.displayName ?? selectedName.value);
 
 function backendHint(): string {
@@ -106,7 +101,7 @@ function backendHint(): string {
 }
 
 async function loadPacks() {
-  // 快速切换实例时旧实例的慢响应后到会覆盖新列表，之后按旧文件名操作就会写错目录
+  // 作用域标识用于识别实例切换，请求序号用于区分同一实例的多次刷新。
   const task = scope.begin();
   const seq = ++loadSeq;
   loading.value = true;
@@ -379,7 +374,7 @@ async function updateAll() {
   let failed = 0;
   try {
     for (const update of pending) {
-      // 切换实例后立刻停手，别把剩余更新写进另一个实例
+      // 实例切换后停止派发后续更新，已提交的操作仍由后端完成。
       if (!scope.isCurrent(task)) break;
       try {
         const installed = await shaderPackApi.updateShaderPack(
@@ -437,7 +432,7 @@ watch(
   },
 );
 
-// 在实例之间切换时组件会被复用，必须按新实例重新拉列表并丢掉旧实例的操作状态
+// 路由切换时会复用面板，需清除上一实例的操作状态和更新结果。
 watch(
   () => props.instanceName,
   () => {

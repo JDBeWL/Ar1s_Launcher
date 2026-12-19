@@ -1,6 +1,6 @@
-//! 游戏进程启动和监控逻辑
+//! 游戏进程监控与退出诊断。
 //!
-//! 派生隐藏控制台的 Java 子进程，按进程收集诊断输出并归档，退出时回显日志尾巴与 hs_err_pid
+//! 跟踪子进程状态，采集标准输出和错误输出，并在退出后结合本次运行的报告记录启动结果。
 
 use super::crash_diagnosis::{self, LaunchContext};
 use crate::errors::LauncherError;
@@ -34,15 +34,16 @@ impl Drop for Monitor {
     }
 }
 
+/// 超过此时长仅发出提醒，监控线程仍需等待进程退出。
 const MAX_GAME_RUNTIME: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// 进程退出后等两个读线程把管道读空；子进程留下的孙进程可能攥着管道，不能无限等
+/// 子进程退出后，其后代仍可能持有管道写端，因此只在有限时间内等待输出读取结束。
 const READER_DRAIN_WAIT: Duration = Duration::from_secs(2);
 
-/// 诊断要读完整输出，4 MiB 足够装下一次启动的全部输出
+/// 限制每次运行保留的日志正文大小，避免长期运行的游戏持续占用更多内存。
 const MAX_CAPTURED_BYTES: usize = 4 * 1024 * 1024;
 
-/// 崩溃时供诊断使用的输出缓冲：到上限后停止收集，只报丢了多少行
+/// 保留能放入剩余容量的完整日志行，另行统计超出容量的行数。
 pub struct OutputCapture {
     lines: Vec<String>,
     bytes: usize,
@@ -75,7 +76,7 @@ impl OutputCapture {
         self.lines.push(line);
     }
 
-    /// 溢出时把真实丢弃行数补成最后一行，诊断和原文都看得到
+    /// 返回已收集的输出，超出容量时在末尾附加丢弃的行数。
     pub fn finish(&self) -> Vec<String> {
         let mut out = self.lines.clone();
         if self.dropped > 0 {
@@ -88,7 +89,7 @@ impl OutputCapture {
     }
 }
 
-/// argv 里 --accessToken 后面跟的是真实的 Minecraft bearer token，进 IPC 之前必须掩掉
+/// 生成供日志和事件使用的参数视图，遮蔽独立或内联传递的访问令牌与会话凭据。
 fn redacted_args(args: &[String]) -> Vec<&str> {
     let mut out = Vec::with_capacity(args.len());
     let mut mask_next = false;
@@ -141,6 +142,8 @@ fn finish_launch_history(
     });
 }
 
+/// 创建游戏进程并将运行锁移交给后台监控线程，成功返回时游戏窗口可能尚未出现。
+/// 如果无法登记仍在运行的进程，则尝试终止并回收该子进程后返回错误。
 pub fn spawn_and_monitor_process(
     java_path: &str,
     final_args: Vec<String>,
@@ -199,12 +202,13 @@ pub fn spawn_and_monitor_process(
     };
     let _ = window.emit("log-debug", format!("游戏进程已启动，PID: {}", pid));
 
-    // 进程已经起来了，事件发不出去也必须继续监控并持有运行锁
+    // 进程创建后，即使窗口无法接收事件也要继续监控并持有运行锁。
     let _ = window.emit(
         "minecraft-launched",
         format!("游戏进程已启动，PID: {}", pid),
     );
 
+    // Windows 可通过进程窗口判断就绪状态。其他平台在进程创建后即报告 running。
     emit_process(
         &window,
         pid,
@@ -262,6 +266,7 @@ fn has_game_window(pid: u32) -> bool {
         1
     }
     let mut target = pid;
+    // SAFETY: EnumWindows 同步调用 visit，target 在整个枚举期间有效，回调不会保留其地址。
     unsafe {
         EnumWindows(Some(visit), (&mut target as *mut u32) as LPARAM);
     }
@@ -342,17 +347,19 @@ fn spawn_monitor_thread(
                 let _ = window.emit("minecraft-error", format!("监控游戏进程时出错: {}", e));
             }
         }
+        // 监控异常不代表游戏已经退出。保留会话标记，后续操作仍可核验进程身份。
         if result.is_ok()
             && let Some(marker) = history.marker
         {
             marker.finish();
         }
+        // 先完成历史记录并释放运行锁，再发送监控结束事件。
         drop(run_lock);
         emit_process(&window, pid, &launch_ctx.version_id, "stopped");
     });
 }
 
-/// 追加一行到诊断缓冲；锁被占用时丢这一行，绝不阻塞读线程
+/// 以非阻塞方式写入诊断缓冲，锁不可用时跳过该行，保持子进程输出管道畅通。
 fn push_line(captured: &Mutex<OutputCapture>, line: &str) {
     if let Ok(mut buf) = captured.lock() {
         buf.push(line.to_string());
@@ -652,8 +659,7 @@ fn choose_lower_java<'a>(
         })
 }
 
-/// 诊断点到 Java 时，顺手挑一份判据允许、且不是本次用的 Java。
-/// 弹窗靠它给出「换 Java 重试」，而不是只让用户自己去设置页翻
+/// 为与 Java 相关的崩溃选择另一条本机 JVM 路径，优先提供符合实例要求的候选。
 fn attach_suggested_java(diagnosis: &mut crash_diagnosis::CrashDiagnosis, ctx: &LaunchContext) {
     let java_related = diagnosis.findings.iter().any(|finding| {
         matches!(
@@ -686,8 +692,7 @@ fn attach_suggested_java(diagnosis: &mut crash_diagnosis::CrashDiagnosis, ctx: &
         return;
     }
 
-    // 判据里一份能用的都没有：Java 太新导致的崩溃可以往更老的版本试，
-    // 但要说清楚这是低于下限的尝试，不能伪装成“推荐”
+    // 仅在诊断指向 Java 版本过高且无兼容候选时提供低版本尝试，并标记其低于最低要求。
     if let Some(used) = ctx.used_java_version
         && suggests_lower_java(diagnosis)
         && let Some(fallback) = choose_lower_java(&profile.requirement, &candidates, used)

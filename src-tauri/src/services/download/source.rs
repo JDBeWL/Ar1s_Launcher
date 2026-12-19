@@ -1,10 +1,6 @@
 //! 下载源选择与镜像地址构造
 //!
-//! BMCL 与 MC 光速镜像（主线路 / EO 线路）共用同一套镜像路径：
-//! `/mc/game/version_manifest.json`、`/v1/packages/{sha1}/{name}.json`、
-//! `/v1/objects/{sha1}/{name}`、`/assets/{prefix}/{hash}`、`/maven/{path}`。
-//! 所以同一个任务可以按「首选源 → 其他国内镜像 → 官方源」生成整条候选链，
-//! 单个源失败或卡住时直接换下一个，不用把地址规则散落在各个业务模块里。
+//! 将下载偏好转换为版本清单的请求批次，并为客户端、资源和依赖库构造有序的候选地址。
 
 use crate::services::config;
 

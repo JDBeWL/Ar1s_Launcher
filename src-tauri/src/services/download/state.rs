@@ -1,6 +1,6 @@
 //! 下载断点状态
 //!
-//! 以 URL 为键记录已完成与失败项并落盘，进行中的只留内存，dirty 决定何时写盘
+//! 保存批次的完成、失败及部分下载记录。恢复时仍需核验每个目标文件，活动任务只保留在内存中。
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -44,13 +44,12 @@ impl DownloadState {
         Ok(())
     }
 
-    /// 只序列化、不落盘。调用方拿它配合 [`Self::mark_saved`]，先放开 `tokio::sync::Mutex`
-    /// 再在阻塞线程里写文件——否则一次 `fs::write` 会把所有等着 `mark_completed` 的任务一起卡住
+    /// 生成持久化快照。调用方可在释放状态锁后写入磁盘，避免阻塞并发任务更新进度。
     pub fn to_json(&self) -> Result<String, std::io::Error> {
         serde_json::to_string(self).map_err(std::io::Error::other)
     }
 
-    /// 落盘成功后调用，清掉 dirty 标记
+    /// 清除当前快照的变更标记。此时快照可能尚未写入磁盘，后续修改会再次置位。
     pub fn mark_saved(&mut self) {
         self.dirty = false;
     }
@@ -61,8 +60,7 @@ impl DownloadState {
 
     pub fn mark_completed(&mut self, url: String) {
         self.partial_downloads.remove(&url);
-        // 上次会话标记过失败的文件这次成功了，要把失败记录一并撤掉：
-        // 否则收尾时会误报「部分失败」，状态文件也永远清不掉
+        // 重试成功后同步清除失败记录，避免批次结束时重复报告已恢复的错误。
         self.failed_files.remove(&url);
         self.completed_files.insert(url);
         self.mark_dirty();

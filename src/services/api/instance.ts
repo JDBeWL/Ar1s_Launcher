@@ -23,6 +23,7 @@ export const instanceApi = {
     return withGameDirInfoInvalidation(() => invokeLong('create_instance', { newInstanceName, baseVersionId, loader }));
   },
 
+  /** 复查后保存并返回剩余待办。平台未提供文件名时，`fileNames` 按下载页 URL 指定本地文件名。 */
   async checkManualDownloads(instanceName: string, fileNames?: Record<string, string>): Promise<CfManualFile[]> {
     return invokeLong<CfManualFile[]>('check_manual_downloads', { instanceName, fileNames });
   },
@@ -31,6 +32,7 @@ export const instanceApi = {
     return invokeLong<InstanceDeletionInfo>('get_instance_deletion_info', { instanceName });
   },
 
+  /** 仅删除确认过的实例目录。`target` 须来自本次 `getDeletionInfo` 返回的结果。 */
   async deleteInstance(instanceName: string, target: string): Promise<void> {
     return withGameDirInfoInvalidation(() => invokeLong('delete_instance', { instanceName, target }));
   },
@@ -57,11 +59,12 @@ export const instanceApi = {
     await invokeCommand('delete_instance_mod', { instanceName, fileName });
   },
 
-  /** 导出脱敏诊断包；目标路径由原生保存对话框选定 */
+  /** 将诊断包写入用户选定的路径。后端对配置快照脱敏，日志文件按原样收录。 */
   async exportDiagnostics(instanceName: string, targetPath: string): Promise<void> {
     await invokeLong('export_diagnostic_bundle', { instanceName, targetPath });
   },
 
+  /** 命令成功表示已创建游戏进程。运行状态和崩溃信息由后续事件报告。 */
   async launchInstance(instanceName: string, overrideJavaPath?: string, forceJavaMismatch?: boolean): Promise<void> {
     await invokeLong('launch_instance', { instanceName, overrideJavaPath, forceJavaMismatch });
   },
@@ -70,6 +73,7 @@ export const instanceApi = {
     return dedupedInvoke<InstanceSettings>('get_instance_settings', { instanceName });
   },
 
+  /** 整体替换实例设置，调用方需串行提交同一实例的快照。 */
   async setInstanceSettings(instanceName: string, settings: InstanceSettings): Promise<void> {
     await invokeCommand('set_instance_settings', { instanceName, settings });
   },

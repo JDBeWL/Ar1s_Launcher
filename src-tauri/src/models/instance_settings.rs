@@ -1,3 +1,7 @@
+//! 实例启动设置及其校验规则。
+//!
+//! 可选字段缺省时继承全局设置。读取与写入共用相同的规范化和范围检查。
+
 use serde::{Deserialize, Serialize};
 
 use crate::errors::LauncherError;
@@ -14,12 +18,14 @@ pub const MAX_INSTANCE_WINDOW_HEIGHT: u32 = 4320;
 pub struct InstanceSettings {
     pub java_path: Option<String>,
     pub memory_mb: Option<u32>,
+    /// `None` 继承全局参数，`Some("")` 显式清空全局附加参数。
     pub jvm_extra_args: Option<String>,
     pub window_width: Option<u32>,
     pub window_height: Option<u32>,
 }
 
 impl InstanceSettings {
+    /// 去除首尾空白。空路径表示未指定 Java，空参数仍是有效的实例覆盖值。
     pub fn normalized(&self) -> Self {
         let trim_path = |value: &Option<String>| {
             value
@@ -32,7 +38,6 @@ impl InstanceSettings {
         Self {
             java_path: trim_path(&self.java_path),
             memory_mb: self.memory_mb,
-            // 空串是“明确不追加”，不能归一化成 None
             jvm_extra_args: self
                 .jvm_extra_args
                 .as_ref()

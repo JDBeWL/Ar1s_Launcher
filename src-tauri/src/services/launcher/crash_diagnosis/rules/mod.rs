@@ -1,10 +1,7 @@
 //! 崩溃特征规则表
 //!
-//! 每条规则是表里的一行：需要什么输入、是不是兜底、命中时产出什么。新增一类崩溃特征只要
-//! 加一条表项和一个 `fn(&RuleInput) -> Option<Finding>`，不必再改 `diagnose` 的主流程。
-//!
-//! **表的顺序就是优先级**：`findings` 的第一条会出现在弹窗标题上，因此根因类判据排在前面，
-//! 表象类（mixin 失败、缺类）排在其后，由调用方统一降级成「表象」。
+//! 按声明顺序匹配可用证据，顺序决定同类发现的展示优先级。
+//! 后备规则仅在尚无发现时执行，是否识别出已知故障由命中规则的 `confirms` 决定。
 
 pub(crate) use super::model::{
     Confidence, Evidence, Finding, FindingKind, FindingRole, LaunchContext,
@@ -34,7 +31,7 @@ pub(crate) struct RuleInput<'a> {
     pub crash_report: Option<&'a ParsedCrashReport>,
 }
 
-/// 规则依赖哪份输入；缺输入直接跳过，省得每条规则自己判一遍
+/// 规则所需的输入类型。缺少对应证据时跳过该规则。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Needs {
     Log,
@@ -53,18 +50,18 @@ impl Needs {
 }
 
 pub(crate) struct Rule {
-    /// 稳定标识，排查「这条为什么没命中」时用得上
+    /// 稳定的规则标识，用于关联日志中的诊断结果。
     pub name: &'static str,
     pub needs: Needs,
-    /// 兜底规则：前面的规则一条都没命中时才跑
+    /// 仅在此前没有任何规则命中时参与匹配。
     pub fallback: bool,
-    /// 命中后算不算「识别出了已知特征」。兜底规则里，游戏自己的崩溃报告算，unknown 只是如实转述
+    /// 命中后是否视为已识别故障。仅提取未知异常原文的规则不确认根因。
     pub confirms: bool,
     pub run: fn(&RuleInput<'_>) -> Option<Finding>,
 }
 
 static RULES: &[Rule] = &[
-    // JVM 自身崩溃的信息量最大，先跑
+    // JVM 自身的崩溃报告优先于应用层日志中的间接症状。
     Rule {
         name: "jvm_crash",
         needs: Needs::HsErr,
@@ -157,14 +154,14 @@ static RULES: &[Rule] = &[
     },
 ];
 
-/// 跑一遍规则表的结果
+/// 规则匹配结果及其识别状态。
 pub(crate) struct RuleOutcome {
     pub findings: Vec<Finding>,
     /// 是否有实打实的判据命中；只有兜底规则命中时仍算「未识别」
     pub recognized: bool,
 }
 
-/// 按表顺序跑，兜底规则只在前面全空时补位
+/// 汇总按优先级排列的发现，必要时以游戏报告中明确的依赖缺失信息替换弱证据。
 pub(crate) fn collect_findings(input: &RuleInput<'_>) -> RuleOutcome {
     let mut outcome = RuleOutcome {
         findings: Vec::new(),
@@ -179,7 +176,6 @@ pub(crate) fn collect_findings(input: &RuleInput<'_>) -> RuleOutcome {
             continue;
         }
         if let Some(finding) = (rule.run)(input) {
-            // 崩溃诊断只在出事时跑，命中日志留着，排查「为什么给出这个结论」时直接看
             log::debug!("崩溃诊断命中规则 {}", rule.name);
             if rule.confirms {
                 outcome.recognized = true;
@@ -203,7 +199,6 @@ pub(crate) fn collect_findings(input: &RuleInput<'_>) -> RuleOutcome {
     outcome
 }
 
-/// 表里每条规则的标识，测试用它保证表项和实现没走散
 #[cfg(test)]
 pub(crate) fn rule_names() -> Vec<&'static str> {
     RULES.iter().map(|rule| rule.name).collect()

@@ -1,8 +1,5 @@
 <script setup lang="ts">
-/**
- * 实例详情页的资源包面板
- * 启用状态由游戏自己记在 options.txt 的 resourcePacks 列表里，所以这里的开关改的是配置而不是文件名。
- */
+/** 资源包启用状态由 `options.txt` 的 `resourcePacks` 列表决定，切换时保留磁盘文件名。 */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -79,7 +76,7 @@ function compatibilityHint(pack: ResourcePackInfo): { text: string; color: strin
 }
 
 async function loadPacks() {
-  // 快速切换实例时旧实例的慢响应后到会覆盖新列表，之后按旧文件名操作就会写错目录
+  // 作用域标识用于识别实例切换，请求序号用于区分同一实例的多次刷新。
   const task = scope.begin();
   const seq = ++loadSeq;
   loading.value = true;
@@ -319,7 +316,7 @@ async function updateAll() {
   let failed = 0;
   try {
     for (const update of pending) {
-      // 切换实例后立刻停手，别把剩余更新写进另一个实例
+      // 实例切换后停止派发后续更新，已提交的操作仍由后端完成。
       if (!scope.isCurrent(task)) break;
       try {
         const installed = await resourcePackApi.updateResourcePack(
@@ -369,7 +366,7 @@ onMounted(() => {
   void loadIsolationSetting();
 });
 
-// 在实例之间切换时组件会被复用，必须按新实例重新拉列表并丢掉旧实例的操作状态
+// 路由切换时会复用面板，需清除上一实例的操作状态和更新结果。
 watch(
   () => props.instanceName,
   () => {

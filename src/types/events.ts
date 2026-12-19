@@ -4,11 +4,13 @@
  */
 export type DownloadStatus = 'downloading' | 'completed' | 'cancelled' | 'error';
 
+/** 同一窗口可同时收到多类下载事件。按 `owner` 和 `operation_id` 过滤，避免重试时接收旧进度。 */
 export interface DownloadProgress {
   operation_id?: string;
   owner?: 'queue' | 'pack' | 'background' | 'creation' | 'internal';
   bytes_downloaded: number;
   total_bytes: number;
+  /** 下载速率，单位为 KiB/s。 */
   speed: number;
   status: DownloadStatus;
   percent: number;
@@ -33,7 +35,9 @@ export interface JavaDownloadProgress {
   phase: JavaDownloadPhase;
   bytesDownloaded: number;
   totalBytes: number;
+  /** 下载速率，单位为 KiB/s。 */
   speed: number;
+  /** 压缩包下载百分比。达到 100 后仍需校验和解压，以 `phase` 判断安装结果。 */
   percent: number;
   error?: string;
 }
@@ -70,13 +74,14 @@ export interface MemoryStats {
 }
 
 export interface InstanceDeletionInfo {
+  /** 用户确认时的目录标识，删除时原样传回后端，防止误删新建的同名实例。 */
   target: string;
   worlds: number;
   backups: number;
   bytes: number;
 }
 
-// 对应后端 InstanceInfo，camelCase
+/** `matched` 包含已是最新版的匹配项，`updates` 仅包含可更新的文件。 */
 export interface UpdateReport<T> {
   total: number;
   matched: number;
@@ -126,6 +131,7 @@ export interface ModInstallResult {
 
 /** 本地文件与它可更新的版本，fileName 带 .disabled 时表示更新后仍保持禁用 */
 export interface ModUpdate {
+  /** 查询更新时本地文件的 SHA-1，用于在替换前检测本地修改。 */
   expectedSha1: string;
   fileName: string;
   versionId: string;
@@ -251,13 +257,14 @@ export interface ModpackActiveFile {
   total: number;
 }
 
-// 对应后端 ModpackFilesProgress，只包含当前正在下载的文件
+/** `files` 仅列出正在下载的文件，计数和字节数统计整个批次。 */
 export interface ModpackFilesProgress {
   files: ModpackActiveFile[];
   completed_files: number;
   total_files: number;
   downloaded_bytes: number;
   total_bytes: number;
+  /** 整合包文件的合计速率，单位为 B/s，计算剩余时间时可直接使用字节数。 */
   speed: number;
 }
 
@@ -344,7 +351,7 @@ export interface ModrinthDependency {
   dependency_type: string;
 }
 
-/** 本地 .mrpack 的预览信息，对应后端 LocalModpackPreview（camelCase） */
+/** 本地 Modrinth 和 CurseForge 整合包共用的预览信息。 */
 export interface LocalModpackPreview {
   path: string;
   name: string;
@@ -359,7 +366,7 @@ export interface LocalModpackPreview {
   suggestedInstanceName: string;
 }
 
-/** 需手动下载的 CurseForge 受限文件，对应后端 CfManualFile（camelCase） */
+/** CurseForge 安装后的手动下载待办。缺少文件名时，`name` 用项目和文件 ID 标识。 */
 export interface CfManualFile {
   name: string;
   url: string;
@@ -507,6 +514,7 @@ export interface GameConfig {
 export interface InstanceSettings {
   javaPath: string | null;
   memoryMb: number | null;
+  /** `null` 继承全局 JVM 附加参数，空字符串显式禁用这些参数。 */
   jvmExtraArgs: string | null;
   windowWidth: number | null;
   windowHeight: number | null;
@@ -523,6 +531,7 @@ export interface SaveInfo {
 export type SaveBackupKind = 'manual' | 'auto' | 'preRestore';
 
 export interface SaveBackupInfo {
+  /** `true` 表示来自隔离目录，`false` 表示来自共享目录。缺失或为 null 时来源未知。 */
   isolated?: boolean | null;
   world: string;
   fileName: string;
@@ -609,7 +618,7 @@ export interface CrashFinding {
   confidence: CrashConfidence;
   /** 一句话摘要，弹窗顶部只用它 */
   summary: string;
-  /** 「问题模组」「问题类」这类人话标签，与 culprits 配套 */
+  /** 问题对象的类别标签，例如“问题模组”或“问题类”，与 `culprits` 配套。 */
   culpritLabel: string;
   /** 能定位到的 jar 文件名或类名 */
   culprits: string[];
@@ -641,6 +650,6 @@ export interface CrashDiagnosis {
   reportText: string;
   /** 实例 id，供「换 Java 重试」直接重启 */
   instance: string;
-  /** 判据允许、且不是本次用过的那份 Java */
+  /** 供重试使用的其他 JVM，低于兼容下限的候选会标记 `belowRequirement`。 */
   suggestedJava: CrashSuggestedJava | null;
 }

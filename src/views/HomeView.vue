@@ -60,6 +60,7 @@ const accountAction = computed(() =>
   authStore.authType === 'microsoft' ? t('home.stepLoginMicrosoft') : t('home.stepSetPlayerName'),
 );
 
+/** 立即切换当前会话的实例，保存失败时保留本次选择并提示用户。 */
 async function selectInstance(name: string) {
   if (name === selectedInstance.value || savingSelection.value || launchLoading.value) return;
   selectedInstance.value = name;
@@ -90,6 +91,7 @@ async function loadInstances() {
     lastLoadedAt = Date.now();
     setInstanceListCache(list);
     loadFailed.value = false;
+    // 刷新期间用户可能已切换实例，仅在当前选择失效时恢复已保存或最近使用的实例。
     if (!current.value) {
       selectedInstance.value =
         list.find((item) => item.name === saved)?.name ?? recentPlays.value[0]?.name ?? list[0]?.name ?? '';

@@ -1,3 +1,7 @@
+//! 资源包与光影包的下载和安装。
+//!
+//! 普通安装复用内容相同的文件，拒绝覆盖同名的本地修改。更新由各自的安装服务处理。
+
 use crate::errors::LauncherError;
 use crate::models::DownloadJob;
 use crate::models::modpack::*;
@@ -9,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
+/// 下载版本的主文件，未标记主文件时选择第一个文件。返回实际文件名，供调用方定位暂存结果。
 pub(super) async fn download_version(
     version: &ModrinthModpackVersion,
     target_dir: &Path,
@@ -52,6 +57,8 @@ pub(super) async fn download_version(
     Ok(file.filename.clone())
 }
 
+/// 在游戏目录内暂存下载内容，取得实例锁后才提交到目标目录。
+/// 如果下载期间游戏目录、隔离路径或实例状态已不符合预期，则放弃提交。
 pub(super) async fn install_pack(
     instance: &str,
     game: &Path,
@@ -81,6 +88,7 @@ pub(super) async fn install_pack(
     Ok(name)
 }
 
+/// 使用不可覆盖的提交操作，防止检查完成后其他进程新建的同名文件被替换。
 fn publish_pack(staged: &Path, target: &Path) -> Result<(), LauncherError> {
     if target.is_file() && file_utils::sha1_file(staged)? == file_utils::sha1_file(target)? {
         return Ok(());

@@ -124,12 +124,12 @@ pub fn validate_instance_name_or_error(name: &str) -> Result<(), LauncherError> 
     validate_safe_component(name, "实例名称", 64).map_err(LauncherError::Custom)
 }
 
-/// 版本 ID 会拼进 versions/<id>，规则与实例目录名一致
+/// 版本 ID 用作 `versions/<id>` 的单个目录名，与实例名称采用相同的校验规则。
 pub fn validate_version_id_or_error(version_id: &str) -> Result<(), LauncherError> {
     validate_safe_component(version_id, "版本 ID", 64).map_err(LauncherError::Custom)
 }
 
-/// 远端给的文件名只允许是单个文件名，不能带目录或 ADS 冒号
+/// 远端文件名须为单个路径分量，拒绝目录分隔符和 Windows 备用数据流使用的冒号。
 pub fn validate_file_name_or_error(file_name: &str) -> Result<(), LauncherError> {
     validate_safe_component(file_name, "文件名", 200).map_err(LauncherError::Custom)
 }
@@ -154,7 +154,7 @@ pub fn version_dir(base: &Path, version_id: &str) -> Result<PathBuf, LauncherErr
     Ok(base.join(version_id))
 }
 
-/// mrpack 清单和 zip 条目的路径来自远端，拼到目标目录前先确认它是相对路径
+/// 检查归档条目的相对路径文本，拒绝根路径、冒号和 `..`。此检查不解析磁盘上的符号链接。
 pub fn is_safe_relative_path(raw: &str) -> bool {
     if raw.is_empty() || raw.contains("..") || raw.contains(':') {
         return false;
@@ -165,7 +165,7 @@ pub fn is_safe_relative_path(raw: &str) -> bool {
     true
 }
 
-/// 逐字节 `format!` 会为每个字节分配一个 String；400 次校验就是几十万次分配
+// 查表编码十六进制，避免为每个字节分配临时字符串。
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 pub(crate) fn digest_to_hex(digest: &[u8]) -> String {
@@ -177,6 +177,7 @@ pub(crate) fn digest_to_hex(digest: &[u8]) -> String {
     hex
 }
 
+/// 替换前重新计算源文件摘要。文件自更新检查后已变化时返回 `update_source_changed`。
 pub(crate) fn verify_update_source(path: &Path, expected: &str) -> Result<(), LauncherError> {
     if !sha1_file(path)?.eq_ignore_ascii_case(expected) {
         return Err(LauncherError::localized(
@@ -194,7 +195,7 @@ pub fn sha1_hex(bytes: &[u8]) -> String {
     digest_to_hex(&hasher.finalize())
 }
 
-/// 流式计算文件 sha1，模组更新检查按内容识别文件，不依赖文件名
+/// 流式计算文件的 SHA-1，供更新检查按内容识别改名后的文件。
 pub fn sha1_file(path: &std::path::Path) -> Result<String, LauncherError> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha1::new();
@@ -210,9 +211,7 @@ pub fn sha1_file(path: &std::path::Path) -> Result<String, LauncherError> {
     Ok(digest_to_hex(&hasher.finalize()))
 }
 
-/// 多文件并行算 sha1，按 CPU 核数分片
-///
-/// 逐个串行算只有单核在跑；按核数切块，每块内部仍然串行，避免几百个线程抢 IO
+/// 按可用并行度分片计算 SHA-1，限制并发读盘数量。无法读取的文件不计入结果。
 pub fn sha1_files_parallel(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
     if paths.is_empty() {
         return Vec::new();
@@ -252,16 +251,13 @@ pub fn sha1_files_parallel(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
     })
 }
 
-/// 并行算出「文件 -> sha1」的索引，供 Modrinth 的按哈希反查使用
-///
-/// 模组、资源包、光影包的更新检查共用这一套：返回 (哈希列表, 哈希 -> 文件名)，算不出来的文件记警告并跳过
+/// 返回用于批量查询的 SHA-1 列表及摘要到文件名的映射。
+/// 跳过读取失败的文件。多个文件内容相同时，映射保留最后一个文件名。
 pub fn sha1_index_parallel(files: &[(PathBuf, String)]) -> (Vec<String>, HashMap<String, String>) {
     sha1_index_with(files, false)
 }
 
-/// 同上，但命中校验指纹缓存时直接沿用上次算出的内容哈希
-///
-/// 更新检查是「打开实例页面就看」的操作：长度与修改时间没变，内容就一定还是那一份，不必重读
+/// 构造更新查询索引，优先复用长度和修改时间匹配的已计算摘要。
 pub fn sha1_index_cached(files: &[(PathBuf, String)]) -> (Vec<String>, HashMap<String, String>) {
     sha1_index_with(files, true)
 }
@@ -295,12 +291,10 @@ fn sha1_index_with(
     if use_cache {
         for (path, hash) in &fresh {
             if let Ok(meta) = std::fs::metadata(path) {
-                // 内容哈希记进 actual：这张表就是「这份文件的内容是什么」，
-                // 下次任何需要它的地方（含下载校验）都能直接命中
+                // 同时记录实际摘要，供后续更新检查和下载校验复用。
                 verify_cache::remember(path, &meta, Some(hash), Some(hash));
             }
         }
-        // 只有真算过东西才落盘，避免每次打开实例页面都重写一遍缓存文件
         if !fresh.is_empty() {
             verify_cache::flush();
         }
@@ -323,9 +317,7 @@ fn sha1_index_with(
     (hashes, by_hash)
 }
 
-/// 边写边算：下载时每块数据顺手进哈希，写完不必再把整个文件读一遍
-///
-/// `Clone` 用于续传前缀缓存：把「算到某个长度」的哈希器状态存下来，重试时接着算
+/// 流式计算下载内容的摘要。克隆当前状态可在重试时从相同的文件偏移继续计算。
 #[derive(Clone)]
 pub struct FileHasher {
     hasher: Sha1,
@@ -539,8 +531,10 @@ fn backup_path_for(target: &Path) -> PathBuf {
     target.with_file_name(name)
 }
 
-/// expected_size 为 0 或 expected_hash 为 None 时，对应校验直接跳过
-/// 命中校验指纹缓存时不再读文件，缓存按「长度 + 修改时间」判定内容是否还是那一份
+/// 检查本地文件是否满足清单要求，允许复用已通过校验的文件指纹。
+///
+/// `expected_size` 为零时不限制长度。未提供 SHA-1 时拒绝空文件，并检查归档是否可读。
+/// 文件不存在或校验不符时返回 `Ok(false)`，读取元数据或计算摘要失败时返回错误。
 pub fn verify_file(
     path: &std::path::Path,
     expected_hash: Option<&str>,
@@ -587,7 +581,7 @@ pub fn verify_file(
     Ok(true)
 }
 
-/// 每次临时操作唯一的后缀（进程 id + 纳秒时间戳）：并发操作各有各的临时目录，互不踩
+/// 组合进程 ID 和纳秒时间戳，降低并发临时操作的路径冲突概率。
 pub fn unique_suffix() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -596,8 +590,8 @@ pub fn unique_suffix() -> String {
     format!("{}-{}", std::process::id(), nanos)
 }
 
-/// Drop 时删除这个路径（先按文件删，失败再按目录连内容删），错误一律忽略。
-/// 给失败路径兜底临时残留：成功路径已自行删除时，这里再删一次也是无害的空操作。
+/// 离开作用域时尝试删除临时文件或递归清理临时目录，忽略清理错误。
+/// 调用方须确保路径仅属于本次操作。
 pub struct TempPathGuard(pub PathBuf);
 
 impl Drop for TempPathGuard {
@@ -608,6 +602,7 @@ impl Drop for TempPathGuard {
     }
 }
 
+/// 按最终文件名识别归档，临时文件的 `.part` 后缀不参与判断。
 pub(crate) fn archive_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -649,6 +644,7 @@ pub(crate) fn intact_jar(path: &Path) -> bool {
     }
     true
 }
+/// 要求 ZIP 非空且每个条目均可完整读取，避免仅凭目录结构接受内容截断的归档。
 pub(crate) fn check_zip(path: &Path) -> bool {
     let Ok(file) = fs::File::open(path) else {
         return false;

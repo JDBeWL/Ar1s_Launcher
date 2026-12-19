@@ -1,19 +1,15 @@
-//! 敏感文件权限收紧
+//! 保护含登录凭据的配置文件与备份。
 //!
-//! 配置文件里有正版 token，落盘后尽量只让当前用户读到；这是加固而不是前置条件，
-//! 失败只记日志，不能让保存流程失败
+//! Unix 通过权限位限制访问并向调用方返回错误。Windows 尝试调整访问控制列表，失败时记录日志。
 
 use std::path::Path;
 
-/// 已经收紧过权限的路径。
-///
-/// `restrict_impl` 会拉起 `icacls` 子进程，一次几十毫秒，而配置写入是高频操作。
-/// DACL 用 `/inheritance:r` 砍掉继承后，覆写同一路径不会把继承加回来——实测 `MoveFileEx`
-/// 覆盖已存在文件时保留的是被改名文件的显式 ACE，所以「同一路径只收紧一次」不留可读窗口
+/// 记录本进程已处理的路径，避免频繁启动 `icacls`。
+/// 路径命中仅表示此前处理过该名称，不能用于判断替换后文件的实际权限。
 #[cfg(windows)]
 static RESTRICTED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// 把文件权限收紧到当前用户（Windows 额外保留 SYSTEM 与管理员）
+/// 在 Windows 上尝试限制文件访问权限，保留当前用户、SYSTEM 和管理员的访问权。
 pub fn restrict_to_current_user(path: &Path) {
     restrict_impl(path);
 }
@@ -39,7 +35,7 @@ fn restrict_impl(path: &Path) {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // 只做一次，重复拉起子进程纯属浪费。锁中毒时直接重算，不值得为它 panic
+    // 锁中毒时仍读取已有记录，避免重复启动权限设置进程。
     if RESTRICTED
         .lock()
         .unwrap_or_else(|e| e.into_inner())

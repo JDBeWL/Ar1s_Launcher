@@ -59,6 +59,7 @@ const followMemory = computed({
   },
 });
 
+// JVM 附加参数为空字符串时表示显式清空，只有 null 表示跟随全局。
 const followJvm = computed({
   get: () => settings.value.jvmExtraArgs === null,
   set: (value: boolean) => {
@@ -183,11 +184,13 @@ async function load() {
   javaPaths.value = [];
   javaVersions.value = {};
   try {
+    // 切回刚编辑过的实例时，上一个面板可能仍在写入，先等待提交完成再读磁盘。
     if (!(await writes.flush(task.instanceName))) {
       if (scope.isCurrent(task)) loadFailed.value = true;
       return;
     }
     if (!scope.isCurrent(task)) return;
+    // 将同一个响应式草稿交给启动弹窗，避免固定 Java 后被面板中的旧值覆盖。
     const draft = instanceApi.getInstanceSettings(task.instanceName).then((value) => reactive(value));
     detach = writes.attach(task.instanceName, draft);
     const [stored, config] = await Promise.all([draft, configApi.getConfig(), settingsStore.loadSystemMemory()]);

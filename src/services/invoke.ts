@@ -1,6 +1,6 @@
 /**
  * Tauri 命令调用层
- * 统一错误形状与超时：后端拒绝的 { code, message } 转成 LauncherCommandError，卡死的命令不会让界面无限等待
+ * 统一命令的等待时限，并将后端错误转换为带稳定错误码和本地化消息的 LauncherCommandError。
  */
 import { invoke } from '@tauri-apps/api/core';
 import { hasTranslation, rawTranslation, translate, translateList } from '../i18n';
@@ -9,23 +9,17 @@ import { logWarn } from '../utils/logger';
 export const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
 
 export interface InvokeCommandOptions {
-  /** 0 表示本次调用不设超时 */
+  /** 等待时间（毫秒）。省略时使用默认值，非正值表示不限时。 */
   timeoutMs?: number;
 }
 
-/**
- * 长任务的显式声明
- *
- * 下载、安装、解压、扫描磁盘、等浏览器回调都可能远超默认超时，这些调用在 API 层
- * 用 `invokeLong` / `dedupedInvokeLong` 明确写出来，而不是维护一份「哪些命令例外」的
- * 全局名单：名单漏加一个命令，用户就会撞上莫名其妙的超时，而且从调用点完全看不出来
- */
+/** 下载、安装和浏览器授权等耗时不可预估的命令可显式关闭超时。 */
 export const NO_TIMEOUT: InvokeCommandOptions = { timeoutMs: 0 };
 
 export class LauncherCommandError extends Error {
   readonly command: string;
   readonly code: string;
-  /** 后端错误码带的位置参数，与错误码文案里的 {0}、{1} 对应 */
+  /** 按词条中的数字下标插值，顺序与后端序列化的 `params` 一致。 */
   readonly params: string[];
   readonly raw: unknown;
 
@@ -59,12 +53,7 @@ function extractParams(error: unknown): string[] {
   return params.map((value) => (value == null ? '' : String(value)));
 }
 
-/**
- * 后端错误码 → 当前语言的文案
- *
- * 有专用词条且参数够用就用词条；`custom` 没有细分码，用本地化外壳包住后端原文；
- * 其余情况返回 null，由调用方回退到原文，避免把 `{0}` 之类的占位符露给用户
- */
+/** 缺少词条或插值参数时返回 null，由调用方显示后端原文。 */
 function localizeBackendError(code: string | null, params: string[], rawMessage: string): string | null {
   if (!code) return null;
   if (code === 'custom') {
@@ -74,7 +63,7 @@ function localizeBackendError(code: string | null, params: string[], rawMessage:
   const key = `${BACKEND_ERROR_KEY_PREFIX}${code}`;
   if (!hasTranslation(key)) return null;
 
-  // 新旧版本错配时参数可能不够，此时宁可显示后端原文也不显示半截模板
+  // 占位符可能重复或跳号，所需参数个数由最大下标决定。
   const template = rawTranslation(key);
   const placeholderIndexes = template ? [...template.matchAll(/\{(\d+)\}/g)].map((m) => Number(m[1])) : [];
   const required = placeholderIndexes.length > 0 ? Math.max(...placeholderIndexes) + 1 : 0;
@@ -100,6 +89,7 @@ function extractMessage(error: unknown): string {
   return error == null ? fallback : String(error);
 }
 
+/** 保留原始错误供诊断。没有后端错误码的异常统一标记为 `ipc`。 */
 export function normalizeCommandError(command: string, error: unknown): LauncherCommandError {
   if (error instanceof LauncherCommandError) return error;
 
@@ -116,12 +106,15 @@ export function normalizeCommandError(command: string, error: unknown): Launcher
   );
 }
 
-/** 调用方没声明就用默认值；0 与负数都按「不设超时」处理 */
 export function commandTimeoutMs(override?: number): number {
   if (override === undefined) return DEFAULT_COMMAND_TIMEOUT_MS;
   return Math.max(0, override);
 }
 
+/**
+ * 超时只结束前端等待，后端命令仍可能完成。重试写操作前需确认上一次的执行结果。
+ * @throws {LauncherCommandError} 命令失败、取消或超时时抛出，调用方可通过 `code` 区分原因。
+ */
 export async function invokeCommand<T>(
   command: string,
   args?: Record<string, unknown>,

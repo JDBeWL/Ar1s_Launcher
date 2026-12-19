@@ -306,12 +306,15 @@ pub enum DownloadStatus {
     Error,
 }
 
+/// `download-progress` 的事件载荷。文件批次完成后，调用方可能仍需写入版本元数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadProgress {
+    /// 区分队列、修复和安装等来源。同一来源的多次请求通过 `operation_id` 区分。
     pub owner: String,
     pub operation_id: String,
     pub bytes_downloaded: u64,
     pub total_bytes: u64,
+    /// 采样周期内的传输速率，单位为 KiB/s。
     pub speed: f64,
     pub status: DownloadStatus,
     pub percent: u8,

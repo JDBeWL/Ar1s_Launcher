@@ -1,8 +1,6 @@
 /**
- * API 层公共设施
- *
- * 并发去重、缓存失效、长任务超时声明都收在这里，各分域文件只描述「调哪个命令、传什么参数」，
- * 避免每个域各写一套去重逻辑
+ * Tauri 请求与缓存管理
+ * 为各业务接口提供并发请求合并、游戏目录缓存失效和长任务调用策略。
  */
 import { CacheKeys, cache } from '../cache';
 import { NO_TIMEOUT, invokeCommand, type InvokeCommandOptions } from '../invoke';
@@ -13,7 +11,7 @@ function invalidateGameDirInfo(): void {
   cache.deleteByPrefix(`${CacheKeys.CONFIG}:game_dir_info`);
 }
 
-/** 安装/下载会改动 versions 目录，前后都失效，避免事件监听读到旧缓存 */
+/** 操作前清除旧快照，结束时再次清除执行期间读入的中间状态，包括操作失败的情况。 */
 export async function withGameDirInfoInvalidation<T>(operation: () => Promise<T>): Promise<T> {
   invalidateGameDirInfo();
   try {
@@ -23,7 +21,10 @@ export async function withGameDirInfoInvalidation<T>(operation: () => Promise<T>
   }
 }
 
-/** 相同命令 + 相同参数同时只发一次；写操作靠缓存失效保证新鲜度，不走这里 */
+/**
+ * 仅合并命令名与参数 JSON 相同的在途请求。超时选项不参与匹配，以首个调用为准。
+ * 请求结束后立即移除记录，带有独立副作用的写操作应直接调用 `invokeCommand`。
+ */
 export async function dedupedInvoke<T>(
   cmd: string,
   args?: Record<string, unknown>,
@@ -41,17 +42,12 @@ export async function dedupedInvoke<T>(
   return promise;
 }
 
-/**
- * 长任务：下载、安装、解压、扫描磁盘、等浏览器回调
- *
- * 不设超时是调用点的显式决定，不再依赖「命令名白名单」——白名单漏一个命令，
- * 用户就会在两分钟后撞上莫名其妙的超时，而调用点完全看不出来
- */
+/** 等待长任务自行结束，取消由对应的后端命令处理。 */
 export function invokeLong<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return invokeCommand<T>(cmd, args, NO_TIMEOUT);
 }
 
-/** 长任务且值得去重：读大目录、列存档这类可能被多个面板同时要的命令 */
+/** 合并多个面板同时发起的长时间查询，例如扫描存档目录。 */
 export function dedupedInvokeLong<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return dedupedInvoke<T>(cmd, args, NO_TIMEOUT);
 }

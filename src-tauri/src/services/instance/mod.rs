@@ -1,14 +1,7 @@
-//! 实例管理模块
+//! 实例生命周期与运行时访问控制。
 //!
-//! 创建、重命名、删除实例，从版本 JSON 逐级推断加载器与游戏版本，兼管 mods 目录的 Mod 启停。
-//!
-//! 拆成几块，共享的只有路径与运行锁：
-//! - [`create`]：按版本 JSON 装出一个新实例
-//! - [`scan`]：扫描 versions 目录并推断加载器/版本
-//! - [`descriptor`]：解析版本 JSON 里的 loader 声明
-//! - [`mods`]：mods 目录的读取、启停与元数据解析
-//! - [`lifecycle`]：删除/重命名/打开目录/启动
-//! - [`maintenance`]：迁移旧状态、清理残留运行锁
+//! 目录变更按游戏目录串行执行，运行锁保护正在使用的实例。
+//! 关闭版本隔离时，还需协调多个实例对共享内容目录的访问。
 
 mod create;
 mod descriptor;
@@ -50,7 +43,7 @@ fn get_dirs() -> Result<(PathBuf, PathBuf), LauncherError> {
     Ok((game_dir, versions_dir))
 }
 
-/// 所有跨进程锁都放在游戏目录下的 `.ar1s/`
+/// 实例及下载相关的锁放在游戏目录下的 `.ar1s/` 中。
 pub(crate) fn lock_dir(game_dir: &Path) -> PathBuf {
     game_dir.join(".ar1s")
 }
@@ -66,8 +59,7 @@ pub(crate) async fn acquire_instance_lock(
     .await
 }
 
-/// 运行锁不能放进实例目录：Windows 上目录里有打开的文件就重命名不了，
-/// 而删除/重命名实例必须先拿到这把锁，会自己把自己锁死
+/// 运行锁位于实例目录外，避免在 Windows 上持锁重命名时被目录内的打开句柄阻塞。
 fn run_lock_path(game_dir: &Path, instance_name: &str) -> PathBuf {
     lock_dir(game_dir).join(format!("run-{}.lock", instance_name))
 }
@@ -79,6 +71,7 @@ fn shared_content_lock(game_dir: &Path) -> PathBuf {
     lock_dir(game_dir).join("shared-content.lock")
 }
 
+/// 按实例、共享内容目录的顺序取得共享锁，调用方需在游戏进程运行期间持有返回值。
 pub(crate) async fn acquire_run_shared_lock(
     game_dir: &Path,
     instance_name: &str,
@@ -100,6 +93,7 @@ pub(crate) async fn acquire_run_shared_lock(
     Ok((instance, content))
 }
 
+/// 为存档操作独占实例。未隔离时还需独占共享目录，检查是否有其他实例仍在使用它。
 pub(crate) async fn acquire_save_lock(
     game_dir: &Path,
     instance_name: &str,
@@ -117,7 +111,7 @@ pub(crate) async fn acquire_save_lock(
     Ok((instance, content))
 }
 
-/// 删除/重命名独占运行锁，确认没有游戏进程还在跑
+/// 独占实例后再检查游戏会话，防止启动器异常退出释放文件锁后误删仍在运行的实例。
 pub(crate) async fn acquire_run_lock(
     game_dir: &Path,
     instance_name: &str,

@@ -1,10 +1,7 @@
 <script setup lang="ts">
+/** 按实例版本与加载器搜索模组。Modrinth 安装会补齐必需依赖，CurseForge 仅安装所选文件。 */
 import CatalogSearch from '../CatalogSearch.vue';
 import { useInstalledProjects } from '../../composables/useInstalledProjects';
-/**
- * 模组浏览与安装对话框
- * 只按当前实例的 MC 版本与加载器搜索，安装时后端会顺带补齐 required 依赖
- */
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useInstanceScope } from '../../composables/useInstanceScope';
@@ -44,7 +41,7 @@ const PAGE_SIZE = 10;
 
 const totalPages = computed(() => Math.ceil(totalHits.value / PAGE_SIZE));
 
-// 翻页与提交搜索可能并发，旧响应后到会覆盖新结果，按发起顺序丢弃过期响应
+// 翻页和搜索可能并发，仅最近一次请求可以更新列表和加载状态。
 let searchSeq = 0;
 
 async function search() {
@@ -101,6 +98,7 @@ function onPageChange(value: number) {
   void search();
 }
 
+// 不同平台可能使用相同的项目别名，安装记录需包含来源。
 function modKey(slug: string) {
   return `${source.value}:${slug}`;
 }
@@ -161,7 +159,7 @@ function formatNumber(value: number): string {
   return String(value);
 }
 
-// cdn/assets.modrinth.com 是 Modrinth 官方 CDN；api-file.tudouai.cn 是麦块开放 API 的图标镜像
+// 项目图标地址来自外部接口，仅允许通过 HTTPS 加载已知分发站点的资源。
 const ALLOWED_IMAGE_HOSTS = new Set([
   'cdn.modrinth.com',
   'assets.modrinth.com',
